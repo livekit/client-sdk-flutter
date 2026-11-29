@@ -411,8 +411,7 @@ public class LiveKitPlugin: NSObject, FlutterPlugin {
         #if os(macOS)
         result(FlutterMethodNotImplemented)
         #else
-        let error = audioEngineObserver?.deactivateSessionExplicitly()
-        if let error {
+        if let error = audioEngineObserver?.deactivateSessionExplicitly() {
             print("[LiveKit] Deactivate audio session error: ", error)
             result(FlutterError(code: "deactivateAudioSession", message: error.localizedDescription, details: nil))
         } else {
@@ -1100,14 +1099,15 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
     // of the session, and serializes them with the session calls. It asks
     // back for the configuration through `resolveRequest`, so `lock` must not
     // be held when calling it.
-    private var session: LKAudioSessionController<LKRTCAudioSessionDriver>!
+    private typealias SessionController = LKAudioSessionController<LKRTCAudioSessionDriver>
+    private var session: SessionController!
     #endif
 
     init(channel: FlutterMethodChannel) {
         self.channel = channel
         super.init()
         #if !os(macOS)
-        session = LKAudioSessionController(session: LKRTCAudioSessionDriver()) { [weak self] inputs in
+        session = SessionController(session: LKRTCAudioSessionDriver()) { [weak self] inputs in
             self?.resolveRequest(inputs)
         }
         #endif
@@ -1149,9 +1149,7 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
 
     /// The configuration for the controller's inputs. Called by the session
     /// controller with the session locked.
-    private func resolveRequest(_ inputs: LKAudioSessionController<LKRTCAudioSessionDriver>.Inputs)
-        -> LKAudioSessionController<LKRTCAudioSessionDriver>.Resolved?
-    {
+    private func resolveRequest(_ inputs: SessionController.Inputs) -> SessionController.Resolved? {
         lock.lock()
         defer { lock.unlock() }
         guard let resolved = effectiveConfigurationLocked(inputs) else { return nil }
@@ -1198,7 +1196,7 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
     /// recording preset stands in for the Dart policy, so the result is the
     /// same as if the default policy had been pushed. Returns `nil` only in
     /// manual mode with nothing pushed, where the app owns the session.
-    private func effectiveConfigurationLocked(_ inputs: LKAudioSessionController<LKRTCAudioSessionDriver>.Inputs)
+    private func effectiveConfigurationLocked(_ inputs: SessionController.Inputs)
         -> (configuration: RTCAudioSessionConfiguration, isDefaultPreset: Bool)?
     {
         let mode = inputs.mode
