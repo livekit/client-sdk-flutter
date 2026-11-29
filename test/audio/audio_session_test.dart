@@ -767,14 +767,13 @@ void main() {
           appleAudioCategory: AppleAudioCategory.playAndRecord,
           appleAudioMode: AppleAudioMode.videoChat,
         ),
-        managementMode: AudioSessionManagementMode.externalCallSystem,
+        automatic: true,
         selectCategoryByEngineState: true,
         forceSpeakerOutput: true,
       );
 
       expect(result, isTrue);
       expect(calls.single.method, 'configureNativeAudio');
-      expect(calls.single.arguments, containsPair('managementMode', 'externalCallSystem'));
       expect(
         calls.single.arguments,
         containsPair('forceSpeakerOutput', true),

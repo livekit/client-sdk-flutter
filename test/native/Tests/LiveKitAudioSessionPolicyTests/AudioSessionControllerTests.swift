@@ -36,8 +36,17 @@ private final class FakeSession: LKAudioSessionDriver {
     private(set) var isActive = false
     private(set) var activationCount = 0
     private let lock = NSLock()
+    private let ownerLock = NSLock()
     private var owner: Thread?
-    private var isLocked: Bool { owner === Thread.current }
+    private var isLocked: Bool {
+        ownerLock.lock(); defer { ownerLock.unlock() }
+        return owner === Thread.current
+    }
+
+    private func setOwner(_ thread: Thread?) {
+        ownerLock.lock(); defer { ownerLock.unlock() }
+        owner = thread
+    }
 
     var refusesActivation = false
     var refusesRoute = false
@@ -60,9 +69,9 @@ private final class FakeSession: LKAudioSessionDriver {
             whenNextCallerHasToWait = nil
             lock.lock()
         }
-        owner = Thread.current
+        setOwner(Thread.current)
         defer {
-            owner = nil
+            setOwner(nil)
             lock.unlock()
         }
         return body()
@@ -164,6 +173,13 @@ final class AudioSessionControllerTests: XCTestCase {
         controller.engineDidDisable(isPlayoutEnabled: playout, isRecordingEnabled: recording)
     }
 
+    /// The app selects a mode, then pushes a policy the way that mode does:
+    /// explicitly in manual mode, managed otherwise.
+    private func push(in mode: LKAudioSessionManagementMode) -> LKAudioSessionOutcome {
+        controller.setMode(mode)
+        return controller.policyUpdated(appliesNow: mode == .manual)
+    }
+
     private func assertApplied(_ outcome: LKAudioSessionOutcome, file: StaticString = #filePath, line: UInt = #line) {
         guard case .applied = outcome else { return XCTFail("expected applied, got \(outcome)", file: file, line: line) }
     }
@@ -188,7 +204,7 @@ final class AudioSessionControllerTests: XCTestCase {
         assertApplied(disable(playout: true, recording: false))
         assertApplied(enable())
         // A speaker toggle.
-        assertApplied(controller.policyUpdated(mode: .automatic))
+        assertApplied(push(in: .automatic))
         // The publisher leaves, then everyone.
         assertApplied(disable(playout: true, recording: false))
         XCTAssertEqual(session.activationCount, 1)
@@ -246,7 +262,7 @@ final class AudioSessionControllerTests: XCTestCase {
     func testAReconfigurationReactivatesAnInterruptedSession() {
         _ = enable()
         session.interruptionBegins()
-        assertApplied(controller.policyUpdated(mode: .automatic))
+        assertApplied(push(in: .automatic))
         XCTAssertTrue(session.isActive)
         XCTAssertEqual(session.activationCount, 1)
 
@@ -258,7 +274,7 @@ final class AudioSessionControllerTests: XCTestCase {
         _ = enable()
         session.interruptionBegins()
         session.refusesActivation = true
-        assertFailed(controller.policyUpdated(mode: .automatic), at: "activate")
+        assertFailed(push(in: .automatic), at: "activate")
         XCTAssertEqual(session.activationCount, 1)
 
         // With a count above zero the session activates again by itself.
@@ -277,7 +293,7 @@ final class AudioSessionControllerTests: XCTestCase {
         session.externalDeactivation()
         XCTAssertEqual(session.activationCount, 0)
 
-        assertApplied(controller.policyUpdated(mode: .automatic))
+        assertApplied(push(in: .automatic))
         XCTAssertEqual(session.activationCount, 1)
         XCTAssertTrue(session.isActive)
         XCTAssertEqual(session.count(of: .deactivate), 0)
@@ -299,7 +315,7 @@ final class AudioSessionControllerTests: XCTestCase {
     }
 
     func testAnExplicitReleaseDoesNotGiveBackAnActivationSomeoneElseAlreadyDid() {
-        _ = controller.policyUpdated(mode: .manual)
+        _ = push(in: .manual)
         session.externalDeactivation()
         session.clearCalls()
 
@@ -347,7 +363,7 @@ final class AudioSessionControllerTests: XCTestCase {
 
     func testARejectedStartKeepsAnActivationTheAppTookBefore() {
         // An explicit configuration in manual mode, then back to automatic.
-        assertApplied(controller.policyUpdated(mode: .manual))
+        assertApplied(push(in: .manual))
         controller.setMode(.automatic)
         XCTAssertEqual(session.activationCount, 1)
 
@@ -378,7 +394,7 @@ final class AudioSessionControllerTests: XCTestCase {
     // MARK: Calls from the app against the engine
 
     func testAPolicyPushWithTheEngineStoppedIsLeftForTheNextEnable() {
-        assertSkipped(controller.policyUpdated(mode: .automatic))
+        assertSkipped(push(in: .automatic))
         XCTAssertEqual(session.calls, [])
     }
 
@@ -386,7 +402,7 @@ final class AudioSessionControllerTests: XCTestCase {
         _ = enable()
         _ = disable()
         session.clearCalls()
-        assertSkipped(controller.policyUpdated(mode: .automatic))
+        assertSkipped(push(in: .automatic))
         XCTAssertEqual(session.activationCount, 0)
         XCTAssertEqual(session.calls, [])
     }
@@ -440,7 +456,9 @@ final class AudioSessionControllerTests: XCTestCase {
         }
         let stop = DispatchGroup()
         DispatchQueue.global().async(group: stop) { _ = self.disable() }
-        XCTAssertEqual(stopIsDeactivating.wait(timeout: timeout), .success)
+        // On a timeout the workers may still be running, so nothing they
+        // write is read after one.
+        guard stopIsDeactivating.wait(timeout: timeout) == .success else { return XCTFail("the stop never deactivated") }
 
         // The push arrives now. The stop goes on only once the push has found
         // the lock taken.
@@ -449,13 +467,14 @@ final class AudioSessionControllerTests: XCTestCase {
         var pushOutcome: LKAudioSessionOutcome?
         let push = DispatchGroup()
         DispatchQueue.global().async(group: push) {
-            pushOutcome = self.controller.policyUpdated(mode: .automatic)
+            pushOutcome = self.controller.policyUpdated(appliesNow: false)
         }
-        XCTAssertEqual(pushIsWaiting.wait(timeout: timeout), .success)
-
+        let pushWaited = pushIsWaiting.wait(timeout: timeout) == .success
         stopMayFinish.signal()
-        XCTAssertEqual(stop.wait(timeout: timeout), .success)
-        XCTAssertEqual(push.wait(timeout: timeout), .success)
+        guard pushWaited else { return XCTFail("the push never waited for the lock") }
+        guard stop.wait(timeout: timeout) == .success, push.wait(timeout: timeout) == .success else {
+            return XCTFail("the stop or the push did not finish")
+        }
 
         assertSkipped(pushOutcome ?? .applied)
         XCTAssertEqual(session.calls, [.deactivate])
@@ -543,7 +562,7 @@ final class AudioSessionControllerTests: XCTestCase {
     }
 
     func testManualModeRecordsTheExpectationWithoutTouchingTheSession() {
-        _ = controller.policyUpdated(mode: .manual)
+        _ = push(in: .manual)
         _ = enable()
         session.clearCalls()
         assertSkipped(expectVoiceProcessing(false))
@@ -557,7 +576,7 @@ final class AudioSessionControllerTests: XCTestCase {
         _ = expectVoiceProcessing(false)
         // A manual configuration is applied as pushed and reflects no
         // expectation.
-        assertApplied(controller.policyUpdated(mode: .manual))
+        assertApplied(push(in: .manual))
 
         // Back in automatic mode the update is still waiting.
         controller.setMode(.automatic)
@@ -569,7 +588,7 @@ final class AudioSessionControllerTests: XCTestCase {
     // MARK: Manual mode
 
     func testManualModeAppliesAPushAtOnceAndLeavesTheEngineAlone() {
-        assertApplied(controller.policyUpdated(mode: .manual))
+        assertApplied(push(in: .manual))
         XCTAssertEqual(session.activationCount, 1)
 
         session.clearCalls()
@@ -580,9 +599,9 @@ final class AudioSessionControllerTests: XCTestCase {
     }
 
     func testRepeatedManualPushesShareOneActivation() {
-        _ = controller.policyUpdated(mode: .manual)
-        _ = controller.policyUpdated(mode: .manual)
-        _ = controller.policyUpdated(mode: .manual)
+        _ = push(in: .manual)
+        _ = push(in: .manual)
+        _ = push(in: .manual)
         XCTAssertEqual(session.activationCount, 1)
 
         assertSkipped(controller.releaseExplicitly())
@@ -605,7 +624,7 @@ final class AudioSessionControllerTests: XCTestCase {
 
         assertApplied(enable())
         assertApplied(disable(playout: true, recording: false))
-        assertApplied(controller.policyUpdated(mode: .externalCallSystem))
+        assertApplied(push(in: .externalCallSystem))
         assertSkipped(disable())
         XCTAssertEqual(session.count(of: .activate), 0)
         XCTAssertEqual(session.count(of: .deactivate), 0)
@@ -613,6 +632,43 @@ final class AudioSessionControllerTests: XCTestCase {
 
         session.externalDeactivation()
         XCTAssertEqual(session.activationCount, 0)
+    }
+
+    // MARK: A push and the mode
+    //
+    // The mode is one value for the process. Another Flutter engine can have
+    // set it since this one pushed, so a push must behave under any mode.
+
+    func testAManagedPushLeavesTheModeAlone() {
+        controller.setMode(.externalCallSystem)
+        assertSkipped(controller.policyUpdated(appliesNow: false))
+        XCTAssertEqual(controller.state.mode, .externalCallSystem)
+
+        session.externalActivation()
+        assertApplied(enable())
+        assertApplied(controller.policyUpdated(appliesNow: false))
+        XCTAssertEqual(session.count(of: .activate), 0)
+        XCTAssertEqual(session.activationCount, 1)
+    }
+
+    func testAnExplicitPushUnderAnExternalCallSystemConfiguresWithoutActivating() {
+        controller.setMode(.externalCallSystem)
+        assertApplied(controller.policyUpdated(appliesNow: true))
+        XCTAssertEqual(session.calls, [.configure("pushed/play"), .route("pushed/play")])
+        XCTAssertEqual(controller.state.mode, .externalCallSystem)
+    }
+
+    func testAManagedPushInManualModeWaitsForTheEngine() {
+        controller.setMode(.manual)
+        assertSkipped(controller.policyUpdated(appliesNow: false))
+        XCTAssertEqual(session.calls, [])
+        XCTAssertEqual(session.activationCount, 0)
+    }
+
+    func testAnExplicitPushInAutomaticModeIsAppliedAtOnce() {
+        assertApplied(controller.policyUpdated(appliesNow: true))
+        XCTAssertEqual(session.activationCount, 1)
+        XCTAssertEqual(controller.state.mode, .automatic)
     }
 
     func testARefusedRouteBeforeTheExternalActivationIsTolerated() {

@@ -40,14 +40,18 @@ class Native {
 
   /// Configures (and caches) the Apple audio session.
   ///
-  /// Outside [AudioSessionManagementMode.manual] the native audio-engine
-  /// delegate owns the timing: the configuration is cached and (re)applied on
-  /// engine lifecycle events, and only applied immediately here if the engine
-  /// is already running. In manual mode it is applied immediately.
+  /// When [automatic] is true, the native audio-engine delegate owns activation
+  /// timing: the configuration is cached and (re)applied on engine lifecycle
+  /// events, and only applied immediately here if the engine is already
+  /// running. When false (manual mode / explicit apply) it is applied
+  /// immediately.
+  ///
+  /// [automatic] only says how this configuration is applied. The management
+  /// mode is set with [setAppleAudioSessionManagementMode].
   @internal
   static Future<bool> configureAudio(
     NativeAudioConfiguration configuration, {
-    required AudioSessionManagementMode managementMode,
+    bool automatic = false,
     bool selectCategoryByEngineState = false,
     bool forceSpeakerOutput = false,
   }) async {
@@ -56,7 +60,7 @@ class Native {
         'configureNativeAudio',
         <String, dynamic>{
           ...configuration.toMap(),
-          'managementMode': managementMode.name,
+          'automatic': automatic,
           'selectCategoryByEngineState': selectCategoryByEngineState,
           'forceSpeakerOutput': forceSpeakerOutput,
         },

@@ -246,8 +246,8 @@ class AudioManager {
   /// Switching back to automatic mode reapplies LiveKit's managed policy.
   ///
   /// Switching to [AudioSessionManagementMode.externalCallSystem] is only
-  /// supported while LiveKit has not activated the session. That means before
-  /// any audio plays or records, and after [deactivateAudioSession] when
+  /// supported while LiveKit holds no activation of the session. That means
+  /// while no audio plays or records, and after [deactivateAudioSession] when
   /// [setAudioSessionOptions] was used. Otherwise, on iOS, the session LiveKit
   /// activated stays active after the call.
   ///
@@ -320,7 +320,7 @@ class AudioManager {
         // is already running. Category is resolved natively from engine state.
         await Native.configureAudio(
           policy.appleConfiguration,
-          managementMode: _managementMode,
+          automatic: true,
           selectCategoryByEngineState: true,
           forceSpeakerOutput: policy.forceSpeakerOutput,
         );
@@ -385,7 +385,7 @@ class AudioManager {
     // mode applies the resolved config immediately and verbatim.
     await Native.configureAudio(
       config,
-      managementMode: _managementMode,
+      automatic: _isAutomaticConfigurationEnabled,
       selectCategoryByEngineState: _isAutomaticConfigurationEnabled,
       forceSpeakerOutput: policy.forceSpeakerOutput,
     );

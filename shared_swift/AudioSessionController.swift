@@ -170,14 +170,17 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
 
     // MARK: Calls from the app
 
-    /// A new policy was cached. In manual mode it is applied now. In the
-    /// other modes it is applied now only while the engine runs. Applying it
-    /// to a stopped engine would activate a session with nothing behind it,
-    /// so it is left for the next enable.
-    func policyUpdated(mode newMode: LKAudioSessionManagementMode) -> LKAudioSessionOutcome {
+    /// A new policy was cached. An explicit one, which the app asked to have
+    /// applied, is applied now. A managed one is applied now only while the
+    /// engine runs. Applying it to a stopped engine would activate a session
+    /// with nothing behind it, so it is left for the next enable.
+    ///
+    /// The push says how it wants to be applied and nothing about the mode.
+    /// Only `setMode` changes that, so whether the session is activated stays
+    /// with the mode, and a push cannot take it from an external call system.
+    func policyUpdated(appliesNow: Bool) -> LKAudioSessionOutcome {
         session.withLock {
-            mode = newMode
-            guard mode == .manual || engine.isEnabled else { return .skipped }
+            guard appliesNow || engine.isEnabled else { return .skipped }
             return configure(for: engine).outcome
         }
     }

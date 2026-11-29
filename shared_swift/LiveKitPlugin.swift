@@ -376,26 +376,19 @@ public class LiveKitPlugin: NSObject, FlutterPlugin {
         }
 
         // Cache the policy so the audio-engine delegate can (re)apply it on
-        // engine lifecycle events. Manual mode applies it immediately. The
-        // other modes apply it now only while the engine is running, since the
-        // delegate configures the session when the engine enables.
-        // The mode is required. The arguments from before it was sent by name,
-        // an `automatic` flag here and a separate activation flag, cannot be
-        // told apart from an external call system here, and guessing would
-        // activate a session that call system owns.
-        guard let managementMode = (args["managementMode"] as? String).flatMap(LKAudioSessionManagementMode.init(rawValue:)) else {
-            result(FlutterError(code: "configure",
-                                message: "configureNativeAudio needs a managementMode of automatic, manual or externalCallSystem",
-                                details: args["managementMode"] ?? nil))
-            return
-        }
+        // engine lifecycle events. With `automatic` the delegate owns the
+        // timing, so it is applied now only while the engine is running.
+        // Without it (manual mode, an explicit apply) it is applied now. The
+        // flag does not change the management mode, which comes from
+        // setAppleAudioSessionManagementMode alone.
+        let automatic = args["automatic"] as? Bool ?? false
         let selectCategoryByEngineState = args["selectCategoryByEngineState"] as? Bool ?? false
         let forceSpeakerOutput = args["forceSpeakerOutput"] as? Bool ?? false
         // Applied through the observer so the category is resolved from the
         // live engine state (when category selection is enabled), matching
         // what the engine-lifecycle callbacks would apply.
         let error = audioEngineObserver?.updatePolicy(configuration,
-                                                      managementMode: managementMode,
+                                                      appliesNow: !automatic,
                                                       selectCategoryByEngineState: selectCategoryByEngineState,
                                                       forceSpeakerOutput: forceSpeakerOutput)
         if let error {
@@ -1166,7 +1159,7 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
     /// Stores the audio session policy pushed from Dart, and applies it when
     /// the mode and the engine state call for that now.
     func updatePolicy(_ configuration: RTCAudioSessionConfiguration,
-                      managementMode: LKAudioSessionManagementMode,
+                      appliesNow: Bool,
                       selectCategoryByEngineState: Bool,
                       forceSpeakerOutput: Bool) -> Error? {
         let cachedConfiguration = copyConfiguration(configuration)
@@ -1175,7 +1168,7 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
         self.selectCategoryByEngineState = selectCategoryByEngineState
         self.forceSpeakerOutput = forceSpeakerOutput
         lock.unlock()
-        return session.policyUpdated(mode: managementMode).error
+        return session.policyUpdated(appliesNow: appliesNow).error
     }
 
     /// An explicit deactivation from the app.
