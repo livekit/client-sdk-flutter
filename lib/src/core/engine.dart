@@ -43,6 +43,7 @@ import '../support/platform.dart' show lkPlatformIsTest, lkPlatformIs, PlatformT
 import '../support/region_url_provider.dart';
 import '../support/reusable_completer.dart';
 import '../support/websocket.dart';
+import '../telemetry/telemetry.dart';
 import '../track/local/local.dart';
 import '../track/local/video.dart';
 import '../types/internal.dart';
@@ -191,6 +192,13 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   final int _reconnectCount = defaultRetryDelaysInMs.length;
 
   bool _attemptingReconnect = false;
+
+  /// The Room's telemetry session, set by the Room.
+  @internal
+  RoomTelemetry? telemetry;
+
+  /// One reconnect cycle = one `lk.reconnect` span; attempts are its checkpoints.
+  TraceSpan? _reconnectSpan;
 
   RegionUrlProvider? _regionUrlProvider;
 
@@ -376,6 +384,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
           rethrow;
         }
       }
+      telemetry?.step(ConnectStep.signal);
 
       // wait for join response
       await events.waitFor<EngineJoinResponseEvent>(
@@ -399,6 +408,9 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
           'Timed out waiting for PeerConnection to connect, please check your network for ice connectivity',
         ),
       );
+      telemetry
+        ?..step(ConnectStep.engine)
+        ..step(ConnectStep.pcConnected);
       connectStopwatch.stop();
       logger.info('connection setup took ${connectStopwatch.elapsedMilliseconds} ms');
       events.emit(const EngineConnectedEvent());
@@ -447,6 +459,8 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     _isReconnecting = false;
 
     _clearPendingReconnect();
+    _reconnectSpan?.cancel();
+    _reconnectSpan = null;
   }
 
   @internal
@@ -988,6 +1002,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     publisher?.onOffer = (offer, offerId) {
       logger.fine('publisher onOffer (offerId: $offerId)');
       signalClient.sendOffer(offer, offerId);
+      telemetry?.step(ConnectStep.offerSent);
     };
 
     publisher?.onNegotiationError = _onPublisherNegotiationError;
@@ -1318,11 +1333,14 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
     if (_reconnectAttempts == 0) {
       _reconnectStart = DateTime.timestamp();
+      _reconnectSpan ??= telemetry?.reconnect(reason, reconnectReason);
     }
 
     if (_reconnectAttempts >= _reconnectCount) {
       logger.fine('reconnectAttempts exceeded, disconnecting...');
-      markClosed();
+      _reconnectSpan?.fail('reconnectAttemptsExceeded');
+      _reconnectSpan = null;
+      markClosed(reason: DisconnectReason.reconnectAttemptsExceeded);
       await cleanUp();
 
       events.emit(
@@ -1385,6 +1403,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     final fullReconnect = fullReconnectOnNext;
     fullReconnectOnNext = false;
     _attemptIsFullReconnect = fullReconnect;
+    _reconnectSpan?.attempt(_reconnectAttempts + 1, full: fullReconnect);
 
     var succeeded = false;
     try {
@@ -1402,18 +1421,15 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         );
       }
 
-      if (fullReconnect) {
-        await restartConnection();
-      } else {
-        await resumeConnection(
-          reason,
-          reconnectReason: reconnectReason,
-        );
-      }
+      await _reconnectSpan.run(
+        () => fullReconnect ? restartConnection() : resumeConnection(reason, reconnectReason: reconnectReason),
+      );
       _clearPendingReconnect();
       _attemptingReconnect = false;
       _isReconnecting = false;
       succeeded = true;
+      _reconnectSpan?.end();
+      _reconnectSpan = null;
     } catch (e) {
       _reconnectAttempts = _reconnectAttempts + 1;
       logger.fine('attemptReconnect: ${fullReconnect ? 'full reconnect' : 'resume'} failed: $e');
@@ -1434,16 +1450,19 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         unawaited(handleReconnect(ClientDisconnectReason.reconnectRetry));
       } else {
         logger.fine('attemptReconnect: disconnecting...');
-        markClosed();
+        _reconnectSpan?.fail(e);
+        _reconnectSpan = null;
+        final reason = e is CertificatePinningException
+            ? DisconnectReason.signalingConnectionFailure
+            : DisconnectReason.disconnected;
+        markClosed(reason: reason);
         // clean up before emitting, room's EngineDisconnectedEvent handler
         // drops the event while fullReconnectOnNext is still true and
         // cleanUp() is what resets it
         await cleanUp();
         events.emit(
           EngineDisconnectedEvent(
-            reason: e is CertificatePinningException
-                ? DisconnectReason.signalingConnectionFailure
-                : DisconnectReason.disconnected,
+            reason: reason,
           ),
         );
       }
@@ -1671,6 +1690,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
   void _setUpSignalListeners() => _signalListener
     ..on<SignalJoinResponseEvent>((event) async {
+      telemetry?.step(ConnectStep.joinRecv);
       // create peer connections
       _subscriberPrimary = event.response.subscriberPrimary;
       // Derive single PC mode from the actual signal path, not just the option.
@@ -1699,6 +1719,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
       if (publisher == null && subscriber == null) {
         await _createPeerConnections(rtcConfiguration);
+        telemetry?.step(ConnectStep.pcCreated);
       }
 
       if (_singlePCMode || !_subscriberPrimary || event.response.fastPublish) {
@@ -1751,6 +1772,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     })
     ..on<SignalConnectedEvent>((event) async {
       logger.fine('Signal connected');
+      telemetry?.step(ConnectStep.wsOpen);
       // The attempt counter is not reset here. A resume opens its socket before
       // the peer connections are restored, so a reset on socket connect would
       // let an attempt that fails afterwards start again from zero and never
@@ -1810,6 +1832,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         logger.fine('Created answer');
         logger.finer('sdp: ${answer.sdp}');
         signalClient.sendAnswer(answer, event.offerId);
+        telemetry?.step(ConnectStep.answerSent);
       } catch (_) {
         logger.severe('[$objectId] Failed to createAnswer()');
       }
@@ -1946,17 +1969,17 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   // Announce terminal closure before tearing down transports or event listeners.
   // A full reconnect also disposes transports, but must keep the engine open.
   @internal
-  void markClosed() {
+  void markClosed({DisconnectReason reason = DisconnectReason.clientInitiated}) {
     if (_isClosed) return;
     _isClosed = true;
     _sendStateChanged.complete();
-    events.emit(EngineClosingEvent());
+    events.emit(EngineClosingEvent(reason: reason));
   }
 
   Future<void> disconnect({
     DisconnectReason reason = DisconnectReason.clientInitiated,
   }) async {
-    markClosed();
+    markClosed(reason: reason);
     if (connectionState == ConnectionState.connected) {
       // Tell the server, then tear down locally without waiting for its Leave
       // echo, the same as the other SDKs. The echo is not guaranteed: media
