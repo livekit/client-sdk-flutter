@@ -1138,26 +1138,14 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
     // back for the configuration through `resolveRequest`, so `lock` must not
     // be held when calling it.
     private var session: LKAudioSessionController<LKRTCAudioSessionDriver>!
-    // Whether the next capture is expected to run through Apple's Voice
-    // Processing I/O. Pushed before the engine transition starts, since the
-    // session is configured during that transition and the audio device module
-    // has not committed its decision yet. Only the chat modes get iOS's
-    // call-tuned output gain, which VPIO compensates for, so this selects
-    // between the chat and media session modes.
-    private var isPlatformVoiceProcessingExpected = true
-    // True while the live session does not yet reflect the expectation above.
-    // Sticky until a configuration succeeds, so repeating a request after a
-    // failed one actually reapplies instead of reporting success against a
-    // session still in the old mode.
-    private var needsVoiceProcessingSessionUpdate = false
     #endif
 
     init(channel: FlutterMethodChannel) {
         self.channel = channel
         super.init()
         #if !os(macOS)
-        session = LKAudioSessionController(session: LKRTCAudioSessionDriver()) { [weak self] mode, engine in
-            self?.resolveRequest(mode: mode, engine: engine)
+        session = LKAudioSessionController(session: LKRTCAudioSessionDriver()) { [weak self] inputs in
+            self?.resolveRequest(inputs)
         }
         #endif
     }
@@ -1195,27 +1183,25 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
         session.releaseExplicitly().error
     }
 
-    /// The configuration for a mode and engine state. Called by the session
+    /// The configuration for the controller's inputs. Called by the session
     /// controller with the session locked.
-    private func resolveRequest(mode: LKAudioSessionManagementMode, engine: LKAudioEngineState)
+    private func resolveRequest(_ inputs: LKAudioSessionController<LKRTCAudioSessionDriver>.Inputs)
         -> LKAudioSessionController<LKRTCAudioSessionDriver>.Resolved?
     {
         lock.lock()
         defer { lock.unlock() }
-        guard let resolved = effectiveConfigurationLocked(mode: mode, engine: engine) else { return nil }
-        // The expectation this configuration was resolved from. Once the
-        // session has the configuration, an update that was waiting for that
-        // expectation is done. A newer one stays pending.
-        let expectation = isPlatformVoiceProcessingExpected
+        guard let resolved = effectiveConfigurationLocked(inputs) else { return nil }
         return .init(configuration: LKAudioSessionRequest(configuration: resolved.configuration,
                                                           forceSpeakerOutput: forceSpeakerOutput),
-                     isDefaultPreset: resolved.isDefaultPreset,
-                     didApply: { [weak self] in self?.settleVoiceProcessingSessionUpdate(for: expectation) })
+                     isDefaultPreset: resolved.isDefaultPreset)
     }
 
     /// Records which voice processing implementation the next capture resolves
-    /// to. Applied immediately when the session is already live, so a runtime
-    /// options change on a capturing track moves the session mode with it.
+    /// to. Only the chat modes get iOS's call-tuned output gain, which Apple's
+    /// Voice Processing I/O compensates for, so this selects between the chat
+    /// and media session modes. It is pushed before the engine transition
+    /// starts, since the session is configured during that transition and the
+    /// audio device module has not committed its decision yet.
     ///
     /// Returns the session configuration error, if applying it failed. The
     /// expectation is still recorded in that case: it describes the capture, not
@@ -1224,37 +1210,7 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
     /// surface the error rather than report success.
     @discardableResult
     func setPlatformVoiceProcessingExpected(_ expected: Bool) -> Error? {
-        // The expectation changes under the session lock, together with the
-        // decision whether the engine is live. An engine callback then either
-        // configured before the change, and the session is reconfigured here,
-        // or configures after it with the new expectation.
-        //
-        // A successful apply settles the update, see resolveRequest. A failed
-        // one leaves it pending, so asking again applies again.
-        session.reconfigure { mode, engine in
-            lock.lock()
-            defer { lock.unlock() }
-            let update = LKAudioSessionPolicyResolver.voiceProcessingSessionUpdate(
-                expectationChanged: isPlatformVoiceProcessingExpected != expected,
-                isUpdatePending: needsVoiceProcessingSessionUpdate,
-                isAutomaticManagementEnabled: mode.configuresSessionFromEngine,
-                isSessionActive: engine.isEnabled
-            )
-            isPlatformVoiceProcessingExpected = expected
-            needsVoiceProcessingSessionUpdate = update.isPending
-            return update.shouldApplyNow
-        }.error
-    }
-
-    /// Marks the session as reflecting `expected`, unless a newer expectation
-    /// landed while the session was being configured — clearing the flag for
-    /// that one would strand it.
-    private func settleVoiceProcessingSessionUpdate(for expected: Bool) {
-        lock.lock()
-        if isPlatformVoiceProcessingExpected == expected {
-            needsVoiceProcessingSessionUpdate = false
-        }
-        lock.unlock()
+        session.setPlatformVoiceProcessingExpected(expected).error
     }
 
     /// Resolves the configuration to apply for a given engine state. Must be
@@ -1278,9 +1234,11 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
     /// recording preset stands in for the Dart policy, so the result is the
     /// same as if the default policy had been pushed. Returns `nil` only in
     /// manual mode with nothing pushed, where the app owns the session.
-    private func effectiveConfigurationLocked(mode: LKAudioSessionManagementMode, engine: LKAudioEngineState)
+    private func effectiveConfigurationLocked(_ inputs: LKAudioSessionController<LKRTCAudioSessionDriver>.Inputs)
         -> (configuration: RTCAudioSessionConfiguration, isDefaultPreset: Bool)?
     {
+        let mode = inputs.mode
+        let engine = inputs.engine
         let usesDefaultPreset = cachedConfiguration == nil
         guard let configuration = cachedConfiguration
             ?? (mode.configuresSessionFromEngine ? defaultRecordingConfigurationLocked() : nil)
@@ -1294,7 +1252,7 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
             resolvesByEngineState: usesDefaultPreset || selectCategoryByEngineState,
             isRecordingEnabled: engine.isRecordingEnabled,
             hasRecorded: engine.hasRecorded,
-            isPlatformVoiceProcessingExpected: isPlatformVoiceProcessingExpected
+            isPlatformVoiceProcessingExpected: inputs.isPlatformVoiceProcessingExpected
         ) {
         case .pushedVerbatim:
             return (configuration, usesDefaultPreset)

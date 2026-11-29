@@ -132,20 +132,20 @@ final class AudioSessionControllerTests: XCTestCase {
     private var controller: Controller!
     /// What the app pushed. Nil stands for nothing pushed.
     private var pushed: String?
-    /// The configurations the controller reported as applied.
-    private var applied: [String] = []
 
     override func setUp() {
         session = FakeSession()
         pushed = "pushed"
-        applied = []
-        controller = Controller(session: session) { [unowned self] mode, engine in
+        controller = Controller(session: session) { [unowned self] inputs in
             if let pushed {
-                let configuration = "\(pushed)/\(engine.isRecordingEnabled ? "rec" : "play")"
-                return .init(configuration: configuration, isDefaultPreset: false) { self.applied.append(configuration) }
+                // "+media" stands for the session mode of a capture without
+                // the platform's voice processing.
+                let side = inputs.engine.isRecordingEnabled ? "rec" : "play"
+                let mode = inputs.isPlatformVoiceProcessingExpected ? "" : "+media"
+                return .init(configuration: "\(pushed)/\(side)\(mode)", isDefaultPreset: false)
             }
-            guard mode.configuresSessionFromEngine else { return nil }
-            return .init(configuration: "preset", isDefaultPreset: true) { self.applied.append("preset") }
+            guard inputs.mode.configuresSessionFromEngine else { return nil }
+            return .init(configuration: "preset", isDefaultPreset: true)
         }
     }
 
@@ -155,12 +155,6 @@ final class AudioSessionControllerTests: XCTestCase {
 
     private func disable(playout: Bool = false, recording: Bool = false) -> LKAudioSessionOutcome {
         controller.engineDidDisable(isPlayoutEnabled: playout, isRecordingEnabled: recording)
-    }
-
-    /// As the plugin does for a capture change: only a session the engine
-    /// lifecycle drives, and only while the engine runs.
-    private func reconfigureLive() -> LKAudioSessionOutcome {
-        controller.reconfigure { mode, engine in mode.configuresSessionFromEngine && engine.isEnabled }
     }
 
     private func assertApplied(_ outcome: LKAudioSessionOutcome, file: StaticString = #filePath, line: UInt = #line) {
@@ -412,18 +406,10 @@ final class AudioSessionControllerTests: XCTestCase {
         XCTAssertEqual(session.count(of: .deactivate), 1)
     }
 
-    func testAReconfigurationOfTheLiveSessionNeedsARunningEngine() {
-        assertSkipped(reconfigureLive())
-        _ = enable()
-        session.clearCalls()
-        assertApplied(reconfigureLive())
-        XCTAssertEqual(session.calls, [.configure("pushed/rec"), .route("pushed/rec")])
-    }
-
     func testCategoryResolutionSeesThatTheCallRecorded() {
         var seen: [LKAudioEngineState] = []
-        controller = Controller(session: session) { _, engine in
-            seen.append(engine)
+        controller = Controller(session: session) { inputs in
+            seen.append(inputs.engine)
             return .init(configuration: "c", isDefaultPreset: false)
         }
         _ = enable(playout: true, recording: true)
@@ -467,64 +453,108 @@ final class AudioSessionControllerTests: XCTestCase {
         XCTAssertEqual(session.activationCount, 0)
     }
 
-    // MARK: What was applied
+    // MARK: Voice processing expectation
 
-    func testAnAppliedConfigurationIsReportedOnce() {
-        _ = enable()
-        XCTAssertEqual(applied, ["pushed/rec"])
-        _ = disable(playout: true, recording: false)
-        XCTAssertEqual(applied, ["pushed/rec", "pushed/play"])
+    private func expectVoiceProcessing(_ expected: Bool) -> LKAudioSessionOutcome {
+        controller.setPlatformVoiceProcessingExpected(expected)
     }
 
-    func testAFailedConfigurationIsNotReportedAsApplied() {
-        _ = enable()
-        applied = []
-        session.failsConfigureCall = 3
-        assertFailed(reconfigureLive(), at: "configure")
-        XCTAssertEqual(applied, [])
-
-        // The next attempt applies, so what waited for it can be settled then.
-        assertApplied(reconfigureLive())
-        XCTAssertEqual(applied, ["pushed/rec"])
-    }
-
-    func testAChangeAndItsReconfigurationAreNotSplitByAnEngineCallback() {
-        // The change runs with the session locked and sees the engine state
-        // the configuration will be resolved for.
-        _ = enable(playout: true, recording: false)
-        var seen: LKAudioEngineState?
-        assertApplied(controller.reconfigure { _, engine in
-            seen = engine
-            return true
-        })
-        XCTAssertEqual(seen, LKAudioEngineState(isPlayoutEnabled: true, isRecordingEnabled: false, hasRecorded: false))
-        XCTAssertEqual(applied.last, "pushed/play")
-    }
-
-    func testAChangeThatAsksForNoReconfigurationMakesNoSessionCalls() {
+    func testAChangeOnARunningEngineReconfiguresTheSession() {
         _ = enable()
         session.clearCalls()
-        assertSkipped(controller.reconfigure { _, _ in false })
+        assertApplied(expectVoiceProcessing(false))
+        XCTAssertEqual(session.calls, [.configure("pushed/rec+media"), .route("pushed/rec+media")])
+    }
+
+    func testRepeatingAnAppliedExpectationDoesNothing() {
+        _ = enable()
+        _ = expectVoiceProcessing(false)
+        session.clearCalls()
+        assertSkipped(expectVoiceProcessing(false))
         XCTAssertEqual(session.calls, [])
     }
 
-    func testNothingIsReportedAppliedWhenNothingWas() {
-        // A stopped engine, a rejected start and a full stop.
-        assertSkipped(reconfigureLive())
-        session.refusesActivation = true
-        _ = enable()
-        session.refusesActivation = false
-        _ = enable()
-        applied = []
-        _ = disable()
-        XCTAssertEqual(applied, [])
+    func testAChangeWithTheEngineStoppedWaitsForTheNextEnable() {
+        assertSkipped(expectVoiceProcessing(false))
+        XCTAssertEqual(session.calls, [])
+
+        assertApplied(enable())
+        XCTAssertEqual(session.calls.first, .configure("pushed/rec+media"))
+
+        // The enable applied it, so nothing is left to do.
+        session.clearCalls()
+        assertSkipped(expectVoiceProcessing(false))
+        XCTAssertEqual(session.calls, [])
     }
 
-    func testAFailedDefaultPresetIsNotReportedAsApplied() {
-        pushed = nil
-        session.failsConfigureCall = 1
-        assertSkipped(enable())
-        XCTAssertEqual(applied, [])
+    func testAFailedLiveUpdateIsRetriedByTheSameRequest() {
+        _ = enable()
+        session.failsConfigureCall = 3
+        assertFailed(expectVoiceProcessing(false), at: "configure")
+
+        session.clearCalls()
+        assertApplied(expectVoiceProcessing(false))
+        XCTAssertEqual(session.calls, [.configure("pushed/rec+media"), .route("pushed/rec+media")])
+    }
+
+    func testAnEarlierSuccessDoesNotCoverALaterFailedUpdate() {
+        // The engine enables with the old expectation and that succeeds.
+        assertApplied(enable(playout: true, recording: false))
+        XCTAssertEqual(session.calls.first, .configure("pushed/play"))
+
+        // The new expectation fails to apply to the live session.
+        session.failsConfigureCall = 3
+        assertFailed(expectVoiceProcessing(false), at: "configure")
+
+        // The session still has the old one, so the same request applies again.
+        session.clearCalls()
+        assertApplied(expectVoiceProcessing(false))
+        XCTAssertEqual(session.calls, [.configure("pushed/play+media"), .route("pushed/play+media")])
+    }
+
+    func testAFailedLiveUpdateIsSettledByTheNextEngineEvent() {
+        _ = enable()
+        session.failsConfigureCall = 3
+        _ = expectVoiceProcessing(false)
+
+        assertApplied(disable(playout: true, recording: false))
+        session.clearCalls()
+        assertSkipped(expectVoiceProcessing(false))
+        XCTAssertEqual(session.calls, [])
+    }
+
+    func testARejectedEnableLeavesTheUpdatePending() {
+        _ = expectVoiceProcessing(false)
+        session.refusesActivation = true
+        assertFailed(enable(), at: "activate")
+        session.refusesActivation = false
+
+        assertApplied(enable())
+        XCTAssertEqual(session.calls.last, .route("pushed/rec+media"))
+    }
+
+    func testManualModeRecordsTheExpectationWithoutTouchingTheSession() {
+        _ = controller.policyUpdated(mode: .manual)
+        _ = enable()
+        session.clearCalls()
+        assertSkipped(expectVoiceProcessing(false))
+        XCTAssertEqual(session.calls, [])
+    }
+
+    func testAManualPushDoesNotSettleTheUpdate() {
+        // The engine runs in manual mode and the expectation changes.
+        controller.setMode(.manual)
+        _ = enable()
+        _ = expectVoiceProcessing(false)
+        // A manual configuration is applied as pushed and reflects no
+        // expectation.
+        assertApplied(controller.policyUpdated(mode: .manual))
+
+        // Back in automatic mode the update is still waiting.
+        controller.setMode(.automatic)
+        session.clearCalls()
+        assertApplied(expectVoiceProcessing(false))
+        XCTAssertFalse(session.calls.isEmpty)
     }
 
     // MARK: Manual mode
@@ -555,14 +585,6 @@ final class AudioSessionControllerTests: XCTestCase {
         assertSkipped(controller.releaseExplicitly())
         assertSkipped(controller.releaseExplicitly())
         XCTAssertEqual(session.activationCount, 0)
-        XCTAssertEqual(session.calls, [])
-    }
-
-    func testManualModeDoesNotReconfigureForACaptureChange() {
-        _ = controller.policyUpdated(mode: .manual)
-        _ = enable()
-        session.clearCalls()
-        assertSkipped(reconfigureLive())
         XCTAssertEqual(session.calls, [])
     }
 

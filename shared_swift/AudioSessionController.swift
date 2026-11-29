@@ -78,30 +78,41 @@ enum LKAudioSessionOutcome {
 }
 
 final class LKAudioSessionController<Session: LKAudioSessionDriver> {
+    /// What a configuration is resolved from.
+    struct Inputs {
+        let mode: LKAudioSessionManagementMode
+        let engine: LKAudioEngineState
+        /// Whether the next capture is expected to run through the platform's
+        /// voice processing.
+        let isPlatformVoiceProcessingExpected: Bool
+    }
+
     struct Resolved {
         let configuration: Session.Configuration
         /// A built in configuration nobody pushed. It is best effort: failing
         /// to apply it does not reject an engine start.
         let isDefaultPreset: Bool
-        /// Called with the session still locked once the session has this
-        /// configuration. Whatever the configuration was resolved from is then
-        /// known to be in effect, even if it changed again meanwhile.
-        var didApply: (() -> Void)?
     }
 
-    /// Returns the configuration for a mode and engine state, or nil when
-    /// there is none to apply. Called with the session locked.
-    typealias Resolver = (_ mode: LKAudioSessionManagementMode, _ engine: LKAudioEngineState) -> Resolved?
+    /// Returns the configuration for the inputs, or nil when there is none to
+    /// apply. Called with the session locked.
+    typealias Resolver = (Inputs) -> Resolved?
 
     private let session: Session
     private let resolve: Resolver
 
-    // All three are read and written only inside `session.withLock`, together
-    // with the session calls they belong to. An engine callback on the audio
-    // thread and a call from the app then never see half of each other.
+    // All of these are read and written only inside `session.withLock`,
+    // together with the session calls they belong to. An engine callback on
+    // the audio thread and a call from the app then never see half of each
+    // other.
     private var mode = LKAudioSessionManagementMode.automatic
     private var engine = LKAudioEngineState()
     private var holdsActivation = false
+    private var isPlatformVoiceProcessingExpected = true
+    // True while the session does not reflect the expectation above yet.
+    // Stays set until a configuration for it succeeds, so repeating a request
+    // after a failed one applies again.
+    private var needsVoiceProcessingUpdate = false
 
     init(session: Session, resolve: @escaping Resolver) {
         self.session = session
@@ -171,16 +182,25 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
         }
     }
 
-    /// Something the configuration depends on is about to change while a
-    /// call may be running. `change` makes that change and says whether the
-    /// session should be reconfigured for it now. It runs with the session
-    /// locked, so the change, the decision and the configuration cannot be
-    /// split by an engine callback.
-    func reconfigure(
-        after change: (_ mode: LKAudioSessionManagementMode, _ engine: LKAudioEngineState) -> Bool
-    ) -> LKAudioSessionOutcome {
+    /// Records which voice processing the next capture resolves to. A
+    /// session the engine lifecycle drives is reconfigured for it at once
+    /// while the engine runs, so a change on a capturing track moves the
+    /// session mode with it. Otherwise the update waits for the next
+    /// configuration.
+    ///
+    /// The change, the decision and the configuration happen under one lock,
+    /// so an engine callback cannot come between them.
+    func setPlatformVoiceProcessingExpected(_ expected: Bool) -> LKAudioSessionOutcome {
         session.withLock {
-            guard change(mode, engine) else { return .skipped }
+            let update = LKAudioSessionPolicyResolver.voiceProcessingSessionUpdate(
+                expectationChanged: isPlatformVoiceProcessingExpected != expected,
+                isUpdatePending: needsVoiceProcessingUpdate,
+                isAutomaticManagementEnabled: mode.configuresSessionFromEngine,
+                isSessionActive: engine.isEnabled
+            )
+            isPlatformVoiceProcessingExpected = expected
+            needsVoiceProcessingUpdate = update.isPending
+            guard update.shouldApplyNow else { return .skipped }
             return configure(for: engine).outcome
         }
     }
@@ -227,12 +247,17 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
     private func configure(for engine: LKAudioEngineState)
         -> (outcome: LKAudioSessionOutcome, tookActivation: Bool, isDefaultPreset: Bool)
     {
-        guard let resolved = resolve(mode, engine) else { return (.skipped, false, false) }
+        let inputs = Inputs(mode: mode, engine: engine,
+                            isPlatformVoiceProcessingExpected: isPlatformVoiceProcessingExpected)
+        guard let resolved = resolve(inputs) else { return (.skipped, false, false) }
         let result = apply(resolved.configuration)
         if let error = result.error {
             return (.failed(error), result.tookActivation, resolved.isDefaultPreset)
         }
-        resolved.didApply?()
+        // The session now reflects the expectation it was resolved from. A
+        // manual configuration is applied as pushed and reflects none, so the
+        // update keeps waiting for the engine lifecycle to drive the session.
+        if mode.configuresSessionFromEngine { needsVoiceProcessingUpdate = false }
         return (.applied, result.tookActivation, resolved.isDefaultPreset)
     }
 
