@@ -64,9 +64,10 @@ struct LKAudioEngineState: Equatable {
 enum LKAudioSessionOutcome {
     /// The session has the configuration.
     case applied
-    /// Nothing was applied, and that is not an error: the mode leaves the
-    /// session to the app, the engine is not running, or a best effort
-    /// configuration did not take.
+    /// No configuration was applied, and that is not an error: the mode
+    /// leaves the session to the app, the engine is not running, a best
+    /// effort configuration did not take, or the operation only released the
+    /// session.
     case skipped
     case failed(Error)
 
@@ -82,6 +83,10 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
         /// A built in configuration nobody pushed. It is best effort: failing
         /// to apply it does not reject an engine start.
         let isDefaultPreset: Bool
+        /// Called with the session still locked once the session has this
+        /// configuration. Whatever the configuration was resolved from is then
+        /// known to be in effect, even if it changed again meanwhile.
+        var didApply: (() -> Void)?
     }
 
     /// Returns the configuration for a mode and engine state, or nil when
@@ -166,11 +171,16 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
         }
     }
 
-    /// Something the configuration depends on changed while a call may be
-    /// running. Only reconfigures a session the engine lifecycle drives.
-    func reconfigureLiveSession() -> LKAudioSessionOutcome {
+    /// Something the configuration depends on is about to change while a
+    /// call may be running. `change` makes that change and says whether the
+    /// session should be reconfigured for it now. It runs with the session
+    /// locked, so the change, the decision and the configuration cannot be
+    /// split by an engine callback.
+    func reconfigure(
+        after change: (_ mode: LKAudioSessionManagementMode, _ engine: LKAudioEngineState) -> Bool
+    ) -> LKAudioSessionOutcome {
         session.withLock {
-            guard mode.configuresSessionFromEngine, engine.isEnabled else { return .skipped }
+            guard change(mode, engine) else { return .skipped }
             return configure(for: engine).outcome
         }
     }
@@ -219,7 +229,11 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
     {
         guard let resolved = resolve(mode, engine) else { return (.skipped, false, false) }
         let result = apply(resolved.configuration)
-        return (result.error.map { .failed($0) } ?? .applied, result.tookActivation, resolved.isDefaultPreset)
+        if let error = result.error {
+            return (.failed(error), result.tookActivation, resolved.isDefaultPreset)
+        }
+        resolved.didApply?()
+        return (.applied, result.tookActivation, resolved.isDefaultPreset)
     }
 
     private func apply(_ configuration: Session.Configuration) -> (tookActivation: Bool, error: Error?) {
@@ -261,6 +275,9 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
 
     private func giveActivationBack() -> Error? {
         holdsActivation = false
+        // Someone else already gave it back. Another deactivation would take
+        // the count below zero.
+        guard session.activationCount > 0 else { return nil }
         do {
             try session.deactivate()
             return nil

@@ -379,9 +379,17 @@ public class LiveKitPlugin: NSObject, FlutterPlugin {
         // engine lifecycle events. Manual mode applies it immediately. The
         // other modes apply it now only while the engine is running, since the
         // delegate configures the session when the engine enables.
-        guard let managementMode = (args["managementMode"] as? String).flatMap(LKAudioSessionManagementMode.init(rawValue:)) else {
-            result(FlutterError(code: "configure", message: "Unknown audio session management mode", details: args["managementMode"] ?? nil))
-            return
+        // Callers from before the mode was sent by name pass an `automatic`
+        // flag, or nothing, which applies the configuration at once.
+        let managementMode: LKAudioSessionManagementMode
+        if let name = args["managementMode"] as? String {
+            guard let mode = LKAudioSessionManagementMode(rawValue: name) else {
+                result(FlutterError(code: "configure", message: "Unknown audio session management mode", details: name))
+                return
+            }
+            managementMode = mode
+        } else {
+            managementMode = (args["automatic"] as? Bool ?? false) ? .automatic : .manual
         }
         let selectCategoryByEngineState = args["selectCategoryByEngineState"] as? Bool ?? false
         let forceSpeakerOutput = args["forceSpeakerOutput"] as? Bool ?? false
@@ -1195,24 +1203,14 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
         lock.lock()
         defer { lock.unlock() }
         guard let resolved = effectiveConfigurationLocked(mode: mode, engine: engine) else { return nil }
+        // The expectation this configuration was resolved from. Once the
+        // session has the configuration, an update that was waiting for that
+        // expectation is done. A newer one stays pending.
+        let expectation = isPlatformVoiceProcessingExpected
         return .init(configuration: LKAudioSessionRequest(configuration: resolved.configuration,
                                                           forceSpeakerOutput: forceSpeakerOutput),
-                     isDefaultPreset: resolved.isDefaultPreset)
-    }
-
-    /// Passes on the result of an engine callback. A session the engine
-    /// transition configured also reflects the voice processing expectation,
-    /// so an update still waiting on a configuration is settled.
-    private func finishEngineEvent(_ outcome: LKAudioSessionOutcome, expectation: Bool) -> Error? {
-        if case .applied = outcome {
-            settleVoiceProcessingSessionUpdate(for: expectation)
-        }
-        return outcome.error
-    }
-
-    private var platformVoiceProcessingExpectation: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return isPlatformVoiceProcessingExpected
+                     isDefaultPreset: resolved.isDefaultPreset,
+                     didApply: { [weak self] in self?.settleVoiceProcessingSessionUpdate(for: expectation) })
     }
 
     /// Records which voice processing implementation the next capture resolves
@@ -1226,28 +1224,26 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
     /// surface the error rather than report success.
     @discardableResult
     func setPlatformVoiceProcessingExpected(_ expected: Bool) -> Error? {
-        let state = session.state
-        lock.lock()
-        let update = LKAudioSessionPolicyResolver.voiceProcessingSessionUpdate(
-            expectationChanged: isPlatformVoiceProcessingExpected != expected,
-            isUpdatePending: needsVoiceProcessingSessionUpdate,
-            isAutomaticManagementEnabled: state.mode.configuresSessionFromEngine,
-            isSessionActive: state.engine.isEnabled
-        )
-        isPlatformVoiceProcessingExpected = expected
-        needsVoiceProcessingSessionUpdate = update.isPending
-        lock.unlock()
-
-        guard update.shouldApplyNow else { return nil }
-        // The controller checks the mode and the engine again under the
-        // session lock. When the engine stopped meanwhile nothing is applied,
-        // and the update stays pending for the next enable.
-        switch session.reconfigureLiveSession() {
-        case .applied: settleVoiceProcessingSessionUpdate(for: expected)
-        case .skipped: break
-        case let .failed(error): return error
-        }
-        return nil
+        // The expectation changes under the session lock, together with the
+        // decision whether the engine is live. An engine callback then either
+        // configured before the change, and the session is reconfigured here,
+        // or configures after it with the new expectation.
+        //
+        // A successful apply settles the update, see resolveRequest. A failed
+        // one leaves it pending, so asking again applies again.
+        session.reconfigure { mode, engine in
+            lock.lock()
+            defer { lock.unlock() }
+            let update = LKAudioSessionPolicyResolver.voiceProcessingSessionUpdate(
+                expectationChanged: isPlatformVoiceProcessingExpected != expected,
+                isUpdatePending: needsVoiceProcessingSessionUpdate,
+                isAutomaticManagementEnabled: mode.configuresSessionFromEngine,
+                isSessionActive: engine.isEnabled
+            )
+            isPlatformVoiceProcessingExpected = expected
+            needsVoiceProcessingSessionUpdate = update.isPending
+            return update.shouldApplyNow
+        }.error
     }
 
     /// Marks the session as reflecting `expected`, unless a newer expectation
@@ -1369,7 +1365,7 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
         if isPlayoutEnabled || isRecordingEnabled {
             let outcome = session.engineWillEnable(isPlayoutEnabled: isPlayoutEnabled,
                                                    isRecordingEnabled: isRecordingEnabled)
-            if let error = finishEngineEvent(outcome, expectation: platformVoiceProcessingExpectation) {
+            if let error = outcome.error {
                 print("[LiveKit] AudioEngine willEnable: failed to configure audio session: \(error)")
                 resultCode = LiveKitPlugin.kAudioEngineErrorFailedToConfigureAudioSession
             }
@@ -1402,7 +1398,7 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
         #if !os(macOS)
         let outcome = session.engineDidDisable(isPlayoutEnabled: isPlayoutEnabled,
                                                isRecordingEnabled: isRecordingEnabled)
-        if let error = finishEngineEvent(outcome, expectation: platformVoiceProcessingExpectation) {
+        if let error = outcome.error {
             print("[LiveKit] AudioEngine didDisable: failed to update audio session: \(error)")
             resultCode = LiveKitPlugin.kAudioEngineErrorFailedToConfigureAudioSession
         }
