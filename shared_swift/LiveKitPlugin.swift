@@ -1126,19 +1126,20 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
         session.setMode(mode)
     }
 
-    /// Stores the audio session policy pushed from Dart, and applies it when
-    /// the mode and the engine state call for that now.
+    /// Stores the audio session policy pushed from Dart. An explicit one is
+    /// applied now, a managed one only while the engine runs.
     func updatePolicy(_ configuration: RTCAudioSessionConfiguration,
                       appliesNow: Bool,
                       selectCategoryByEngineState: Bool,
                       forceSpeakerOutput: Bool) -> Error? {
         let cachedConfiguration = copyConfiguration(configuration)
-        lock.lock()
-        self.cachedConfiguration = cachedConfiguration
-        self.selectCategoryByEngineState = selectCategoryByEngineState
-        self.forceSpeakerOutput = forceSpeakerOutput
-        lock.unlock()
-        return session.policyUpdated(appliesNow: appliesNow).error
+        return session.policyUpdated(appliesNow: appliesNow) {
+            lock.lock()
+            self.cachedConfiguration = cachedConfiguration
+            self.selectCategoryByEngineState = selectCategoryByEngineState
+            self.forceSpeakerOutput = forceSpeakerOutput
+            lock.unlock()
+        }.error
     }
 
     /// An explicit deactivation from the app.

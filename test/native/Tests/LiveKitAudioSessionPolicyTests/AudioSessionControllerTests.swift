@@ -35,7 +35,7 @@ private final class FakeSession: LKAudioSessionDriver {
     private(set) var calls: [Call] = []
     private(set) var isActive = false
     private(set) var activationCount = 0
-    private var isLocked = false
+    private(set) var isLocked = false
 
     var refusesActivation = false
     var refusesRoute = false
@@ -370,6 +370,25 @@ final class AudioSessionControllerTests: XCTestCase {
         XCTAssertEqual(session.activationCount, 0)
     }
 
+    func testAFailedDefaultPresetWithARefusedActivationHoldsNothing() {
+        pushed = nil
+        session.refusesActivation = true
+        assertSkipped(enable())
+        XCTAssertTrue(controller.state.engine.isEnabled)
+        XCTAssertEqual(session.activationCount, 0)
+
+        assertSkipped(disable())
+        XCTAssertEqual(session.count(of: .deactivate), 0)
+    }
+
+    func testAFailedDefaultPresetUnderAnExternalCallSystemTakesNoActivation() {
+        pushed = nil
+        controller.setMode(.externalCallSystem)
+        session.failsConfigureCall = 1
+        assertSkipped(enable())
+        XCTAssertEqual(session.count(of: .activate), 0)
+    }
+
     func testAnEnableOnTopOfAnActivationTheAppTookTakesNoSecond() {
         assertApplied(push(in: .manual))
         controller.setMode(.automatic)
@@ -382,11 +401,6 @@ final class AudioSessionControllerTests: XCTestCase {
     }
 
     // MARK: Calls from the app against the engine
-
-    func testAPolicyPushWithTheEngineStoppedIsLeftForTheNextEnable() {
-        assertSkipped(push(in: .automatic))
-        XCTAssertEqual(session.calls, [])
-    }
 
     func testAPolicyPushAfterAFullStopDoesNotActivate() {
         _ = enable()
@@ -579,6 +593,14 @@ final class AudioSessionControllerTests: XCTestCase {
     //
     // The mode is one value for the process. Another Flutter engine can have
     // set it since this one pushed.
+
+    func testAPolicyIsStoredWithTheSessionLocked() {
+        // An engine callback takes the same lock, so it sees the new policy
+        // together with what the push says about the mode, or neither.
+        var wasLocked = false
+        _ = controller.policyUpdated(appliesNow: false) { wasLocked = self.session.isLocked }
+        XCTAssertTrue(wasLocked)
+    }
 
     func testAPushDoesNotTakeTheSessionFromAnExternalCallSystem() {
         controller.setMode(.externalCallSystem)

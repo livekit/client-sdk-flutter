@@ -167,17 +167,22 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
 
     // MARK: Calls from the app
 
-    /// A new policy was cached. An explicit one, which the app asked to have
-    /// applied, is applied now. A managed one is applied now only while the
-    /// engine runs. Applying it to a stopped engine would activate a session
-    /// with nothing behind it, so it is left for the next enable.
+    /// The app pushes a new policy. `store` caches it. It runs with the
+    /// session locked, so an engine callback sees the new policy together
+    /// with what the push says about the mode, or neither.
+    ///
+    /// An explicit policy, which the app asked to have applied, is applied
+    /// now. A managed one is applied now only while the engine runs. Applying
+    /// it to a stopped engine would activate a session with nothing behind
+    /// it, so it is left for the next enable.
     ///
     /// The mode is one value for the process, and another Flutter engine can
     /// have set it since. So the push also says again whether the engine
     /// lifecycle drives the session, which the pushing side knows for itself.
     /// It never says who activates: an external call system keeps the session.
-    func policyUpdated(appliesNow: Bool) -> LKAudioSessionOutcome {
+    func policyUpdated(appliesNow: Bool, store: () -> Void = {}) -> LKAudioSessionOutcome {
         session.withLock {
+            store()
             if mode != .externalCallSystem { mode = appliesNow ? .manual : .automatic }
             guard appliesNow || engine.isEnabled else { return .skipped }
             return configure(for: engine).outcome
@@ -189,8 +194,6 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
     /// while the engine runs, so a change on a capturing track moves the
     /// session mode with it. Otherwise the update waits for the next
     /// configuration.
-    ///
-    /// An engine callback cannot come between the change and the decision.
     func setPlatformVoiceProcessingExpected(_ expected: Bool) -> LKAudioSessionOutcome {
         session.withLock {
             let update = LKAudioSessionPolicyResolver.voiceProcessingSessionUpdate(
