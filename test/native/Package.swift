@@ -16,14 +16,15 @@
  */
 //
 // Unit tests for the pure audio-session policy decisions in
-// `shared_swift/AudioSessionPolicyResolver.swift`, which the plugin's
-// `LKAudioEngineObserver` drives. The resolver carries no Flutter, WebRTC or
+// `shared_swift/AudioSessionPolicyResolver.swift` and for the session
+// controller in `shared_swift/AudioSessionController.swift`, which the plugin's
+// `LKAudioEngineObserver` drives. Neither carries a Flutter, WebRTC or
 // AVFoundation dependency, so this package builds and runs on the host with
 // plain `swift test` -- no simulator, device or pod install needed:
 //
 //     swift test --package-path test/native
 //
-// The source is symlinked rather than copied, matching how
+// The sources are symlinked rather than copied, matching how
 // `ios/livekit_client/Sources` references `shared_swift`.
 
 import PackageDescription

@@ -376,32 +376,23 @@ public class LiveKitPlugin: NSObject, FlutterPlugin {
         }
 
         // Cache the policy so the audio-engine delegate can (re)apply it on
-        // engine lifecycle events. In automatic mode the delegate owns
-        // activation timing (configure + activate on engine enable), so here we
-        // only apply immediately if the engine is already running. Manual mode
-        // applies immediately.
+        // engine lifecycle events. Manual mode applies it immediately. The
+        // other modes apply it now only while the engine is running, since the
+        // delegate configures the session when the engine enables.
         guard let managementMode = (args["managementMode"] as? String).flatMap(LKAudioSessionManagementMode.init(rawValue:)) else {
             result(FlutterError(code: "configure", message: "Unknown audio session management mode", details: args["managementMode"] ?? nil))
             return
         }
-        let automatic = managementMode.configuresSessionFromEngine
         let selectCategoryByEngineState = args["selectCategoryByEngineState"] as? Bool ?? false
         let forceSpeakerOutput = args["forceSpeakerOutput"] as? Bool ?? false
-        audioEngineObserver?.updatePolicy(configuration,
-                                          managementMode: managementMode,
-                                          selectCategoryByEngineState: selectCategoryByEngineState,
-                                          forceSpeakerOutput: forceSpeakerOutput)
-
-        let shouldApplyNow = !automatic || (audioEngineObserver?.isSessionActive ?? false)
-        guard shouldApplyNow else {
-            result(true)
-            return
-        }
-
-        // Apply through the observer so the category is resolved from the live
-        // engine state (when category selection is enabled), matching what the
-        // engine-lifecycle callbacks would apply.
-        if let error = audioEngineObserver?.applyCachedConfiguration() {
+        // Applied through the observer so the category is resolved from the
+        // live engine state (when category selection is enabled), matching
+        // what the engine-lifecycle callbacks would apply.
+        let error = audioEngineObserver?.updatePolicy(configuration,
+                                                      managementMode: managementMode,
+                                                      selectCategoryByEngineState: selectCategoryByEngineState,
+                                                      forceSpeakerOutput: forceSpeakerOutput)
+        if let error {
             print("[LiveKit] Configure audio error: ", error)
             result(FlutterError(code: "configure", message: error.localizedDescription, details: nil))
         } else {
@@ -427,8 +418,6 @@ public class LiveKitPlugin: NSObject, FlutterPlugin {
         #if os(macOS)
         result(FlutterMethodNotImplemented)
         #else
-        // Not `observer?.deactivateSession() ?? ...`: a successful deactivation
-        // returns nil, which would run the fallback and deactivate twice.
         let error: Error?
         if let audioEngineObserver {
             error = audioEngineObserver.deactivateSessionExplicitly()
@@ -1038,96 +1027,65 @@ extension LiveKitPlugin {
 #if !os(macOS)
 @available(iOS 13.0, *)
 extension LiveKitPlugin {
-    /// Applies an `RTCAudioSessionConfiguration` to the shared `RTCAudioSession`.
-    /// The caller holds the session's configuration lock.
-    ///
-    /// `RTCAudioSession` counts every activation and only releases the session
-    /// when the last one is given back, so this plugin holds at most one.
-    /// `holdsActivation` says whether it holds it now. `ownsActivation` is false
-    /// when an external call system activates the session, and then this only
-    /// configures.
-    ///
-    /// Returns the thrown error, if any, and whether the activation is held
-    /// afterwards. The two are independent: the configuration can fail after
-    /// the session was activated.
-    static func applyAudioSessionConfiguration(_ configuration: RTCAudioSessionConfiguration,
-                                               forceSpeakerOutput: Bool,
-                                               ownsActivation: Bool,
-                                               holdsActivation: Bool,
-                                               lockedSession rtcSession: RTCAudioSession) -> (error: Error?, holdsActivation: Bool) {
-        let activate = LKAudioSessionPolicyResolver.requestsActivation(ownsActivation: ownsActivation,
-                                                                       holdsActivation: holdsActivation,
-                                                                       isSessionActive: rtcSession.isActive)
-        // This plugin's activations only change under the configuration lock,
-        // so the count tells whether a requested one was taken.
-        let activationsBefore = Int(rtcSession.activationCount)
-        func settle() -> Bool {
-            let settlement = LKAudioSessionPolicyResolver.settleActivation(
-                requested: activate,
-                heldBefore: holdsActivation,
-                activationsBefore: activationsBefore,
-                activationsAfter: Int(rtcSession.activationCount)
-            )
-            if settlement.givesOneBack {
-                // The count is above one here, so this only lowers it and the
-                // session stays active.
-                try? rtcSession.setActive(false)
-            }
-            return settlement.holdsActivation
-        }
-        do {
-            if activate {
-                try rtcSession.setConfiguration(configuration, active: true)
-            } else {
-                // Configure-only variant. setConfiguration(_:active:) always
-                // forwards its active flag to setActive, so passing false here
-                // would deactivate the session an external call system just
-                // activated, and passing true again would take a second
-                // activation.
-                try rtcSession.setConfiguration(configuration)
-            }
-            // overrideOutputAudioPort hard-routes to the speaker even over a
-            // connected headset. Plain speaker preference is expressed by the
-            // selected audio mode/category options, so clear any stale hard
-            // override unless the app explicitly forced speaker output.
-            // Only valid for the playAndRecord category. Applied regardless of
-            // who owns activation, since under an external call system the
-            // session is active during a call even though this plugin never
-            // activates it.
-            if configuration.category == AVAudioSession.Category.playAndRecord.rawValue {
-                do {
-                    try rtcSession.overrideOutputAudioPort(forceSpeakerOutput ? .speaker : .none)
-                } catch {
-                    // Before the external call system activates the session the
-                    // override can fail. Tolerate it, the configuration itself
-                    // succeeded and the override is re-applied on the next
-                    // engine lifecycle event.
-                    guard !ownsActivation else { throw error }
-                    print("[LiveKit] overrideOutputAudioPort skipped, session not active yet: \(error)")
-                }
-            }
-            return (nil, settle())
-        } catch {
-            return (error, settle())
-        }
-    }
-
     /// Deactivates the shared `RTCAudioSession`. Returns `nil` on success.
+    /// Only for when there is no engine observer to ask.
     static func deactivateAudioSession() -> Error? {
-        let rtcSession = RTCAudioSession.sharedInstance()
-        rtcSession.lockForConfiguration()
-        defer { rtcSession.unlockForConfiguration() }
-        return deactivate(lockedSession: rtcSession)
+        let driver = LKRTCAudioSessionDriver()
+        return driver.withLock {
+            do {
+                try driver.deactivate()
+                return nil
+            } catch {
+                return error
+            }
+        }
+    }
+}
+
+/// A session configuration together with the speaker override that goes with it.
+struct LKAudioSessionRequest {
+    let configuration: RTCAudioSessionConfiguration
+    let forceSpeakerOutput: Bool
+}
+
+/// The shared `RTCAudioSession` behind `LKAudioSessionController`.
+final class LKRTCAudioSessionDriver: LKAudioSessionDriver {
+    private var session: RTCAudioSession { RTCAudioSession.sharedInstance() }
+
+    func withLock<T>(_ body: () -> T) -> T {
+        let session = session
+        session.lockForConfiguration()
+        defer { session.unlockForConfiguration() }
+        return body()
     }
 
-    /// The caller holds the session's configuration lock.
-    static func deactivate(lockedSession rtcSession: RTCAudioSession) -> Error? {
-        do {
-            try rtcSession.setActive(false)
-            return nil
-        } catch {
-            return error
-        }
+    var isActive: Bool { session.isActive }
+    var activationCount: Int { Int(session.activationCount) }
+
+    func configure(_ request: LKAudioSessionRequest) throws {
+        // The variant without an active flag. setConfiguration(_:active:)
+        // always forwards its flag to setActive: false would deactivate a
+        // session an external call system activated, and true would not say
+        // whether this call took an activation.
+        try session.setConfiguration(request.configuration)
+    }
+
+    func applyOutputRoute(_ request: LKAudioSessionRequest) throws {
+        // overrideOutputAudioPort hard-routes to the speaker even over a
+        // connected headset. Plain speaker preference is expressed by the
+        // selected audio mode/category options, so clear any stale hard
+        // override unless the app explicitly forced speaker output.
+        // Only valid for the playAndRecord category.
+        guard request.configuration.category == AVAudioSession.Category.playAndRecord.rawValue else { return }
+        try session.overrideOutputAudioPort(request.forceSpeakerOutput ? .speaker : .none)
+    }
+
+    func activate() throws {
+        try session.setActive(true)
+    }
+
+    func deactivate() throws {
+        try session.setActive(false)
     }
 }
 #endif
@@ -1167,25 +1125,11 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
     // override or manual mode, where the config is applied verbatim.
     private var selectCategoryByEngineState = false
     private var forceSpeakerOutput = false
-    // Under an external call system (CallKit) configurations are applied
-    // without activating, and the session is never deactivated from engine
-    // lifecycle. CallKit activates/deactivates.
-    private var managementMode = LKAudioSessionManagementMode.automatic
-    // True when cached policy changes should apply immediately. This includes
-    // an engine already running under manual mode, because switching back to
-    // automatic should configure the live session without waiting for another
-    // engine lifecycle event.
-    private var sessionActive = false
-    // True while this plugin holds its one activation of the shared
-    // RTCAudioSession. Reconfiguring while it is held must not activate again:
-    // RTCAudioSession counts activations, and the single deactivation at a
-    // full stop only releases the session when the count is back at one.
-    // Guarded by the RTCAudioSession configuration lock, not by `lock`. See
-    // withActivationLock.
-    private var holdsActivation = false
-    // Last recording state seen, so an immediate re-apply (e.g. speaker toggle
-    // while the engine is running) can resolve the category from current state.
-    private var lastIsRecordingEnabled = false
+    // Owns the management mode, the engine state and this plugin's activation
+    // of the session, and serializes them with the session calls. It asks
+    // back for the configuration through `resolveRequest`, so `lock` must not
+    // be held when calling it.
+    private var session: LKAudioSessionController<LKRTCAudioSessionDriver>!
     // Whether the next capture is expected to run through Apple's Voice
     // Processing I/O. Pushed before the engine transition starts, since the
     // session is configured during that transition and the audio device module
@@ -1198,15 +1142,16 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
     // failed one actually reapplies instead of reporting success against a
     // session still in the old mode.
     private var needsVoiceProcessingSessionUpdate = false
-    // Sticky: true once recording engaged, cleared when the engine stops
-    // entirely. Keeps playAndRecord across mute toggles instead of flipping the
-    // category (and tearing down VPIO with it) on every toggle.
-    private var hasRecorded = false
     #endif
 
     init(channel: FlutterMethodChannel) {
         self.channel = channel
         super.init()
+        #if !os(macOS)
+        session = LKAudioSessionController(session: LKRTCAudioSessionDriver()) { [weak self] mode, engine in
+            self?.resolveRequest(mode: mode, engine: engine)
+        }
+        #endif
     }
 
     /// Rebinds Dart notifications to the given channel. Called on every plugin
@@ -1218,186 +1163,56 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
     }
 
     #if !os(macOS)
-    var isSessionActive: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return sessionActive
-    }
-
     func setManagementMode(_ mode: LKAudioSessionManagementMode) {
-        lock.lock()
-        managementMode = mode
-        lock.unlock()
+        session.setMode(mode)
     }
 
-    /// Stores the audio session policy pushed from Dart. Pure cache, where the
-    /// delegate callbacks apply it. Callers decide whether to apply immediately.
+    /// Stores the audio session policy pushed from Dart, and applies it when
+    /// the mode and the engine state call for that now.
     func updatePolicy(_ configuration: RTCAudioSessionConfiguration,
                       managementMode: LKAudioSessionManagementMode,
                       selectCategoryByEngineState: Bool,
-                      forceSpeakerOutput: Bool) {
+                      forceSpeakerOutput: Bool) -> Error? {
         let cachedConfiguration = copyConfiguration(configuration)
         lock.lock()
         self.cachedConfiguration = cachedConfiguration
-        self.managementMode = managementMode
         self.selectCategoryByEngineState = selectCategoryByEngineState
         self.forceSpeakerOutput = forceSpeakerOutput
         lock.unlock()
+        return session.policyUpdated(mode: managementMode).error
     }
 
-    /// Applies the cached configuration immediately, resolving the category from
-    /// the last known engine state when category selection is enabled. Used for
-    /// manual mode and for re-applying while the engine is already running.
-    func applyCachedConfiguration() -> Error? {
-        lock.lock()
-        let resolved = effectiveConfigurationLocked(isRecordingEnabled: lastIsRecordingEnabled)
-        let forceSpeakerOutput = self.forceSpeakerOutput
-        let ownsActivation = managementMode.ownsActivation
-        let followsEngine = managementMode.configuresSessionFromEngine
-        lock.unlock()
-        guard let resolved else { return nil }
-        return apply(resolved.configuration,
-                     forceSpeakerOutput: forceSpeakerOutput,
-                     ownsActivation: ownsActivation,
-                     onlyWhileEngineEnabled: followsEngine)
-    }
-
-    /// Runs `body` under the session's configuration lock. Every read and
-    /// write of `holdsActivation` goes through here, together with the
-    /// activation or deactivation it belongs to. An apply on the audio thread
-    /// and a release from the app then cannot interleave: the second one sees
-    /// the count and `holdsActivation` the first one left.
-    ///
-    /// The lock is not recursive, and `lock` must not be held when calling.
-    private func withActivationLock<T>(_ body: (RTCAudioSession) -> T) -> T {
-        let rtcSession = RTCAudioSession.sharedInstance()
-        rtcSession.lockForConfiguration()
-        defer { rtcSession.unlockForConfiguration() }
-        return body(rtcSession)
-    }
-
-    /// Applies a configuration, taking this plugin's activation when it owns
-    /// activation and does not hold one, or holds one for a session that went
-    /// inactive.
-    ///
-    /// `onlyWhileEngineEnabled` is for a policy push outside manual mode. The
-    /// caller saw a running engine before it got the lock, and a full stop can
-    /// have come first. The engine state is read again under the lock, so the
-    /// push does not activate a session with no engine behind it. The policy
-    /// stays cached for the next engine enable.
-    ///
-    /// `isFatalEnableFromIdle` is for an engine enable from idle whose failure
-    /// rejects the start. No disable follows a rejected start, so an
-    /// activation this call took is given back before the lock is released.
-    /// One that was held before stays: it belongs to an earlier explicit
-    /// configuration from the app.
-    private func apply(_ configuration: RTCAudioSessionConfiguration,
-                       forceSpeakerOutput: Bool,
-                       ownsActivation: Bool,
-                       onlyWhileEngineEnabled: Bool = false,
-                       isFatalEnableFromIdle: Bool = false) -> Error? {
-        withActivationLock { rtcSession in
-            guard LKAudioSessionPolicyResolver.appliesPolicyPush(followsEngine: onlyWhileEngineEnabled,
-                                                                 isEngineEnabled: isSessionActive)
-            else { return nil }
-            let heldBefore = holdsActivation
-            let outcome = LiveKitPlugin.applyAudioSessionConfiguration(configuration,
-                                                                     forceSpeakerOutput: forceSpeakerOutput,
-                                                                     ownsActivation: ownsActivation,
-                                                                     holdsActivation: heldBefore,
-                                                                     lockedSession: rtcSession)
-            holdsActivation = outcome.holdsActivation
-            if outcome.error != nil,
-               LKAudioSessionPolicyResolver.givesActivationBackAfterFailedEnable(
-                   isFatalEnableFromIdle: isFatalEnableFromIdle,
-                   heldBefore: heldBefore,
-                   holdsAfter: outcome.holdsActivation
-               )
-            {
-                holdsActivation = false
-                if let error = LiveKitPlugin.deactivate(lockedSession: rtcSession) {
-                    print("[LiveKit] AudioEngine: failed to deactivate audio session after a rejected start: \(error)")
-                }
-            }
-            return outcome.error
-        }
-    }
-
-    /// Gives this plugin's activation back at a full stop, when it holds one.
-    /// `RTCAudioSession` drops it whether or not deactivating the session
-    /// succeeds, so it is no longer held either way.
-    ///
-    /// The engine is marked idle under the same lock, so a policy push that
-    /// waited for it sees the stop.
-    func deactivateSession() -> Error? {
-        withActivationLock { rtcSession in
-            lock.lock()
-            sessionActive = false
-            lock.unlock()
-            let holds = holdsActivation
-            holdsActivation = false
-            guard LKAudioSessionPolicyResolver.givesActivationBackAtFullStop(holdsActivation: holds) else { return nil }
-            return LiveKitPlugin.deactivate(lockedSession: rtcSession)
-        }
-    }
-
-    /// An explicit deactivation from the app. It also reaches the session when
-    /// this plugin holds nothing but another activation is counted. The count
-    /// is read under the lock, so an activation still in flight is counted
-    /// before this decides.
+    /// An explicit deactivation from the app.
     func deactivateSessionExplicitly() -> Error? {
-        withActivationLock { rtcSession in
-            let holds = holdsActivation
-            holdsActivation = false
-            guard LKAudioSessionPolicyResolver.forwardsExplicitDeactivation(holdsActivation: holds,
-                                                                            activations: Int(rtcSession.activationCount))
-            else { return nil }
-            return LiveKitPlugin.deactivate(lockedSession: rtcSession)
-        }
+        session.releaseExplicitly().error
     }
 
-    private func applyManagedConfiguration(isRecordingEnabled: Bool, isEnableFromIdle: Bool = false) -> Error? {
+    /// The configuration for a mode and engine state. Called by the session
+    /// controller with the session locked.
+    private func resolveRequest(mode: LKAudioSessionManagementMode, engine: LKAudioEngineState)
+        -> LKAudioSessionController<LKRTCAudioSessionDriver>.Resolved?
+    {
         lock.lock()
-        let shouldManageSession = managementMode.configuresSessionFromEngine
-        let resolved = effectiveConfigurationLocked(isRecordingEnabled: isRecordingEnabled)
-        let forceSpeakerOutput = self.forceSpeakerOutput
-        let ownsActivation = managementMode.ownsActivation
-        let appliedExpectation = isPlatformVoiceProcessingExpected
-        lock.unlock()
-
-        guard shouldManageSession, let resolved else { return nil }
-        // A failed default preset does not reject the start, see below.
-        guard let error = apply(resolved.configuration,
-                                forceSpeakerOutput: forceSpeakerOutput,
-                                ownsActivation: ownsActivation,
-                                isFatalEnableFromIdle: isEnableFromIdle && !resolved.isDefaultPreset)
-        else {
-            // The engine transition reconciled the session, so an expectation
-            // still waiting on a configuration is now satisfied.
-            settleVoiceProcessingSessionUpdate(for: appliedExpectation)
-            return nil
-        }
-        // The built-in preset is best-effort: before it existed, engine starts
-        // with nothing pushed proceeded against whatever session the app had,
-        // and the ADM's own pre-enable checks still gate recording on an
-        // unsuitable category. Only a policy the app actually pushed aborts
-        // the engine operation when it cannot be applied.
-        if resolved.isDefaultPreset {
-            print("[LiveKit] AudioEngine: default audio session preset not applied, continuing: \(error)")
-            return nil
-        }
-        return error
+        defer { lock.unlock() }
+        guard let resolved = effectiveConfigurationLocked(mode: mode, engine: engine) else { return nil }
+        return .init(configuration: LKAudioSessionRequest(configuration: resolved.configuration,
+                                                          forceSpeakerOutput: forceSpeakerOutput),
+                     isDefaultPreset: resolved.isDefaultPreset)
     }
 
-    private func recordEngineState(isPlayoutEnabled: Bool, isRecordingEnabled: Bool) {
-        lock.lock()
-        lastIsRecordingEnabled = isRecordingEnabled
-        hasRecorded = LKAudioSessionPolicyResolver.stickyHasRecorded(
-            previous: hasRecorded,
-            isPlayoutEnabled: isPlayoutEnabled,
-            isRecordingEnabled: isRecordingEnabled
-        )
-        sessionActive = isPlayoutEnabled || isRecordingEnabled
-        lock.unlock()
+    /// Passes on the result of an engine callback. A session the engine
+    /// transition configured also reflects the voice processing expectation,
+    /// so an update still waiting on a configuration is settled.
+    private func finishEngineEvent(_ outcome: LKAudioSessionOutcome, expectation: Bool) -> Error? {
+        if case .applied = outcome {
+            settleVoiceProcessingSessionUpdate(for: expectation)
+        }
+        return outcome.error
+    }
+
+    private var platformVoiceProcessingExpectation: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return isPlatformVoiceProcessingExpected
     }
 
     /// Records which voice processing implementation the next capture resolves
@@ -1411,20 +1226,27 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
     /// surface the error rather than report success.
     @discardableResult
     func setPlatformVoiceProcessingExpected(_ expected: Bool) -> Error? {
+        let state = session.state
         lock.lock()
         let update = LKAudioSessionPolicyResolver.voiceProcessingSessionUpdate(
             expectationChanged: isPlatformVoiceProcessingExpected != expected,
             isUpdatePending: needsVoiceProcessingSessionUpdate,
-            isAutomaticManagementEnabled: managementMode.configuresSessionFromEngine,
-            isSessionActive: sessionActive
+            isAutomaticManagementEnabled: state.mode.configuresSessionFromEngine,
+            isSessionActive: state.engine.isEnabled
         )
         isPlatformVoiceProcessingExpected = expected
         needsVoiceProcessingSessionUpdate = update.isPending
         lock.unlock()
 
         guard update.shouldApplyNow else { return nil }
-        if let error = applyCachedConfiguration() { return error }
-        settleVoiceProcessingSessionUpdate(for: expected)
+        // The controller checks the mode and the engine again under the
+        // session lock. When the engine stopped meanwhile nothing is applied,
+        // and the update stays pending for the next enable.
+        switch session.reconfigureLiveSession() {
+        case .applied: settleVoiceProcessingSessionUpdate(for: expected)
+        case .skipped: break
+        case let .failed(error): return error
+        }
         return nil
     }
 
@@ -1460,12 +1282,12 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
     /// recording preset stands in for the Dart policy, so the result is the
     /// same as if the default policy had been pushed. Returns `nil` only in
     /// manual mode with nothing pushed, where the app owns the session.
-    private func effectiveConfigurationLocked(isRecordingEnabled: Bool)
+    private func effectiveConfigurationLocked(mode: LKAudioSessionManagementMode, engine: LKAudioEngineState)
         -> (configuration: RTCAudioSessionConfiguration, isDefaultPreset: Bool)?
     {
         let usesDefaultPreset = cachedConfiguration == nil
         guard let configuration = cachedConfiguration
-            ?? (managementMode.configuresSessionFromEngine ? defaultRecordingConfigurationLocked() : nil)
+            ?? (mode.configuresSessionFromEngine ? defaultRecordingConfigurationLocked() : nil)
         else { return nil }
 
         // The default preset is always resolved by engine state, like the Dart
@@ -1474,8 +1296,8 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
         // only the mapping onto AVAudioSession values happens here.
         switch LKAudioSessionPolicyResolver.decision(
             resolvesByEngineState: usesDefaultPreset || selectCategoryByEngineState,
-            isRecordingEnabled: isRecordingEnabled,
-            hasRecorded: hasRecorded,
+            isRecordingEnabled: engine.isRecordingEnabled,
+            hasRecorded: engine.hasRecorded,
             isPlatformVoiceProcessingExpected: isPlatformVoiceProcessingExpected
         ) {
         case .pushedVerbatim:
@@ -1545,19 +1367,11 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
         var resultCode = 0
         #if !os(macOS)
         if isPlayoutEnabled || isRecordingEnabled {
-            // The session can be activated before its configuration fails. No
-            // didDisable follows a failed willEnable, so a start from idle
-            // gives back the activation it took.
-            if let error = applyManagedConfiguration(isRecordingEnabled: isRecordingEnabled,
-                                                     isEnableFromIdle: !isSessionActive)
-            {
+            let outcome = session.engineWillEnable(isPlayoutEnabled: isPlayoutEnabled,
+                                                   isRecordingEnabled: isRecordingEnabled)
+            if let error = finishEngineEvent(outcome, expectation: platformVoiceProcessingExpectation) {
                 print("[LiveKit] AudioEngine willEnable: failed to configure audio session: \(error)")
                 resultCode = LiveKitPlugin.kAudioEngineErrorFailedToConfigureAudioSession
-            }
-            if LKAudioSessionPolicyResolver.recordsEngineState(after: .willEnable,
-                                                              sessionUpdateSucceeded: resultCode == 0)
-            {
-                recordEngineState(isPlayoutEnabled: isPlayoutEnabled, isRecordingEnabled: isRecordingEnabled)
             }
         }
         #endif
@@ -1586,33 +1400,11 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
                            isRecordingEnabled: Bool) -> Int {
         var resultCode = 0
         #if !os(macOS)
-        if isPlayoutEnabled || isRecordingEnabled {
-            // A disable event can leave one side of the engine running (for
-            // example, mic off while remote playout continues). Re-apply so
-            // dynamic category selection follows the new engine state.
-            if let error = applyManagedConfiguration(isRecordingEnabled: isRecordingEnabled) {
-                print("[LiveKit] AudioEngine didDisable: failed to configure audio session: \(error)")
-                resultCode = LiveKitPlugin.kAudioEngineErrorFailedToConfigureAudioSession
-            }
-        } else {
-            lock.lock()
-            let shouldManageSession = managementMode.releasesSessionAtFullStop
-            lock.unlock()
-
-            if shouldManageSession, let error = deactivateSession() {
-                // The engine has stopped regardless, so the state below still
-                // goes to idle. A later policy change is then cached for the
-                // next engine enable instead of reactivating a session with no
-                // engine behind it, and that enable configures the session
-                // again. The next full stop retries the deactivation.
-                print("[LiveKit] AudioEngine didDisable: failed to deactivate audio session: \(error)")
-                resultCode = LiveKitPlugin.kAudioEngineErrorFailedToConfigureAudioSession
-            }
-        }
-        if LKAudioSessionPolicyResolver.recordsEngineState(after: .didDisable,
-                                                          sessionUpdateSucceeded: resultCode == 0)
-        {
-            recordEngineState(isPlayoutEnabled: isPlayoutEnabled, isRecordingEnabled: isRecordingEnabled)
+        let outcome = session.engineDidDisable(isPlayoutEnabled: isPlayoutEnabled,
+                                               isRecordingEnabled: isRecordingEnabled)
+        if let error = finishEngineEvent(outcome, expectation: platformVoiceProcessingExpectation) {
+            print("[LiveKit] AudioEngine didDisable: failed to update audio session: \(error)")
+            resultCode = LiveKitPlugin.kAudioEngineErrorFailedToConfigureAudioSession
         }
         #endif
         notifyEngineState(isPlayoutEnabled: isPlayoutEnabled, isRecordingEnabled: isRecordingEnabled)

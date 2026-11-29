@@ -245,6 +245,11 @@ class AudioManager {
   /// native audio management is always disabled (LiveKit owns the session).
   /// Switching back to automatic mode reapplies LiveKit's managed policy.
   ///
+  /// Switching to [AudioSessionManagementMode.externalCallSystem] while audio
+  /// is playing or recording is not supported. On iOS the session LiveKit
+  /// activated for that audio would stay active after the call. Select the
+  /// mode before any audio starts.
+  ///
   /// Experimental: this API may change in a future release.
   @experimental
   Future<void> setAudioSessionManagementMode(AudioSessionManagementMode mode) async {

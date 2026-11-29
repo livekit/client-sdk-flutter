@@ -89,15 +89,6 @@ enum LKEngineLifecycleEvent: Equatable, CaseIterable {
     case didDisable
 }
 
-/// The outcome of applying a configuration for the plugin's activation.
-struct LKActivationSettlement: Equatable {
-    /// The apply took an activation on top of the one already held, and that
-    /// extra one has to be given back.
-    let givesOneBack: Bool
-    /// Whether the plugin holds its activation afterwards.
-    let holdsActivation: Bool
-}
-
 /// What to do with a voice-processing expectation change: whether the session
 /// still needs reconfiguring for it, and whether that can happen right now.
 struct LKVoiceProcessingSessionUpdate: Equatable {
@@ -169,81 +160,6 @@ enum LKAudioSessionPolicyResolver {
         case .willEnable: return sessionUpdateSucceeded
         case .didDisable: return true
         }
-    }
-
-    // MARK: Activation
-
-    // RTCAudioSession counts every activation and releases the session only
-    // when the last one is given back, and it decrements on every
-    // deactivation, also below zero. So the plugin holds at most one
-    // activation, and gives back exactly what it took.
-
-    /// Whether applying a configuration also asks to activate the session.
-    ///
-    /// It does when the plugin holds no activation yet. It also does when it
-    /// holds one for a session that went inactive, as during an interruption:
-    /// waiting for the interruption end is not enough, it can fail to
-    /// reactivate or never arrive.
-    static func requestsActivation(ownsActivation: Bool, holdsActivation: Bool, isSessionActive: Bool) -> Bool {
-        guard ownsActivation else { return false }
-        return !holdsActivation || !isSessionActive
-    }
-
-    /// What follows an apply, from the activation count before and after it.
-    ///
-    /// An activation that was taken while one was already held and counted is
-    /// given back, which leaves the session active and the count unchanged.
-    /// The held activation is never given up first: when the attempt takes
-    /// none, the one already held stays, for the interruption end or the full
-    /// stop to use.
-    ///
-    /// An apply that requested no activation took none. A count that rose
-    /// during it belongs to an external call system, which reports its
-    /// activations outside the configuration lock.
-    static func settleActivation(requested: Bool,
-                                 heldBefore: Bool,
-                                 activationsBefore: Int,
-                                 activationsAfter: Int) -> LKActivationSettlement
-    {
-        guard requested, activationsAfter > activationsBefore else {
-            return LKActivationSettlement(givesOneBack: false, holdsActivation: heldBefore)
-        }
-        return LKActivationSettlement(givesOneBack: heldBefore && activationsBefore >= 1, holdsActivation: true)
-    }
-
-    /// Whether a full stop gives an activation back: only one the plugin
-    /// holds. Giving back more would take the count below zero, and the next
-    /// call would then end without releasing the session.
-    static func givesActivationBackAtFullStop(holdsActivation: Bool) -> Bool {
-        holdsActivation
-    }
-
-    /// Whether a failed engine enable gives the activation back. The audio
-    /// device module rolls a failed enable back to the state before it and
-    /// sends no disable. From idle nothing is left to use the session, so an
-    /// activation the enable took is given back. From a running engine the
-    /// earlier state keeps running and keeps the session. An activation held
-    /// before the enable is not the enable's to give back: the app took it
-    /// with an explicit configuration.
-    static func givesActivationBackAfterFailedEnable(isFatalEnableFromIdle: Bool,
-                                                     heldBefore: Bool,
-                                                     holdsAfter: Bool) -> Bool
-    {
-        isFatalEnableFromIdle && !heldBefore && holdsAfter
-    }
-
-    /// Whether a policy push is applied now. One that follows the engine
-    /// lifecycle is only applied while the engine is enabled, and is otherwise
-    /// left cached for the next enable. Activating for it after a full stop
-    /// would leave the session active with no engine behind it.
-    static func appliesPolicyPush(followsEngine: Bool, isEngineEnabled: Bool) -> Bool {
-        !followsEngine || isEngineEnabled
-    }
-
-    /// Whether an explicit deactivation from the app reaches the session: when
-    /// the plugin holds an activation, or someone else's is counted.
-    static func forwardsExplicitDeactivation(holdsActivation: Bool, activations: Int) -> Bool {
-        holdsActivation || activations > 0
     }
 
     /// Whether a runtime processing request should move the session's voice
