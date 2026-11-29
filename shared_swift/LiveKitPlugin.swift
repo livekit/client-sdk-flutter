@@ -375,18 +375,12 @@ public class LiveKitPlugin: NSObject, FlutterPlugin {
             configuration.mode = mode.rawValue
         }
 
-        // Cache the policy so the audio-engine delegate can (re)apply it on
-        // engine lifecycle events. With `automatic` the delegate owns the
-        // timing, so it is applied now only while the engine is running.
-        // Without it (manual mode, an explicit apply) it is applied now. The
-        // flag does not change the management mode, which comes from
-        // setAppleAudioSessionManagementMode alone.
+        // With `automatic` the engine lifecycle owns the timing and the policy
+        // is applied now only while the engine runs. Without it (manual mode,
+        // an explicit apply) it is applied now.
         let automatic = args["automatic"] as? Bool ?? false
         let selectCategoryByEngineState = args["selectCategoryByEngineState"] as? Bool ?? false
         let forceSpeakerOutput = args["forceSpeakerOutput"] as? Bool ?? false
-        // Applied through the observer so the category is resolved from the
-        // live engine state (when category selection is enabled), matching
-        // what the engine-lifecycle callbacks would apply.
         let error = audioEngineObserver?.updatePolicy(configuration,
                                                       appliesNow: !automatic,
                                                       selectCategoryByEngineState: selectCategoryByEngineState,
@@ -417,12 +411,7 @@ public class LiveKitPlugin: NSObject, FlutterPlugin {
         #if os(macOS)
         result(FlutterMethodNotImplemented)
         #else
-        let error: Error?
-        if let audioEngineObserver {
-            error = audioEngineObserver.deactivateSessionExplicitly()
-        } else {
-            error = LiveKitPlugin.deactivateAudioSession()
-        }
+        let error = audioEngineObserver?.deactivateSessionExplicitly()
         if let error {
             print("[LiveKit] Deactivate audio session error: ", error)
             result(FlutterError(code: "deactivateAudioSession", message: error.localizedDescription, details: nil))
@@ -1024,25 +1013,6 @@ extension LiveKitPlugin {
 }
 
 #if !os(macOS)
-@available(iOS 13.0, *)
-extension LiveKitPlugin {
-    /// Deactivates the shared `RTCAudioSession`. Returns `nil` on success.
-    /// Only for when there is no engine observer to ask.
-    static func deactivateAudioSession() -> Error? {
-        let driver = LKRTCAudioSessionDriver()
-        return driver.withLock {
-            // Another deactivation at zero would take the count below it.
-            guard driver.activationCount > 0 else { return nil }
-            do {
-                try driver.deactivate()
-                return nil
-            } catch {
-                return error
-            }
-        }
-    }
-}
-
 /// A session configuration together with the speaker override that goes with it.
 struct LKAudioSessionRequest {
     let configuration: RTCAudioSessionConfiguration
