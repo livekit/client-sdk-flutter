@@ -14,12 +14,6 @@
 
 import Foundation
 
-/// Which audio-session shape to apply for a given engine state.
-///
-/// The values carry no `AVAudioSession` types on purpose: `AVAudioSession` does
-/// not exist on macOS, and keeping the decision free of platform types is what
-/// lets `test/native/` unit test it. `LKAudioEngineObserver` maps each case onto
-/// a concrete `RTCAudioSessionConfiguration`.
 /// Who drives the audio session. Mirrors Dart's `AudioSessionManagementMode`,
 /// and the raw values are the names sent over the method channel.
 enum LKAudioSessionManagementMode: String, Equatable, CaseIterable {
@@ -43,6 +37,12 @@ enum LKAudioSessionManagementMode: String, Equatable, CaseIterable {
     var releasesSessionAtFullStop: Bool { self == .automatic }
 }
 
+/// Which audio-session shape to apply for a given engine state.
+///
+/// The values carry no `AVAudioSession` types on purpose: `AVAudioSession` does
+/// not exist on macOS, and keeping the decision free of platform types is what
+/// lets `test/native/` unit test it. `LKAudioEngineObserver` maps each case onto
+/// a concrete `RTCAudioSessionConfiguration`.
 enum LKAudioSessionDecision: Equatable {
     /// Apply the configuration pushed from Dart verbatim. Either the app owns
     /// the session (manual mode / an explicit per-platform override), or the
