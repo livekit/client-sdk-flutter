@@ -64,10 +64,7 @@ struct LKAudioEngineState: Equatable {
 enum LKAudioSessionOutcome {
     /// The session has the configuration.
     case applied
-    /// No configuration was applied, and that is not an error: the mode
-    /// leaves the session to the app, the engine is not running, a best
-    /// effort configuration did not take, or the operation only released the
-    /// session.
+    /// Nothing was configured, and nothing went wrong.
     case skipped
     case failed(Error)
 
@@ -140,7 +137,7 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
             next.isPlayoutEnabled = isPlayoutEnabled
             next.isRecordingEnabled = isRecordingEnabled
 
-            let outcome = configureFromEngine(next, rollsBackFromIdle: !engine.isEnabled)
+            let outcome = configureFromEngine(next, isStartFromIdle: !engine.isEnabled)
             if LKAudioSessionPolicyResolver.recordsEngineState(after: .willEnable,
                                                               sessionUpdateSucceeded: outcome.error == nil)
             {
@@ -161,10 +158,10 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
 
             // One side still runs, for example playout after the microphone
             // stopped. The category follows the new state.
-            if next.isEnabled { return configureFromEngine(next, rollsBackFromIdle: false) }
+            if next.isEnabled { return configureFromEngine(next, isStartFromIdle: false) }
 
             guard mode.releasesSessionAtFullStop, holdsActivation else { return .skipped }
-            return giveActivationBack().map { .failed($0) } ?? .skipped
+            return giveActivationBack()
         }
     }
 
@@ -175,9 +172,8 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
     /// engine runs. Applying it to a stopped engine would activate a session
     /// with nothing behind it, so it is left for the next enable.
     ///
-    /// The push says how it wants to be applied and nothing about the mode.
-    /// Only `setMode` changes that, so whether the session is activated stays
-    /// with the mode, and a push cannot take it from an external call system.
+    /// Whether the session is activated for it follows the mode, which a
+    /// push does not change.
     func policyUpdated(appliesNow: Bool) -> LKAudioSessionOutcome {
         session.withLock {
             guard appliesNow || engine.isEnabled else { return .skipped }
@@ -191,8 +187,7 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
     /// session mode with it. Otherwise the update waits for the next
     /// configuration.
     ///
-    /// The change, the decision and the configuration happen under one lock,
-    /// so an engine callback cannot come between them.
+    /// An engine callback cannot come between the change and the decision.
     func setPlatformVoiceProcessingExpected(_ expected: Bool) -> LKAudioSessionOutcome {
         session.withLock {
             let update = LKAudioSessionPolicyResolver.voiceProcessingSessionUpdate(
@@ -210,12 +205,9 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
 
     /// The app asks for the session to be released. Besides the plugin's own
     /// activation this also gives back one that someone else holds, as it
-    /// always did. With none counted there is nothing to give back.
+    /// always did.
     func releaseExplicitly() -> LKAudioSessionOutcome {
-        session.withLock {
-            guard holdsActivation || session.activationCount > 0 else { return .skipped }
-            return giveActivationBack().map { .failed($0) } ?? .skipped
-        }
+        session.withLock { giveActivationBack() }
     }
 
     // MARK: Private, session locked
@@ -230,88 +222,83 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
         engine = next
     }
 
-    private func configureFromEngine(_ next: LKAudioEngineState, rollsBackFromIdle: Bool) -> LKAudioSessionOutcome {
+    private func configureFromEngine(_ next: LKAudioEngineState, isStartFromIdle: Bool) -> LKAudioSessionOutcome {
         guard mode.configuresSessionFromEngine else { return .skipped }
-        let result = configure(for: next)
-        guard let error = result.outcome.error else { return result.outcome }
-        if result.isDefaultPreset {
+        let heldBefore = holdsActivation
+        let (outcome, isDefaultPreset) = configure(for: next)
+        guard let error = outcome.error else { return outcome }
+        if isDefaultPreset {
             print("[LiveKit] AudioEngine: default audio session preset not applied, continuing: \(error)")
             return .skipped
         }
         // No disable follows a rejected enable. From idle nothing else would
         // give back an activation this enable took. One held from before
         // stays, the app took it with an explicit configuration.
-        if rollsBackFromIdle, result.tookActivation {
+        if isStartFromIdle, !heldBefore, holdsActivation {
             _ = giveActivationBack()
         }
-        return result.outcome
+        return outcome
     }
 
-    private func configure(for engine: LKAudioEngineState)
-        -> (outcome: LKAudioSessionOutcome, tookActivation: Bool, isDefaultPreset: Bool)
-    {
+    private func configure(for engine: LKAudioEngineState) -> (outcome: LKAudioSessionOutcome, isDefaultPreset: Bool) {
         let inputs = Inputs(mode: mode, engine: engine,
                             isPlatformVoiceProcessingExpected: isPlatformVoiceProcessingExpected)
-        guard let resolved = resolve(inputs) else { return (.skipped, false, false) }
-        let result = apply(resolved.configuration)
-        if let error = result.error {
-            return (.failed(error), result.tookActivation, resolved.isDefaultPreset)
-        }
-        // The pass owed for the expectation is done. The configuration can
-        // come out the same for either expectation, for example one applied
-        // as pushed. A manual configuration does not count: there the
-        // expectation waits for the engine lifecycle to drive the session.
-        if mode.configuresSessionFromEngine { needsVoiceProcessingUpdate = false }
-        return (.applied, result.tookActivation, resolved.isDefaultPreset)
-    }
-
-    private func apply(_ configuration: Session.Configuration) -> (tookActivation: Bool, error: Error?) {
-        let mayActivate = mode.ownsActivation
-        var tookActivation = false
+        guard let resolved = resolve(inputs) else { return (.skipped, false) }
         do {
-            try session.configure(configuration)
-
-            // The session goes inactive under a held activation when an
-            // interruption begins. Its end can fail to activate again, or
-            // never arrive, so an inactive session is activated here too.
-            if mayActivate, !holdsActivation || !session.isActive {
-                try session.activate()
-                if !holdsActivation {
-                    holdsActivation = true
-                    tookActivation = true
-                } else if session.activationCount > 1 {
-                    // The held one is still counted. Giving the second back
-                    // only lowers the count, the session stays active.
-                    try? session.deactivate()
-                }
-                // Now that the session is active, the settings that need it.
-                try session.configure(configuration)
-            }
-
-            do {
-                try session.applyOutputRoute(configuration)
-            } catch {
-                // Before an external call system activates the session the
-                // route can be refused. The next engine event applies it.
-                guard !mayActivate else { throw error }
-                print("[LiveKit] Audio output route not applied, session not active yet: \(error)")
-            }
-            return (tookActivation, nil)
+            try apply(resolved.configuration)
         } catch {
-            return (tookActivation, error)
+            return (.failed(error), resolved.isDefaultPreset)
+        }
+        // The pass owed for the expectation is done. A manual configuration
+        // does not count: there the expectation waits for the engine
+        // lifecycle to drive the session.
+        if mode.configuresSessionFromEngine { needsVoiceProcessingUpdate = false }
+        return (.applied, resolved.isDefaultPreset)
+    }
+
+    private func apply(_ configuration: Session.Configuration) throws {
+        try session.configure(configuration)
+        if try activateIfNeeded() {
+            // Now that the session is active, the settings that need it.
+            try session.configure(configuration)
+        }
+        do {
+            try session.applyOutputRoute(configuration)
+        } catch {
+            // Before an external call system activates the session the route
+            // can be refused. The next engine event applies it.
+            guard !mode.ownsActivation else { throw error }
+            print("[LiveKit] Audio output route not applied, session not active yet: \(error)")
         }
     }
 
-    private func giveActivationBack() -> Error? {
+    /// Takes the activation when the mode allows it and none is held. Also
+    /// activates under a held one when the session went inactive, as it does
+    /// when an interruption begins: the interruption end can fail to activate
+    /// again, or never arrive. Returns whether it activated the session.
+    private func activateIfNeeded() throws -> Bool {
+        guard mode.ownsActivation, !holdsActivation || !session.isActive else { return false }
+        try session.activate()
+        if !holdsActivation {
+            holdsActivation = true
+        } else if session.activationCount > 1 {
+            // The held one is still counted. Giving the second back only
+            // lowers the count, the session stays active.
+            try? session.deactivate()
+        }
+        return true
+    }
+
+    private func giveActivationBack() -> LKAudioSessionOutcome {
         holdsActivation = false
-        // Someone else already gave it back. Another deactivation would take
-        // the count below zero.
-        guard session.activationCount > 0 else { return nil }
+        // When someone else already gave it back, another deactivation would
+        // take the count below zero.
+        guard session.activationCount > 0 else { return .skipped }
         do {
             try session.deactivate()
-            return nil
+            return .skipped
         } catch {
-            return error
+            return .failed(error)
         }
     }
 }

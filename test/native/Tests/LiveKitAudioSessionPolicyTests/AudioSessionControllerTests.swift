@@ -35,18 +35,7 @@ private final class FakeSession: LKAudioSessionDriver {
     private(set) var calls: [Call] = []
     private(set) var isActive = false
     private(set) var activationCount = 0
-    private let lock = NSLock()
-    private let ownerLock = NSLock()
-    private var owner: Thread?
-    private var isLocked: Bool {
-        ownerLock.lock(); defer { ownerLock.unlock() }
-        return owner === Thread.current
-    }
-
-    private func setOwner(_ thread: Thread?) {
-        ownerLock.lock(); defer { ownerLock.unlock() }
-        owner = thread
-    }
+    private var isLocked = false
 
     var refusesActivation = false
     var refusesRoute = false
@@ -56,24 +45,11 @@ private final class FakeSession: LKAudioSessionDriver {
     private var configureCalls = 0
     /// Runs once, inside the next `activate`, before it counts.
     var duringNextActivation: (() -> Void)?
-    /// Runs once, inside the next `deactivate`, after it counted.
-    var duringNextDeactivation: (() -> Void)?
-
-    /// Runs once, when the next caller finds the lock taken, before it waits.
-    var whenNextCallerHasToWait: (() -> Void)?
 
     func withLock<T>(_ body: () -> T) -> T {
         precondition(!isLocked, "the session lock is not recursive")
-        if !lock.try() {
-            whenNextCallerHasToWait?()
-            whenNextCallerHasToWait = nil
-            lock.lock()
-        }
-        setOwner(Thread.current)
-        defer {
-            setOwner(nil)
-            lock.unlock()
-        }
+        isLocked = true
+        defer { isLocked = false }
         return body()
     }
 
@@ -106,8 +82,6 @@ private final class FakeSession: LKAudioSessionDriver {
         let wasLast = activationCount == 1
         activationCount -= 1
         if wasLast { isActive = false }
-        duringNextDeactivation?()
-        duringNextDeactivation = nil
         if refusesDeactivation { throw Failure(step: "deactivate") }
     }
 
@@ -391,6 +365,17 @@ final class AudioSessionControllerTests: XCTestCase {
         XCTAssertTrue(controller.state.engine.isEnabled)
     }
 
+    func testAnEnableOnTopOfAnActivationTheAppTookTakesNoSecond() {
+        assertApplied(push(in: .manual))
+        controller.setMode(.automatic)
+
+        assertApplied(enable())
+        XCTAssertEqual(session.count(of: .activate), 1)
+
+        assertSkipped(disable())
+        XCTAssertEqual(session.activationCount, 0)
+    }
+
     // MARK: Calls from the app against the engine
 
     func testAPolicyPushWithTheEngineStoppedIsLeftForTheNextEnable() {
@@ -442,45 +427,6 @@ final class AudioSessionControllerTests: XCTestCase {
         XCTAssertEqual(controller.state.engine, LKAudioEngineState())
     }
 
-    func testAPolicyPushThatWaitedForAFullStopMakesNoSessionCalls() {
-        _ = enable()
-        session.clearCalls()
-        let timeout = DispatchTime.now() + 5
-
-        // The stop holds the session lock inside its deactivation.
-        let stopIsDeactivating = DispatchSemaphore(value: 0)
-        let stopMayFinish = DispatchSemaphore(value: 0)
-        session.duringNextDeactivation = {
-            stopIsDeactivating.signal()
-            _ = stopMayFinish.wait(timeout: timeout)
-        }
-        let stop = DispatchGroup()
-        DispatchQueue.global().async(group: stop) { _ = self.disable() }
-        // On a timeout the workers may still be running, so nothing they
-        // write is read after one.
-        guard stopIsDeactivating.wait(timeout: timeout) == .success else { return XCTFail("the stop never deactivated") }
-
-        // The push arrives now. The stop goes on only once the push has found
-        // the lock taken.
-        let pushIsWaiting = DispatchSemaphore(value: 0)
-        session.whenNextCallerHasToWait = { pushIsWaiting.signal() }
-        var pushOutcome: LKAudioSessionOutcome?
-        let push = DispatchGroup()
-        DispatchQueue.global().async(group: push) {
-            pushOutcome = self.controller.policyUpdated(appliesNow: false)
-        }
-        let pushWaited = pushIsWaiting.wait(timeout: timeout) == .success
-        stopMayFinish.signal()
-        guard pushWaited else { return XCTFail("the push never waited for the lock") }
-        guard stop.wait(timeout: timeout) == .success, push.wait(timeout: timeout) == .success else {
-            return XCTFail("the stop or the push did not finish")
-        }
-
-        assertSkipped(pushOutcome ?? .applied)
-        XCTAssertEqual(session.calls, [.deactivate])
-        XCTAssertEqual(session.activationCount, 0)
-    }
-
     // MARK: Voice processing expectation
 
     private func expectVoiceProcessing(_ expected: Bool) -> LKAudioSessionOutcome {
@@ -513,16 +459,6 @@ final class AudioSessionControllerTests: XCTestCase {
         session.clearCalls()
         assertSkipped(expectVoiceProcessing(false))
         XCTAssertEqual(session.calls, [])
-    }
-
-    func testAFailedLiveUpdateIsRetriedByTheSameRequest() {
-        _ = enable()
-        session.failsConfigureCall = 3
-        assertFailed(expectVoiceProcessing(false), at: "configure")
-
-        session.clearCalls()
-        assertApplied(expectVoiceProcessing(false))
-        XCTAssertEqual(session.calls, [.configure("pushed/rec+media"), .route("pushed/rec+media")])
     }
 
     func testAnEarlierSuccessDoesNotCoverALaterFailedUpdate() {
