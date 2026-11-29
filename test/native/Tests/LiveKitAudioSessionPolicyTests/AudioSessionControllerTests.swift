@@ -363,6 +363,11 @@ final class AudioSessionControllerTests: XCTestCase {
         session.failsConfigureCall = 1
         assertSkipped(enable())
         XCTAssertTrue(controller.state.engine.isEnabled)
+
+        // The engine runs, so it has the activation, and the stop gives it back.
+        XCTAssertEqual(session.activationCount, 1)
+        assertSkipped(disable())
+        XCTAssertEqual(session.activationCount, 0)
     }
 
     func testAnEnableOnTopOfAnActivationTheAppTookTakesNoSecond() {

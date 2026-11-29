@@ -228,7 +228,10 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
         let (outcome, isDefaultPreset) = configure(for: next)
         guard let error = outcome.error else { return outcome }
         if isDefaultPreset {
+            // The engine goes on without the preset, so it still gets the
+            // activation.
             print("[LiveKit] AudioEngine: default audio session preset not applied, continuing: \(error)")
+            _ = try? activateIfNeeded()
             return .skipped
         }
         // No disable follows a rejected enable. From idle nothing else would
