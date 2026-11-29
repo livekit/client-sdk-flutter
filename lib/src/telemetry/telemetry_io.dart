@@ -40,7 +40,7 @@ import '../track/local/local.dart';
 import '../track/options.dart';
 import '../types/internal.dart';
 import '../types/other.dart';
-import '../uniffi/uniffi_io.dart' as ffi;
+import '../ffi/ffi_io.dart' as ffi;
 import 'telemetry.dart';
 
 // MARK: - Pipeline
@@ -613,11 +613,11 @@ class _RoomTelemetry implements RoomTelemetry {
         protoReason != null && protoReason != lk_models.ReconnectReason.RR_UNKNOWN
             ? ffi.telemetryReconnectReason(proto: protoReason.value)
             : switch (reason) {
-                ClientDisconnectReason.signal => ffi.ReconnectReason.signalDisconnected,
+                ClientDisconnectReason.signal => ffi.TelemetryReconnectReason.signalDisconnected,
                 ClientDisconnectReason.peerConnectionClosed ||
                 ClientDisconnectReason.peerConnectionFailed ||
-                ClientDisconnectReason.negotiationFailed => ffi.ReconnectReason.transportFailed,
-                _ => ffi.ReconnectReason.unknown,
+                ClientDisconnectReason.negotiationFailed => ffi.TelemetryReconnectReason.transportFailed,
+                _ => ffi.TelemetryReconnectReason.unknown,
               },
       ),
     ),

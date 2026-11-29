@@ -23,7 +23,7 @@ import 'dart:isolate';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:livekit_client/src/telemetry/telemetry_io.dart' show telemetryScopeFactory;
-import 'package:livekit_client/src/uniffi/uniffi_io.dart' as ffi;
+import 'package:livekit_client/src/ffi/ffi_io.dart' as ffi;
 import '../mock/e2e_container.dart';
 import '../mock/peerconnection_mock.dart';
 

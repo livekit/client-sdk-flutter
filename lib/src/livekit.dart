@@ -24,7 +24,7 @@ import 'telemetry/telemetry.dart';
 /// Main entry point to connect to a room.
 /// {@category Room}
 class LiveKitClient {
-  static const version = '2.13.0';
+  static const version = '2.14.0';
 
   /// Opts this process out of client telemetry, in effect as soon as it is called: collection
   /// stops and Rooms created afterwards collect nothing. Everything not yet sent — queued, open or
@@ -57,11 +57,15 @@ class LiveKitClient {
   /// [AudioManager.setAudioSessionOptions]. A future SDK/WebRTC integration may
   /// make those Android playout attributes runtime-updatable; for now, pass them
   /// here before WebRTC initializes.
+  ///
+  /// [enableWARP] and [zeroPlayoutDelay] are enabled by default on native
+  /// platforms. Pass `false` to opt out. They are applied only through this
+  /// call, so an app that never calls [initialize] keeps WebRTC's defaults.
   static Future<void> initialize({
     bool bypassVoiceProcessing = false,
     AudioSessionOptions? initialAudioSessionOptions,
-    bool enableWARP = false,
-    bool zeroPlayoutDelay = false,
+    bool enableWARP = true,
+    bool zeroPlayoutDelay = true,
   }) async {
     if (lkPlatformIsMobile()) {
       // bypassVoiceProcessing controls only WebRTC voice processing. Android

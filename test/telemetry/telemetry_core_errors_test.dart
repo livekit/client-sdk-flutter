@@ -27,7 +27,7 @@ import 'package:livekit_client/src/core/signal_client.dart';
 import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
 import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
 import 'package:livekit_client/src/telemetry/telemetry_io.dart' show liveSpanHandles, telemetryScopeFactory;
-import 'package:livekit_client/src/uniffi/uniffi_io.dart' as ffi;
+import 'package:livekit_client/src/ffi/ffi_io.dart' as ffi;
 import '../mock/e2e_container.dart';
 import '../mock/media_stream_mock.dart';
 import '../mock/peerconnection_mock.dart';

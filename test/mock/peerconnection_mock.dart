@@ -35,61 +35,22 @@ MockDataChannel? findMockDataChannelByLabel(String label, {bool requireListener 
 /// publisher↔subscriber loopback.
 List<MockDataChannel> get mockDataChannels => _dataChannels;
 
+/// Called with every reliable channel the SDK creates, so a test can watch the
+/// channel a full reconnect creates from the moment it exists.
+void Function(MockDataChannel dc)? onMockReliableChannelCreated;
+
 /// Reset the global mock-channel list. Tests that create a fresh `E2EContainer`
 /// after an earlier one finished must call this before re-connecting, otherwise
 /// the publisher↔subscriber pairing (which only fires when the list reaches
 /// length 2) will not happen on the new channels.
 void resetMockDataChannels() {
   _dataChannels.clear();
+  onMockReliableChannelCreated = null;
 }
 
 /// Remote MediaStreamTrack ids (→ kind) every mock peer connection reports a growing
 /// `inbound-rtp` stream for, as if media arrived.
 final mockInboundTracks = <String, String>{};
-
-/// A sender for [MockPeerConnection.addTransceiver].
-class MockRtpSender extends RTCRtpSender {
-  MockRtpSender(this._track);
-
-  final MediaStreamTrack? _track;
-
-  @override
-  MediaStreamTrack? get track => _track;
-
-  @override
-  String get senderId => 'mock-sender';
-
-  @override
-  Future<List<StatsReport>> getStats() async => [];
-
-  @override
-  Future<void> replaceTrack(MediaStreamTrack? track) async {}
-
-  @override
-  Future<void> dispose() async {}
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError('${invocation.memberName}');
-}
-
-class MockRtpTransceiver extends RTCRtpTransceiver {
-  MockRtpTransceiver(this.sender);
-
-  @override
-  final RTCRtpSender sender;
-
-  @override
-  String get mid => '0';
-
-  @override
-  Future<void> setCodecPreferences(List<RTCRtpCodecCapability> codecs) async {}
-
-  @override
-  Future<void> stop() async {}
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError('${invocation.memberName}');
-}
 
 class MockPeerConnection extends RTCPeerConnection {
   static const _offerType = 'offer';
@@ -292,6 +253,7 @@ a=rtpmap:32 MPV/90000
     final dc = MockDataChannel(dataChannelDict.id, label);
     if (label == '_reliable') {
       _dataChannels.add(dc);
+      onMockReliableChannelCreated?.call(dc);
     }
     return dc;
   }
@@ -378,11 +340,56 @@ a=rtpmap:32 MPV/90000
     appliedConfiguration = configuration;
   }
 
+  /// Configuration the SDK created this peer connection with.
+  Map<String, dynamic>? createConfiguration;
+
   static Future<RTCPeerConnection> create(
     Map<String, dynamic> configuration, [
     Map<String, dynamic>? constraints,
-  ]) async => MockPeerConnection();
+  ]) async => MockPeerConnection()..createConfiguration = configuration;
 
   @override
   Future<void> restartIce() async {}
+}
+
+/// A sender for [MockPeerConnection.addTransceiver].
+class MockRtpSender implements RTCRtpSender {
+  MockRtpSender(this.track);
+
+  @override
+  MediaStreamTrack? track;
+
+  @override
+  String get senderId => 'mock-sender';
+
+  @override
+  Future<List<StatsReport>> getStats() async => [];
+
+  @override
+  Future<void> replaceTrack(MediaStreamTrack? track) async => this.track = track;
+
+  @override
+  Future<void> dispose() async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class MockRtpTransceiver implements RTCRtpTransceiver {
+  MockRtpTransceiver(this.sender);
+
+  @override
+  final RTCRtpSender sender;
+
+  @override
+  String get mid => '0';
+
+  @override
+  Future<void> setCodecPreferences(List<RTCRtpCodecCapability> codecs) async {}
+
+  @override
+  Future<void> stop() async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
