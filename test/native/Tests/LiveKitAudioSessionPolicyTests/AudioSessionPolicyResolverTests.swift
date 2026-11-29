@@ -456,17 +456,39 @@ final class ActivationTests: XCTestCase {
         )
     }
 
-    func testAFailedStartFromIdleGivesTheActivationBack() {
+    func testAFailedStartFromIdleGivesBackTheActivationItTook() {
         // The session was activated, then the configuration failed. No disable
         // follows, so nothing else would release it.
-        XCTAssertTrue(Resolver.givesActivationBackAfterFailedEnable(wasEngineEnabled: false))
         let settlement = Resolver.settleActivation(requested: true, heldBefore: false, activationsBefore: 0, activationsAfter: 1)
-        XCTAssertTrue(Resolver.givesActivationBackAtFullStop(holdsActivation: settlement.holdsActivation))
+        XCTAssertTrue(Resolver.givesActivationBackAfterFailedEnable(
+            isFatalEnableFromIdle: true, heldBefore: false, holdsAfter: settlement.holdsActivation
+        ))
     }
 
-    func testAFailedEnableOnARunningEngineKeepsTheActivation() {
-        // The engine rolls back to the state before, which still plays or records.
-        XCTAssertFalse(Resolver.givesActivationBackAfterFailedEnable(wasEngineEnabled: true))
+    func testAFailedStartKeepsAnActivationHeldBefore() {
+        // The app activated with an explicit configuration before the call.
+        XCTAssertFalse(Resolver.givesActivationBackAfterFailedEnable(isFatalEnableFromIdle: true, heldBefore: true, holdsAfter: true))
+    }
+
+    func testAFailedStartThatTookNothingGivesNothingBack() {
+        XCTAssertFalse(Resolver.givesActivationBackAfterFailedEnable(isFatalEnableFromIdle: true, heldBefore: false, holdsAfter: false))
+    }
+
+    func testAFailedEnableThatDoesNotRejectAStartFromIdleKeepsTheActivation() {
+        // A running engine rolls back to a state that still plays or records,
+        // and a failed default preset lets the start go on.
+        XCTAssertFalse(Resolver.givesActivationBackAfterFailedEnable(isFatalEnableFromIdle: false, heldBefore: false, holdsAfter: true))
+    }
+
+    func testAPolicyPushThatFollowsTheEngineWaitsForARunningEngine() {
+        XCTAssertTrue(Resolver.appliesPolicyPush(followsEngine: true, isEngineEnabled: true))
+        // A full stop came first. The push stays cached for the next enable.
+        XCTAssertFalse(Resolver.appliesPolicyPush(followsEngine: true, isEngineEnabled: false))
+    }
+
+    func testAManualPolicyPushIsAlwaysApplied() {
+        XCTAssertTrue(Resolver.appliesPolicyPush(followsEngine: false, isEngineEnabled: false))
+        XCTAssertTrue(Resolver.appliesPolicyPush(followsEngine: false, isEngineEnabled: true))
     }
 
     func testAFullStopOnlyGivesBackWhatIsHeld() {
