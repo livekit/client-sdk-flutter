@@ -195,6 +195,14 @@ enum LKAudioSessionPolicyResolver {
         holdsActivation
     }
 
+    /// Whether a failed engine enable gives the activation back. The audio
+    /// device module rolls a failed enable back to the state before it and
+    /// sends no disable. From idle nothing is left to use the session. From a
+    /// running engine the earlier state keeps running and keeps the session.
+    static func givesActivationBackAfterFailedEnable(wasEngineEnabled: Bool) -> Bool {
+        !wasEngineEnabled
+    }
+
     /// Whether an explicit deactivation from the app reaches the session: when
     /// the plugin holds an activation, or someone else's is counted.
     static func forwardsExplicitDeactivation(holdsActivation: Bool, activations: Int) -> Bool {

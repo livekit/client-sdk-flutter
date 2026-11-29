@@ -409,8 +409,10 @@ final class ActivationTests: XCTestCase {
     }
 
     func testAReconfigurationTakesNothing() {
+        // Held and active: the apply only configures.
+        XCTAssertFalse(Resolver.requestsActivation(ownsActivation: true, holdsActivation: true, isSessionActive: true))
         XCTAssertEqual(
-            Resolver.settleActivation(requested: true, heldBefore: true, activationsBefore: 1, activationsAfter: 1),
+            Resolver.settleActivation(requested: false, heldBefore: true, activationsBefore: 1, activationsAfter: 1),
             LKActivationSettlement(givesOneBack: false, holdsActivation: true)
         )
     }
@@ -452,6 +454,19 @@ final class ActivationTests: XCTestCase {
             Resolver.settleActivation(requested: false, heldBefore: false, activationsBefore: 0, activationsAfter: 1),
             LKActivationSettlement(givesOneBack: false, holdsActivation: false)
         )
+    }
+
+    func testAFailedStartFromIdleGivesTheActivationBack() {
+        // The session was activated, then the configuration failed. No disable
+        // follows, so nothing else would release it.
+        XCTAssertTrue(Resolver.givesActivationBackAfterFailedEnable(wasEngineEnabled: false))
+        let settlement = Resolver.settleActivation(requested: true, heldBefore: false, activationsBefore: 0, activationsAfter: 1)
+        XCTAssertTrue(Resolver.givesActivationBackAtFullStop(holdsActivation: settlement.holdsActivation))
+    }
+
+    func testAFailedEnableOnARunningEngineKeepsTheActivation() {
+        // The engine rolls back to the state before, which still plays or records.
+        XCTAssertFalse(Resolver.givesActivationBackAfterFailedEnable(wasEngineEnabled: true))
     }
 
     func testAFullStopOnlyGivesBackWhatIsHeld() {

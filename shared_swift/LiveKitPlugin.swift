@@ -1033,7 +1033,7 @@ extension LiveKitPlugin {
 @available(iOS 13.0, *)
 extension LiveKitPlugin {
     /// Applies an `RTCAudioSessionConfiguration` to the shared `RTCAudioSession`.
-    /// Safe to call on any thread.
+    /// The caller holds the session's configuration lock.
     ///
     /// `RTCAudioSession` counts every activation and only releases the session
     /// when the last one is given back, so this plugin holds at most one.
@@ -1047,10 +1047,8 @@ extension LiveKitPlugin {
     static func applyAudioSessionConfiguration(_ configuration: RTCAudioSessionConfiguration,
                                                forceSpeakerOutput: Bool,
                                                ownsActivation: Bool,
-                                               holdsActivation: Bool) -> (error: Error?, holdsActivation: Bool) {
-        let rtcSession = RTCAudioSession.sharedInstance()
-        rtcSession.lockForConfiguration()
-        defer { rtcSession.unlockForConfiguration() }
+                                               holdsActivation: Bool,
+                                               lockedSession rtcSession: RTCAudioSession) -> (error: Error?, holdsActivation: Bool) {
         let activate = LKAudioSessionPolicyResolver.requestsActivation(ownsActivation: ownsActivation,
                                                                        holdsActivation: holdsActivation,
                                                                        isSessionActive: rtcSession.isActive)
@@ -1113,6 +1111,11 @@ extension LiveKitPlugin {
         let rtcSession = RTCAudioSession.sharedInstance()
         rtcSession.lockForConfiguration()
         defer { rtcSession.unlockForConfiguration() }
+        return deactivate(lockedSession: rtcSession)
+    }
+
+    /// The caller holds the session's configuration lock.
+    static func deactivate(lockedSession rtcSession: RTCAudioSession) -> Error? {
         do {
             try rtcSession.setActive(false)
             return nil
@@ -1172,6 +1175,8 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
     // RTCAudioSession. Reconfiguring while it is held must not activate again:
     // RTCAudioSession counts activations, and the single deactivation at a
     // full stop only releases the session when the count is back at one.
+    // Guarded by the RTCAudioSession configuration lock, not by `lock`. See
+    // withActivationLock.
     private var holdsActivation = false
     // Last recording state seen, so an immediate re-apply (e.g. speaker toggle
     // while the engine is running) can resolve the category from current state.
@@ -1248,48 +1253,62 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
         return apply(resolved.configuration, forceSpeakerOutput: forceSpeakerOutput, ownsActivation: ownsActivation)
     }
 
+    /// Runs `body` under the session's configuration lock. Every read and
+    /// write of `holdsActivation` goes through here, together with the
+    /// activation or deactivation it belongs to. An apply on the audio thread
+    /// and a release from the app then cannot interleave: the second one sees
+    /// the count and `holdsActivation` the first one left.
+    ///
+    /// The lock is not recursive, and `lock` must not be held when calling.
+    private func withActivationLock<T>(_ body: (RTCAudioSession) -> T) -> T {
+        let rtcSession = RTCAudioSession.sharedInstance()
+        rtcSession.lockForConfiguration()
+        defer { rtcSession.unlockForConfiguration() }
+        return body(rtcSession)
+    }
+
     /// Applies a configuration, taking this plugin's activation when it owns
     /// activation and does not hold one, or holds one for a session that went
     /// inactive.
     private func apply(_ configuration: RTCAudioSessionConfiguration,
                        forceSpeakerOutput: Bool,
                        ownsActivation: Bool) -> Error? {
-        lock.lock()
-        let holds = holdsActivation
-        lock.unlock()
-        let outcome = LiveKitPlugin.applyAudioSessionConfiguration(configuration,
-                                                                 forceSpeakerOutput: forceSpeakerOutput,
-                                                                 ownsActivation: ownsActivation,
-                                                                 holdsActivation: holds)
-        lock.lock()
-        holdsActivation = outcome.holdsActivation
-        lock.unlock()
-        return outcome.error
+        withActivationLock { rtcSession in
+            let outcome = LiveKitPlugin.applyAudioSessionConfiguration(configuration,
+                                                                     forceSpeakerOutput: forceSpeakerOutput,
+                                                                     ownsActivation: ownsActivation,
+                                                                     holdsActivation: holdsActivation,
+                                                                     lockedSession: rtcSession)
+            holdsActivation = outcome.holdsActivation
+            return outcome.error
+        }
     }
 
     /// Gives this plugin's activation back at a full stop, when it holds one.
     /// `RTCAudioSession` drops it whether or not deactivating the session
     /// succeeds, so it is no longer held either way.
     func deactivateSession() -> Error? {
-        lock.lock()
-        let holds = holdsActivation
-        holdsActivation = false
-        lock.unlock()
-        guard LKAudioSessionPolicyResolver.givesActivationBackAtFullStop(holdsActivation: holds) else { return nil }
-        return LiveKitPlugin.deactivateAudioSession()
+        withActivationLock { rtcSession in
+            let holds = holdsActivation
+            holdsActivation = false
+            guard LKAudioSessionPolicyResolver.givesActivationBackAtFullStop(holdsActivation: holds) else { return nil }
+            return LiveKitPlugin.deactivate(lockedSession: rtcSession)
+        }
     }
 
     /// An explicit deactivation from the app. It also reaches the session when
-    /// this plugin holds nothing but another activation is counted.
+    /// this plugin holds nothing but another activation is counted. The count
+    /// is read under the lock, so an activation still in flight is counted
+    /// before this decides.
     func deactivateSessionExplicitly() -> Error? {
-        lock.lock()
-        let holds = holdsActivation
-        holdsActivation = false
-        lock.unlock()
-        let activations = Int(RTCAudioSession.sharedInstance().activationCount)
-        guard LKAudioSessionPolicyResolver.forwardsExplicitDeactivation(holdsActivation: holds, activations: activations)
-        else { return nil }
-        return LiveKitPlugin.deactivateAudioSession()
+        withActivationLock { rtcSession in
+            let holds = holdsActivation
+            holdsActivation = false
+            guard LKAudioSessionPolicyResolver.forwardsExplicitDeactivation(holdsActivation: holds,
+                                                                            activations: Int(rtcSession.activationCount))
+            else { return nil }
+            return LiveKitPlugin.deactivate(lockedSession: rtcSession)
+        }
     }
 
     private func applyManagedConfiguration(isRecordingEnabled: Bool) -> Error? {
@@ -1478,9 +1497,18 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
         var resultCode = 0
         #if !os(macOS)
         if isPlayoutEnabled || isRecordingEnabled {
+            let wasEngineEnabled = isSessionActive
             if let error = applyManagedConfiguration(isRecordingEnabled: isRecordingEnabled) {
                 print("[LiveKit] AudioEngine willEnable: failed to configure audio session: \(error)")
                 resultCode = LiveKitPlugin.kAudioEngineErrorFailedToConfigureAudioSession
+                // The session can have been activated before the configuration
+                // failed. No didDisable follows a failed willEnable, so a start
+                // from idle gives the activation back here.
+                if LKAudioSessionPolicyResolver.givesActivationBackAfterFailedEnable(wasEngineEnabled: wasEngineEnabled),
+                   let error = deactivateSession()
+                {
+                    print("[LiveKit] AudioEngine willEnable: failed to deactivate audio session: \(error)")
+                }
             }
             if LKAudioSessionPolicyResolver.recordsEngineState(after: .willEnable,
                                                               sessionUpdateSucceeded: resultCode == 0)
