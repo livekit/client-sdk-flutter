@@ -379,17 +379,15 @@ public class LiveKitPlugin: NSObject, FlutterPlugin {
         // engine lifecycle events. Manual mode applies it immediately. The
         // other modes apply it now only while the engine is running, since the
         // delegate configures the session when the engine enables.
-        // Callers from before the mode was sent by name pass an `automatic`
-        // flag, or nothing, which applies the configuration at once.
-        let managementMode: LKAudioSessionManagementMode
-        if let name = args["managementMode"] as? String {
-            guard let mode = LKAudioSessionManagementMode(rawValue: name) else {
-                result(FlutterError(code: "configure", message: "Unknown audio session management mode", details: name))
-                return
-            }
-            managementMode = mode
-        } else {
-            managementMode = (args["automatic"] as? Bool ?? false) ? .automatic : .manual
+        // The mode is required. The arguments from before it was sent by name,
+        // an `automatic` flag here and a separate activation flag, cannot be
+        // told apart from an external call system here, and guessing would
+        // activate a session that call system owns.
+        guard let managementMode = (args["managementMode"] as? String).flatMap(LKAudioSessionManagementMode.init(rawValue:)) else {
+            result(FlutterError(code: "configure",
+                                message: "configureNativeAudio needs a managementMode of automatic, manual or externalCallSystem",
+                                details: args["managementMode"] ?? nil))
+            return
         }
         let selectCategoryByEngineState = args["selectCategoryByEngineState"] as? Bool ?? false
         let forceSpeakerOutput = args["forceSpeakerOutput"] as? Bool ?? false
@@ -1040,6 +1038,8 @@ extension LiveKitPlugin {
     static func deactivateAudioSession() -> Error? {
         let driver = LKRTCAudioSessionDriver()
         return driver.withLock {
+            // Another deactivation at zero would take the count below it.
+            guard driver.activationCount > 0 else { return nil }
             do {
                 try driver.deactivate()
                 return nil

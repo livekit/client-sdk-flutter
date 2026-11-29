@@ -109,9 +109,9 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
     private var engine = LKAudioEngineState()
     private var holdsActivation = false
     private var isPlatformVoiceProcessingExpected = true
-    // True while the session does not reflect the expectation above yet.
-    // Stays set until a configuration for it succeeds, so repeating a request
-    // after a failed one applies again.
+    // True while a configuration pass is owed for the expectation above.
+    // Stays set until one succeeds, so repeating a request after a failed
+    // one applies again.
     private var needsVoiceProcessingUpdate = false
 
     init(session: Session, resolve: @escaping Resolver) {
@@ -254,9 +254,10 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
         if let error = result.error {
             return (.failed(error), result.tookActivation, resolved.isDefaultPreset)
         }
-        // The session now reflects the expectation it was resolved from. A
-        // manual configuration is applied as pushed and reflects none, so the
-        // update keeps waiting for the engine lifecycle to drive the session.
+        // The pass owed for the expectation is done. The configuration can
+        // come out the same for either expectation, for example one applied
+        // as pushed. A manual configuration does not count: there the
+        // expectation waits for the engine lifecycle to drive the session.
         if mode.configuresSessionFromEngine { needsVoiceProcessingUpdate = false }
         return (.applied, result.tookActivation, resolved.isDefaultPreset)
     }

@@ -50,9 +50,16 @@ private final class FakeSession: LKAudioSessionDriver {
     /// Runs once, inside the next `deactivate`, after it counted.
     var duringNextDeactivation: (() -> Void)?
 
+    /// Runs once, when the next caller finds the lock taken, before it waits.
+    var whenNextCallerHasToWait: (() -> Void)?
+
     func withLock<T>(_ body: () -> T) -> T {
         precondition(!isLocked, "the session lock is not recursive")
-        lock.lock()
+        if !lock.try() {
+            whenNextCallerHasToWait?()
+            whenNextCallerHasToWait = nil
+            lock.lock()
+        }
         owner = Thread.current
         defer {
             owner = nil
@@ -422,31 +429,33 @@ final class AudioSessionControllerTests: XCTestCase {
     func testAPolicyPushThatWaitedForAFullStopMakesNoSessionCalls() {
         _ = enable()
         session.clearCalls()
+        let timeout = DispatchTime.now() + 5
 
         // The stop holds the session lock inside its deactivation.
         let stopIsDeactivating = DispatchSemaphore(value: 0)
         let stopMayFinish = DispatchSemaphore(value: 0)
         session.duringNextDeactivation = {
             stopIsDeactivating.signal()
-            stopMayFinish.wait()
+            _ = stopMayFinish.wait(timeout: timeout)
         }
-        let done = DispatchGroup()
-        DispatchQueue.global().async(group: done) { _ = self.disable() }
-        stopIsDeactivating.wait()
+        let stop = DispatchGroup()
+        DispatchQueue.global().async(group: stop) { _ = self.disable() }
+        XCTAssertEqual(stopIsDeactivating.wait(timeout: timeout), .success)
 
-        // The push arrives now and has to wait for the lock.
+        // The push arrives now. The stop goes on only once the push has found
+        // the lock taken.
+        let pushIsWaiting = DispatchSemaphore(value: 0)
+        session.whenNextCallerHasToWait = { pushIsWaiting.signal() }
         var pushOutcome: LKAudioSessionOutcome?
-        let pushStarted = DispatchSemaphore(value: 0)
-        DispatchQueue.global().async(group: done) {
-            pushStarted.signal()
+        let push = DispatchGroup()
+        DispatchQueue.global().async(group: push) {
             pushOutcome = self.controller.policyUpdated(mode: .automatic)
         }
-        pushStarted.wait()
-        Thread.sleep(forTimeInterval: 0.05)
-        XCTAssertNil(pushOutcome)
+        XCTAssertEqual(pushIsWaiting.wait(timeout: timeout), .success)
 
         stopMayFinish.signal()
-        done.wait()
+        XCTAssertEqual(stop.wait(timeout: timeout), .success)
+        XCTAssertEqual(push.wait(timeout: timeout), .success)
 
         assertSkipped(pushOutcome ?? .applied)
         XCTAssertEqual(session.calls, [.deactivate])
