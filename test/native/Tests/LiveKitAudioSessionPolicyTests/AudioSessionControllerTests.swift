@@ -602,6 +602,11 @@ final class AudioSessionControllerTests: XCTestCase {
         XCTAssertTrue(wasLocked)
     }
 
+    func testAPolicyIsStoredBeforeItIsApplied() {
+        assertApplied(controller.policyUpdated(appliesNow: true) { self.pushed = "new" })
+        XCTAssertEqual(session.calls.first, .configure("new/play"))
+    }
+
     func testAPushDoesNotTakeTheSessionFromAnExternalCallSystem() {
         controller.setMode(.externalCallSystem)
         assertSkipped(controller.policyUpdated(appliesNow: false))
