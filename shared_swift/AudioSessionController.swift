@@ -172,10 +172,13 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
     /// engine runs. Applying it to a stopped engine would activate a session
     /// with nothing behind it, so it is left for the next enable.
     ///
-    /// Whether the session is activated for it follows the mode, which a
-    /// push does not change.
+    /// The mode is one value for the process, and another Flutter engine can
+    /// have set it since. So the push also says again whether the engine
+    /// lifecycle drives the session, which the pushing side knows for itself.
+    /// It never says who activates: an external call system keeps the session.
     func policyUpdated(appliesNow: Bool) -> LKAudioSessionOutcome {
         session.withLock {
+            if mode != .externalCallSystem { mode = appliesNow ? .manual : .automatic }
             guard appliesNow || engine.isEnabled else { return .skipped }
             return configure(for: engine).outcome
         }

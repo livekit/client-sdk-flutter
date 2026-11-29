@@ -578,9 +578,9 @@ final class AudioSessionControllerTests: XCTestCase {
     // MARK: A push and the mode
     //
     // The mode is one value for the process. Another Flutter engine can have
-    // set it since this one pushed, so a push must behave under any mode.
+    // set it since this one pushed.
 
-    func testAManagedPushLeavesTheModeAlone() {
+    func testAPushDoesNotTakeTheSessionFromAnExternalCallSystem() {
         controller.setMode(.externalCallSystem)
         assertSkipped(controller.policyUpdated(appliesNow: false))
         XCTAssertEqual(controller.state.mode, .externalCallSystem)
@@ -599,17 +599,32 @@ final class AudioSessionControllerTests: XCTestCase {
         XCTAssertEqual(controller.state.mode, .externalCallSystem)
     }
 
-    func testAManagedPushInManualModeWaitsForTheEngine() {
+    func testAManagedPushPutsTheEngineLifecycleBackInCharge() {
+        // Another engine selected manual mode. This one pushes as automatic.
         controller.setMode(.manual)
         assertSkipped(controller.policyUpdated(appliesNow: false))
         XCTAssertEqual(session.calls, [])
+
+        // Its call is configured and activated when the engine enables.
+        assertApplied(enable())
+        XCTAssertEqual(session.activationCount, 1)
+        assertSkipped(disable())
         XCTAssertEqual(session.activationCount, 0)
     }
 
-    func testAnExplicitPushInAutomaticModeIsAppliedAtOnce() {
+    func testAnExplicitPushTakesTheSessionFromTheEngineLifecycle() {
+        // Another engine selected automatic mode. This one applies explicitly.
         assertApplied(controller.policyUpdated(appliesNow: true))
         XCTAssertEqual(session.activationCount, 1)
-        XCTAssertEqual(controller.state.mode, .automatic)
+
+        // The activation is the app's to release, a call does not end it.
+        session.clearCalls()
+        assertSkipped(enable())
+        assertSkipped(disable())
+        XCTAssertEqual(session.calls, [])
+        XCTAssertEqual(session.activationCount, 1)
+        assertSkipped(controller.releaseExplicitly())
+        XCTAssertEqual(session.activationCount, 0)
     }
 
     func testARefusedRouteBeforeTheExternalActivationIsTolerated() {

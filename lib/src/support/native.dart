@@ -45,9 +45,6 @@ class Native {
   /// events, and only applied immediately here if the engine is already
   /// running. When false (manual mode / explicit apply) it is applied
   /// immediately.
-  ///
-  /// [automatic] only says how this configuration is applied. The management
-  /// mode is set with [setAppleAudioSessionManagementMode].
   @internal
   static Future<bool> configureAudio(
     NativeAudioConfiguration configuration, {
