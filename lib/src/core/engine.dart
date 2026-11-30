@@ -1556,18 +1556,6 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       logger.fine('resumeConnection: publisher reconnected after ${publisherWait.elapsedMilliseconds} ms');
     }
 
-    // The socket can drop while the peer connections were being restored. A
-    // resume that ends with a dead signal connection is a failure, not a
-    // success: throwing here lets the retry path run another resume instead of
-    // reporting the room as reconnected and cancelling the pending request.
-    // Mirrors the re-check in client-sdk-js and rust-sdks.
-    if (signalClient.connectionState != ConnectionState.connected) {
-      throw ConnectException(
-        'resumeConnection: signal connection severed during resume',
-        reason: ConnectionErrorReason.InternalError,
-      );
-    }
-
     // Resent only now: before the publisher finished its ICE restart they could take the old
     // candidate pair, after a migration to the old node, and be lost again. Sends held during the
     // reconnect go out after these, once _isReconnecting is cleared.
@@ -1575,6 +1563,25 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     _resumeLastMessageSeq = null;
     if (lastMessageSeq != null) {
       await _resendReliableMessagesForResume(lastMessageSeq);
+    }
+
+    // The socket can drop while the peer connections were being restored or the messages above
+    // were resent. A resume that ends with a dead signal connection is a failure, not a
+    // success: throwing here lets the retry path run another resume instead of reporting the
+    // room as reconnected and cancelling the pending request. Mirrors the re-check in
+    // client-sdk-js and rust-sdks.
+    if (signalClient.connectionState != ConnectionState.connected) {
+      throw ConnectException(
+        'resumeConnection: signal connection severed during resume',
+        reason: ConnectionErrorReason.InternalError,
+      );
+    }
+    // a disconnect() during the resend ends the attempt without a resumed event
+    if (_isClosed) {
+      throw ConnectException(
+        'resumeConnection: engine closed during resume',
+        reason: ConnectionErrorReason.InternalError,
+      );
     }
 
     _isReconnecting = false;
@@ -1593,7 +1600,8 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   //
   // Fails with a MediaConnectException when the restart does not finish in time or the publisher
   // fails, so the next attempt is a full reconnect. Fails with a ConnectException as soon as the
-  // engine closes, which ends the attempt without a resumed event.
+  // engine closes, which ends the attempt without a resumed event, or the signal connection drops,
+  // which can no longer deliver the answer, so the next attempt is a resume again.
   Future<void> _waitForPublisherIceRestart(
     Transport publisher,
     IceRestartStatsFallback? statsFallback,
@@ -1604,6 +1612,13 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       if (_isClosed || isDisposed || publisher.isDisposed) {
         throw ConnectException(
           'resumeConnection: engine closed while waiting for the publisher',
+          reason: ConnectionErrorReason.InternalError,
+        );
+      }
+      // handleReconnect wakes this wait through _sendStateChanged when the signal connection drops
+      if (signalClient.connectionState != ConnectionState.connected) {
+        throw ConnectException(
+          'resumeConnection: signal connection severed while waiting for the publisher',
           reason: ConnectionErrorReason.InternalError,
         );
       }
@@ -1624,7 +1639,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         throw MediaConnectException('resumeConnection: Timed out waiting for the publisher ICE restart');
       }
       if (_isClosed || publisher.isDisposed) continue;
-      // _sendStateChanged fires when the engine closes
+      // _sendStateChanged fires when the engine closes or the signal connection drops
       await Future.any([
         publisher.iceRestartChanged,
         _sendStateChanged.future,

@@ -408,6 +408,70 @@ void main() {
     expect(container.engine.isClosed, isTrue);
   });
 
+  test('a signal connection that drops while the resume waits for the publisher retries the resume', () async {
+    await connect();
+    final firstOffer = await negotiatePublisher();
+    final pc = publisherPc();
+
+    final previous = ws.handlers;
+    sendResumeLeave();
+    await answerResume(previous);
+    final restartOffer = await waitForOffer(after: firstOffer);
+    final resumeHandlers = ws.handlers;
+
+    // The socket closes before the restart answer arrives, so the answer never comes. The next
+    // attempt opens a socket long before the 10 s publisher wait would end, and resumes again.
+    ws.onDispose();
+    await waitForNewSignalConnection(resumeHandlers);
+    expect(ws.uri?.queryParameters['reconnect'], '1', reason: 'a lost signal connection is resumed, not re-joined');
+    expect(engineEvents.whereType<EngineResumedEvent>(), isEmpty);
+
+    ws.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
+    final secondRestart = await waitForOffer(after: restartOffer);
+    final reconnected = room.events.waitFor<RoomReconnectedEvent>(duration: const Duration(seconds: 2));
+    answerOffer(secondRestart, ufrag: 'remote2');
+    pc.selectPair('local2', 'remote2');
+    await reconnected;
+
+    expect(engineEvents.whereType<EngineResumedEvent>(), hasLength(1));
+    expect(engineEvents.whereType<EngineFullRestartingEvent>(), isEmpty);
+  });
+
+  test('a signal connection that drops while messages are resent fails the resume and resumes again', () async {
+    await connect();
+    final firstOffer = await negotiatePublisher();
+    final pc = publisherPc();
+    await container.engine.sendDataPacket(_marker(), reliability: Reliability.reliable);
+
+    // The socket closes while the unacknowledged marker is being resent.
+    var dropOnResend = false;
+    for (final dc in mockDataChannels) {
+      dc.onMessageSend = (message) {
+        final packet = lk_models.DataPacket.fromBuffer(message.binary);
+        sent.add(packet);
+        if (dropOnResend && _isMarker(packet)) {
+          dropOnResend = false;
+          ws.onDispose();
+        }
+      };
+    }
+
+    final previous = ws.handlers;
+    sendResumeLeave();
+    await answerResume(previous, lastMessageSeq: 0);
+    final restartOffer = await waitForOffer(after: firstOffer);
+    final resumeHandlers = ws.handlers;
+    answerOffer(restartOffer, ufrag: 'remote1');
+    dropOnResend = true;
+    pc.selectPair('local1', 'remote1');
+
+    // The resume is not reported done, and the dropped socket still leads to another resume.
+    await waitForNewSignalConnection(resumeHandlers);
+    expect(ws.uri?.queryParameters['reconnect'], '1', reason: 'expected another resume');
+    expect(engineEvents.whereType<EngineResumedEvent>(), isEmpty, reason: 'resumed without a signal connection');
+    expect(roomEvents.whereType<RoomReconnectedEvent>(), isEmpty);
+  });
+
   group('single PC mode', () {
     const singlePC = ConnectOptions(singlePeerConnection: true);
 
