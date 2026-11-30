@@ -505,6 +505,57 @@ void main() {
       ..setLocalDescriptionError = null;
   });
 
+  test('a stale reconnect response does not configure the peer connections of a re-join', () async {
+    await connect();
+    await negotiatePublisher();
+
+    // Applying the reconnect response to the publisher is held.
+    final gate = Completer<void>();
+    final pc = publisherPc()..setConfigurationGate = gate.future;
+    final previous = ws.handlers;
+    sendResumeLeave();
+    await waitForNewSignalConnection(previous);
+    final resumeHandlers = ws.handlers;
+    ws.onData(
+      lk_rtc.SignalResponse(
+        reconnect: lk_rtc.ReconnectResponse(
+          iceServers: [
+            lk_rtc.ICEServer(urls: ['turn:stale.example.com']),
+          ],
+        ),
+      ).writeToBuffer(),
+    );
+    await pc.setConfigurationHeld.future;
+
+    // The server gives up on the session, and the re-join builds new peer connections.
+    ws.onData(
+      lk_rtc.SignalResponse(
+        leave: lk_rtc.LeaveRequest(
+          action: lk_rtc.LeaveRequest_Action.RECONNECT,
+          reason: lk_models.DisconnectReason.STATE_MISMATCH,
+        ),
+      ).writeToBuffer(),
+    );
+    ws.onDispose();
+    await waitForNewSignalConnection(resumeHandlers);
+    expect(ws.uri?.queryParameters['reconnect'], isNull, reason: 'the next attempt must re-join');
+    final reconnected = room.events.waitFor<RoomReconnectedEvent>(duration: const Duration(seconds: 5));
+    await container.answerJoin();
+    await reconnected;
+
+    // The old response finishes only now. The new peer connections keep the settings of the join.
+    pc.setConfigurationGate = null;
+    gate.complete();
+    await settle();
+    final newSubscriber = container.engine.subscriber!.pc as MockPeerConnection;
+    expect(newSubscriber, isNot(same(pc)));
+    expect(
+      '${newSubscriber.appliedConfiguration}',
+      isNot(contains('stale.example.com')),
+      reason: 'the stale response configured the new subscriber',
+    );
+  });
+
   test('a RECONNECT leave while the stats are read before the restart ends the resume', () async {
     mockReportsSelectedPair = false;
     await connect();

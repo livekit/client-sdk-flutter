@@ -1882,7 +1882,8 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     ..on<SignalReconnectResponseEvent>((event) async {
       // A response whose socket was replaced, while it waited behind other signal handlers or
       // while it was applied, must not configure the peer connections or complete the resume
-      // that already runs on the next socket.
+      // that already runs on the next socket. A full reconnect can also replace the peer
+      // connections themselves meanwhile, so this is checked again after every await.
       bool replaced() {
         if (event.socketId == signalClient.socketId) return false;
         logger.fine('ignoring the reconnect response of a socket that was already replaced');
@@ -1909,12 +1910,14 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         serverResponseForceRelay: event.response.clientConfiguration.forceRelay,
         serverProvidedIceServers: _serverProvidedIceServers,
       );
+      if (replaced()) return;
 
       await publisher?.pc.setConfiguration(rtcConfiguration.toMap());
+      if (replaced()) return;
       if (!_singlePCMode) {
         await subscriber?.pc.setConfiguration(rtcConfiguration.toMap());
+        if (replaced()) return;
       }
-      if (replaced()) return;
 
       if (_singlePCMode || !_subscriberPrimary) {
         await negotiate();
