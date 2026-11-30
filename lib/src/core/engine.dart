@@ -173,9 +173,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     _fullReconnectOnNext = value;
     // the server has given up on the session a running resume would restore
     if (requested && _attemptingReconnect && !_attemptIsFullReconnect) {
-      _attemptAbort?.abort(
-        MediaConnectException('resumeConnection: a full reconnect was requested during the resume'),
-      );
+      _attemptAbort?.abort(_FullReconnectRequested());
     }
   }
 
@@ -1443,7 +1441,9 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       _isReconnecting = false;
       succeeded = true;
     } catch (e) {
-      _reconnectAttempts = _reconnectAttempts + 1;
+      // A full reconnect request switches the mode of the next attempt, it is no failed attempt.
+      // It only ends a resume, and the next attempt is the full reconnect, which is counted.
+      if (e is! _FullReconnectRequested) _reconnectAttempts = _reconnectAttempts + 1;
       logger.fine('attemptReconnect: ${fullReconnect ? 'full reconnect' : 'resume'} failed: $e');
       bool recoverable = true;
       if (fullReconnect || e is WebSocketException || e is MediaConnectException) {
@@ -2303,4 +2303,10 @@ Future<String?> getConnectedAddress(rtc.RTCPeerConnection pc) async {
   }
   final selectedID = report.values['remoteCandidateId'] as String;
   return candidates[selectedID];
+}
+
+/// Ends a resume because a full reconnect was requested while it ran. A [MediaConnectException],
+/// so the next attempt re-joins.
+class _FullReconnectRequested extends MediaConnectException {
+  _FullReconnectRequested() : super('resumeConnection: a full reconnect was requested during the resume');
 }

@@ -107,6 +107,29 @@ void main() {
     );
   });
 
+  test('a resume ended by a full reconnect request does not use up a retry', () async {
+    final attempts = <int>[];
+    final cancel = room.events.listen((event) {
+      if (event is RoomAttemptReconnectEvent) attempts.add(event.attempt);
+    });
+
+    final firstHandlers = ws.handlers;
+    ws.onDispose();
+    final resumeUri = await awaitNewSocket(firstHandlers);
+    expect(resumeUri.queryParameters['reconnect'], '1', reason: 'cycle 1 must be a resume');
+
+    // A peer connection fails while the resume waits for its reconnect response. The full
+    // reconnect that follows is attempt 1 again: on the last allowed attempt, counting the
+    // ended resume would close the room without ever trying the full reconnect.
+    final resumeHandlers = ws.handlers;
+    unawaited(container.engine.handleReconnect(ClientDisconnectReason.peerConnectionFailed));
+    final restartUri = await awaitNewSocket(resumeHandlers);
+    await cancel();
+
+    expect(restartUri.queryParameters['reconnect'], isNull, reason: 'cycle 2 must re-join');
+    expect(attempts.toSet(), {1}, reason: 'the ended resume was counted as a failed attempt');
+  });
+
   test('an escalating reason is not lost when a later request replaces it', () async {
     final roomEvents = <RoomEvent>[];
     final cancel = room.events.listen(roomEvents.add);
