@@ -1490,8 +1490,9 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     }
   }
 
-  /// Resumes outside a reconnect attempt, with a token of its own that nothing aborts.
-  /// [attemptReconnect] resumes with the attempt's token instead.
+  /// Resumes outside a reconnect attempt, with a token of its own. [attemptReconnect] resumes
+  /// with the attempt's token instead, which a full reconnect request and the engine closing
+  /// also abort.
   Future<void> resumeConnection(
     ClientDisconnectReason reason, {
     lk_models.ReconnectReason? reconnectReason,
