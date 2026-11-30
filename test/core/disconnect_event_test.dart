@@ -109,7 +109,7 @@ void main() {
       'Certificate pin mismatch',
       host: 'www.example.com',
     );
-    container.engine.fullReconnectOnNext = true;
+    container.engine.setFullReconnectOnNext(true);
     await container.engine.attemptReconnect(ClientDisconnectReason.reconnectRetry);
 
     await Future<void>.delayed(const Duration(milliseconds: 100));

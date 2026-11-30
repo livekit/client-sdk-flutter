@@ -15,6 +15,7 @@
 @Timeout(Duration(seconds: 10))
 library;
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -435,6 +436,237 @@ void main() {
 
     expect(engineEvents.whereType<EngineResumedEvent>(), hasLength(1));
     expect(engineEvents.whereType<EngineFullRestartingEvent>(), isEmpty);
+  });
+
+  test('a RECONNECT leave while the resume waits for the publisher starts a full reconnect right away', () async {
+    await connect();
+    final firstOffer = await negotiatePublisher();
+
+    final previous = ws.handlers;
+    sendResumeLeave();
+    await answerResume(previous);
+    await waitForOffer(after: firstOffer);
+    await settle();
+    expect(engineEvents.whereType<EngineResumedEvent>(), isEmpty, reason: 'the resume must wait for the publisher');
+    final resumeHandlers = ws.handlers;
+
+    // The server gives up on the session but keeps the socket open, so the restart answer never
+    // comes. The resume used to wait for the publisher until its timeout, 10 seconds by default.
+    final sinceLeave = Stopwatch()..start();
+    ws.onData(
+      lk_rtc.SignalResponse(
+        leave: lk_rtc.LeaveRequest(
+          action: lk_rtc.LeaveRequest_Action.RECONNECT,
+          reason: lk_models.DisconnectReason.STATE_MISMATCH,
+        ),
+      ).writeToBuffer(),
+    );
+    await waitForNewSignalConnection(resumeHandlers);
+
+    expect(ws.uri?.queryParameters['reconnect'], isNull, reason: 'the next attempt must re-join');
+    expect(sinceLeave.elapsed, lessThan(const Duration(seconds: 2)));
+    expect(engineEvents.whereType<EngineFullRestartingEvent>(), hasLength(1));
+    expect(engineEvents.whereType<EngineResumedEvent>(), isEmpty);
+    expect(roomEvents.whereType<RoomReconnectedEvent>(), isEmpty);
+  });
+
+  test('a RECONNECT leave while the restart offer is applied re-joins even when the offer fails', () async {
+    await connect();
+    await negotiatePublisher();
+
+    // Applying the restart offer is held, and fails once released.
+    final gate = Completer<void>();
+    final pc = publisherPc()
+      ..setLocalDescriptionGate = gate.future
+      ..setLocalDescriptionError = Exception('offer rejected');
+    final previous = ws.handlers;
+    sendResumeLeave();
+    await answerResume(previous);
+    final resumeHandlers = ws.handlers;
+    await pc.setLocalDescriptionHeld.future;
+
+    // The server gives up on the session while the offer is applied, then the offer fails.
+    ws.onData(
+      lk_rtc.SignalResponse(
+        leave: lk_rtc.LeaveRequest(
+          action: lk_rtc.LeaveRequest_Action.RECONNECT,
+          reason: lk_models.DisconnectReason.STATE_MISMATCH,
+        ),
+      ).writeToBuffer(),
+    );
+    await settle();
+    gate.complete();
+
+    await waitForNewSignalConnection(resumeHandlers);
+    expect(ws.uri?.queryParameters['reconnect'], isNull, reason: 'the requested re-join was lost to the offer error');
+    expect(engineEvents.whereType<EngineResumedEvent>(), isEmpty);
+    expect(
+      engineEvents.whereType<EngineAttemptReconnectEvent>().map((event) => event.attempt).toSet(),
+      {1},
+      reason: 'the resume the server gave up on was counted as a failed attempt',
+    );
+    pc
+      ..setLocalDescriptionGate = null
+      ..setLocalDescriptionError = null;
+  });
+
+  test('a stale reconnect response does not configure the peer connections of a re-join', () async {
+    await connect();
+    await negotiatePublisher();
+
+    // Applying the reconnect response to the publisher is held.
+    final gate = Completer<void>();
+    final pc = publisherPc()..setConfigurationGate = gate.future;
+    final oldSubscriber = container.engine.subscriber!.pc;
+    final previous = ws.handlers;
+    sendResumeLeave();
+    await waitForNewSignalConnection(previous);
+    final resumeHandlers = ws.handlers;
+    ws.onData(
+      lk_rtc.SignalResponse(
+        reconnect: lk_rtc.ReconnectResponse(
+          iceServers: [
+            lk_rtc.ICEServer(urls: ['turn:stale.example.com']),
+          ],
+        ),
+      ).writeToBuffer(),
+    );
+    await pc.setConfigurationHeld.future;
+
+    // The server gives up on the session, and the re-join builds new peer connections.
+    ws.onData(
+      lk_rtc.SignalResponse(
+        leave: lk_rtc.LeaveRequest(
+          action: lk_rtc.LeaveRequest_Action.RECONNECT,
+          reason: lk_models.DisconnectReason.STATE_MISMATCH,
+        ),
+      ).writeToBuffer(),
+    );
+    ws.onDispose();
+    await waitForNewSignalConnection(resumeHandlers);
+    expect(ws.uri?.queryParameters['reconnect'], isNull, reason: 'the next attempt must re-join');
+    final reconnected = room.events.waitFor<RoomReconnectedEvent>(duration: const Duration(seconds: 5));
+    await container.answerJoin();
+    await reconnected;
+
+    // The old response finishes only now. The new peer connections keep the settings of the join.
+    pc.setConfigurationGate = null;
+    gate.complete();
+    await settle();
+    final newSubscriber = container.engine.subscriber!.pc as MockPeerConnection;
+    expect(newSubscriber, isNot(same(oldSubscriber)), reason: 'the re-join kept the old subscriber');
+    expect(
+      '${newSubscriber.appliedConfiguration}',
+      isNot(contains('stale.example.com')),
+      reason: 'the stale response configured the new subscriber',
+    );
+  });
+
+  test('a RECONNECT leave while the stats are read before the restart ends the resume', () async {
+    mockReportsSelectedPair = false;
+    await connect();
+    await negotiatePublisher();
+
+    // The stats read that records the pair before the restart offer is held.
+    final gate = Completer<void>();
+    final pc = publisherPc()..statsGate = gate.future;
+    final offersBefore = sentOfferIds().length;
+    final previous = ws.handlers;
+    sendResumeLeave();
+    await answerResume(previous);
+    final resumeHandlers = ws.handlers;
+    await pc.statsHeld.future;
+
+    ws.onData(
+      lk_rtc.SignalResponse(
+        leave: lk_rtc.LeaveRequest(
+          action: lk_rtc.LeaveRequest_Action.RECONNECT,
+          reason: lk_models.DisconnectReason.STATE_MISMATCH,
+        ),
+      ).writeToBuffer(),
+    );
+
+    // The re-join starts while the stats read is still held, before any restart offer.
+    await waitForNewSignalConnection(resumeHandlers);
+    expect(ws.uri?.queryParameters['reconnect'], isNull, reason: 'the next attempt must re-join');
+    expect(engineEvents.whereType<EngineResumedEvent>(), isEmpty);
+    expect(sentOfferIds(), hasLength(offersBefore), reason: 'the resume sent its restart offer');
+    pc.statsGate = null;
+    gate.complete();
+  });
+
+  test('a RECONNECT leave while the stats are read ends the resume without a resumed event', () async {
+    mockReportsSelectedPair = false;
+    await connect();
+    final firstOffer = await negotiatePublisher();
+    final pc = publisherPc()..statsHaveUfrags = true;
+
+    final previous = ws.handlers;
+    sendResumeLeave();
+    await answerResume(previous);
+    final restartOffer = await waitForOffer(after: firstOffer);
+    final resumeHandlers = ws.handlers;
+
+    // The restart pair is selected, but the wait is still reading the stats when the server gives
+    // up on the session. The socket stays open, so only the request can end the resume.
+    final gate = Completer<void>();
+    pc.statsGate = gate.future;
+    answerOffer(restartOffer, ufrag: 'remote1');
+    pc.selectPair('local1', 'remote1');
+    await pc.statsHeld.future;
+    expect(engineEvents.whereType<EngineResumedEvent>(), isEmpty, reason: 'the stats read is held');
+
+    ws.onData(
+      lk_rtc.SignalResponse(
+        leave: lk_rtc.LeaveRequest(
+          action: lk_rtc.LeaveRequest_Action.RECONNECT,
+          reason: lk_models.DisconnectReason.STATE_MISMATCH,
+        ),
+      ).writeToBuffer(),
+    );
+    // The re-join starts while the stats read is still held.
+    await waitForNewSignalConnection(resumeHandlers);
+    expect(ws.uri?.queryParameters['reconnect'], isNull, reason: 'the next attempt must re-join');
+    expect(engineEvents.whereType<EngineResumedEvent>(), isEmpty, reason: 'resumed a session the server gave up');
+    pc.statsGate = null;
+    gate.complete();
+  });
+
+  test('a disconnect while messages are resent ends the resume without a resumed event', () async {
+    await connect();
+    final firstOffer = await negotiatePublisher();
+    final pc = publisherPc();
+    await container.engine.sendDataPacket(_marker(), reliability: Reliability.reliable);
+
+    // The app disconnects while the unacknowledged marker is being resent.
+    var disconnectOnResend = false;
+    for (final dc in mockDataChannels) {
+      dc.onMessageSend = (message) {
+        final packet = lk_models.DataPacket.fromBuffer(message.binary);
+        sent.add(packet);
+        if (disconnectOnResend && _isMarker(packet)) {
+          disconnectOnResend = false;
+          unawaited(room.disconnect());
+        }
+      };
+    }
+
+    final previous = ws.handlers;
+    sendResumeLeave();
+    await answerResume(previous, lastMessageSeq: 0);
+    final restartOffer = await waitForOffer(after: firstOffer);
+    final resumeHandlers = ws.handlers;
+    answerOffer(restartOffer, ufrag: 'remote1');
+    disconnectOnResend = true;
+    pc.selectPair('local1', 'remote1');
+    await settle();
+
+    expect(disconnectOnResend, isFalse, reason: 'the marker was never resent');
+    expect(engineEvents.whereType<EngineResumedEvent>(), isEmpty, reason: 'resumed after the disconnect');
+    expect(roomEvents.whereType<RoomReconnectedEvent>(), isEmpty);
+    expect(roomEvents.whereType<RoomDisconnectedEvent>(), hasLength(1));
+    expect(identical(ws.handlers, resumeHandlers), isTrue, reason: 'the SDK reconnected after the disconnect');
+    expect(container.engine.isClosed, isTrue);
   });
 
   test('a signal connection that drops while messages are resent fails the resume and resumes again', () async {

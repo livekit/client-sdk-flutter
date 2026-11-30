@@ -68,7 +68,7 @@ void main() {
   /// The new publisher channels exist from here on, but the reconnect has not finished.
   Future<void> startFullReconnect() async {
     final previousHandlers = ws.handlers;
-    container.engine.fullReconnectOnNext = true;
+    container.engine.setFullReconnectOnNext(true);
     ws.onDispose();
     for (var i = 0; i < 200 && identical(ws.handlers, previousHandlers); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));

@@ -149,8 +149,13 @@ class SignalJoinResponseEvent with SignalEvent, InternalEvent {
 // Received a ReconnectResponse from the server.
 class SignalReconnectResponseEvent with SignalEvent, InternalEvent {
   final lk_rtc.ReconnectResponse response;
+
+  /// Whether the socket the response came on is still the signal client's current one.
+  final bool Function() socketStillCurrent;
+
   const SignalReconnectResponseEvent({
     required this.response,
+    required this.socketStillCurrent,
   });
 
   @override
@@ -331,8 +336,14 @@ class SignalReconnectedEvent with SignalEvent, InternalEvent, EngineEvent {
 @internal
 class SignalDisconnectedEvent with SignalEvent, InternalEvent {
   DisconnectReason? reason;
+
+  /// Whether the socket the event is about is still the signal client's current one. For
+  /// [DisconnectReason.disconnected] that is the socket that closed.
+  final bool Function() socketStillCurrent;
+
   SignalDisconnectedEvent({
     this.reason,
+    required this.socketStillCurrent,
   });
 
   @override
@@ -497,6 +508,12 @@ class SignalLeaveEvent with SignalEvent, InternalEvent {
   lk_rtc.LeaveRequest_Action get action => request.action;
   lk_models.DisconnectReason get reason => request.reason;
   lk_rtc.RegionSettings? get regions => request.hasRegions() ? request.regions : null;
+
+  /// Whether the server asks for a full reconnect: the RECONNECT action, or canReconnect from a
+  /// v12 server, which sends no action.
+  bool get requestsFullReconnect =>
+      action == lk_rtc.LeaveRequest_Action.RECONNECT || (action != lk_rtc.LeaveRequest_Action.RESUME && canReconnect);
+
   final lk_rtc.LeaveRequest request;
   const SignalLeaveEvent({
     required this.request,

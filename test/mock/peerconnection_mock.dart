@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import 'dart:async';
+
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'datachannel_mock.dart';
@@ -111,8 +113,21 @@ class MockPeerConnection extends RTCPeerConnection {
   @override
   Future<RTCSessionDescription?> getLocalDescription() async => _localDescription;
 
+  /// While set, [setLocalDescription] waits for it, so a test decides when applying ends.
+  Future<void>? setLocalDescriptionGate;
+
+  /// Completes when a [setLocalDescription] call starts while [setLocalDescriptionGate] is set.
+  final setLocalDescriptionHeld = Completer<void>();
+
+  /// While set, [setLocalDescription] throws it.
+  Object? setLocalDescriptionError;
+
   @override
   Future<void> setLocalDescription(RTCSessionDescription description) async {
+    if (setLocalDescriptionGate != null && !setLocalDescriptionHeld.isCompleted) setLocalDescriptionHeld.complete();
+    await setLocalDescriptionGate;
+    final error = setLocalDescriptionError;
+    if (error != null) throw error;
     _localDescription = description;
     _handleIceConnection();
   }
@@ -336,22 +351,32 @@ a=rtpmap:32 MPV/90000
   @override
   Future<List<RTCRtpSender>> getSenders() async => List.empty();
 
+  /// While set, [getStats] waits for it, so a test decides when a stats read ends.
+  Future<void>? statsGate;
+
+  /// Completes when a [getStats] call starts while [statsGate] is set.
+  final statsHeld = Completer<void>();
+
   @override
-  Future<List<StatsReport>> getStats([MediaStreamTrack? track]) async => [
-    if (selectedCandidatePairId != null) ...[
-      StatsReport('T01', 'transport', 0, {'selectedCandidatePairId': selectedCandidatePairId}),
-      StatsReport(selectedCandidatePairId!, 'candidate-pair', 0, {
-        'localCandidateId': 'L-$selectedCandidatePairId',
-        'remoteCandidateId': 'R-$selectedCandidatePairId',
-      }),
-      StatsReport('L-$selectedCandidatePairId', 'local-candidate', 0, {
-        if (statsHaveUfrags && selectedPair != null) 'usernameFragment': selectedPair!.local,
-      }),
-      StatsReport('R-$selectedCandidatePairId', 'remote-candidate', 0, {
-        if (statsHaveUfrags && selectedPair != null) 'usernameFragment': selectedPair!.remote,
-      }),
-    ],
-  ];
+  Future<List<StatsReport>> getStats([MediaStreamTrack? track]) async {
+    if (statsGate != null && !statsHeld.isCompleted) statsHeld.complete();
+    await statsGate;
+    return [
+      if (selectedCandidatePairId != null) ...[
+        StatsReport('T01', 'transport', 0, {'selectedCandidatePairId': selectedCandidatePairId}),
+        StatsReport(selectedCandidatePairId!, 'candidate-pair', 0, {
+          'localCandidateId': 'L-$selectedCandidatePairId',
+          'remoteCandidateId': 'R-$selectedCandidatePairId',
+        }),
+        StatsReport('L-$selectedCandidatePairId', 'local-candidate', 0, {
+          if (statsHaveUfrags && selectedPair != null) 'usernameFragment': selectedPair!.local,
+        }),
+        StatsReport('R-$selectedCandidatePairId', 'remote-candidate', 0, {
+          if (statsHaveUfrags && selectedPair != null) 'usernameFragment': selectedPair!.remote,
+        }),
+      ],
+    ];
+  }
 
   /// Reported as the transport's selected candidate pair by [getStats], which reports no
   /// transport while it is null.
@@ -370,8 +395,16 @@ a=rtpmap:32 MPV/90000
   /// server hands out new ICE servers in the `ReconnectResponse`).
   Map<String, dynamic>? appliedConfiguration;
 
+  /// While set, [setConfiguration] waits for it, so a test decides when applying ends.
+  Future<void>? setConfigurationGate;
+
+  /// Completes when a [setConfiguration] call starts while [setConfigurationGate] is set.
+  final setConfigurationHeld = Completer<void>();
+
   @override
   Future<void> setConfiguration(Map<String, dynamic> configuration) async {
+    if (setConfigurationGate != null && !setConfigurationHeld.isCompleted) setConfigurationHeld.complete();
+    await setConfigurationGate;
     appliedConfiguration = configuration;
   }
 
