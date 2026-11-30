@@ -172,6 +172,39 @@ void main() {
     expect(attempts.toSet(), {1}, reason: 'the resume the server gave up on was counted as a failed attempt');
   });
 
+  test('a full reconnect request does not turn a certificate pinning failure into a retry', () async {
+    final roomEvents = <RoomEvent>[];
+    final cancel = room.events.listen(roomEvents.add);
+    final retries = <EngineAttemptReconnectEvent>[];
+    final cancelRetries = container.engine.events.listen((event) {
+      if (event is EngineAttemptReconnectEvent) retries.add(event);
+    });
+
+    // The resume's dial is held, and fails pinning once released.
+    final dial = Completer<void>();
+    ws
+      ..connectGate = dial.future
+      ..connectError = CertificatePinningException('Certificate pin mismatch', host: 'www.example.com');
+    final attempt = container.engine.attemptReconnect(ClientDisconnectReason.signal);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    // A full reconnect is requested while the resume dials. Pinning still ends the room.
+    container.engine.fullReconnectOnNext = true;
+    dial.complete();
+    await attempt.timeout(const Duration(seconds: 2));
+
+    // Closed by the attempt itself, not by a retry that failed pinning again later.
+    expect(container.engine.isClosed, isTrue, reason: 'the pinning failure did not end the room');
+    expect(retries, isEmpty, reason: 'the pinning failure was retried');
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await cancel();
+    await cancelRetries();
+
+    expect(roomEvents.whereType<RoomDisconnectedEvent>().map((event) => event.reason), [
+      DisconnectReason.signalingConnectionFailure,
+    ]);
+  });
+
   test('an escalating reason is not lost when a later request replaces it', () async {
     final roomEvents = <RoomEvent>[];
     final cancel = room.events.listen(roomEvents.add);

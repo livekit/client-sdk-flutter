@@ -500,6 +500,11 @@ void main() {
     await waitForNewSignalConnection(resumeHandlers);
     expect(ws.uri?.queryParameters['reconnect'], isNull, reason: 'the requested re-join was lost to the offer error');
     expect(engineEvents.whereType<EngineResumedEvent>(), isEmpty);
+    expect(
+      engineEvents.whereType<EngineAttemptReconnectEvent>().map((event) => event.attempt).toSet(),
+      {1},
+      reason: 'the resume the server gave up on was counted as a failed attempt',
+    );
     pc
       ..setLocalDescriptionGate = null
       ..setLocalDescriptionError = null;
@@ -512,6 +517,7 @@ void main() {
     // Applying the reconnect response to the publisher is held.
     final gate = Completer<void>();
     final pc = publisherPc()..setConfigurationGate = gate.future;
+    final oldSubscriber = container.engine.subscriber!.pc;
     final previous = ws.handlers;
     sendResumeLeave();
     await waitForNewSignalConnection(previous);
@@ -548,7 +554,7 @@ void main() {
     gate.complete();
     await settle();
     final newSubscriber = container.engine.subscriber!.pc as MockPeerConnection;
-    expect(newSubscriber, isNot(same(pc)));
+    expect(newSubscriber, isNot(same(oldSubscriber)), reason: 'the re-join kept the old subscriber');
     expect(
       '${newSubscriber.appliedConfiguration}',
       isNot(contains('stale.example.com')),

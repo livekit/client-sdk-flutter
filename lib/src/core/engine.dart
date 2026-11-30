@@ -1445,25 +1445,21 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       _isReconnecting = false;
       succeeded = true;
     } catch (error) {
-      // An abort that came first explains the failure better than an error it led to, such as an
-      // offer that failed after the server asked for a full reconnect.
-      final e = abort.reason ?? error;
-      // A full reconnect request switches the mode of the next attempt, it is no failed attempt.
-      // It only ends a resume, and the next attempt is the full reconnect, which is counted.
-      if (e is! _FullReconnectRequested) _reconnectAttempts = _reconnectAttempts + 1;
-      logger.fine('attemptReconnect: ${fullReconnect ? 'full reconnect' : 'resume'} failed: $e');
-      bool recoverable = true;
-      if (fullReconnect || e is WebSocketException || e is MediaConnectException) {
+      // certificate pinning failures are deterministic, retrying would only
+      // repeat TLS handshakes against an untrusted endpoint
+      final recoverable = error is! UnexpectedConnectionState && error is! CertificatePinningException;
+      // A full reconnect requested first decides a recoverable failure, also one of a step it led
+      // to, such as an offer that failed after the server asked for the full reconnect. It switches
+      // the mode of the next attempt and is no failed attempt: it only ends a resume, and the full
+      // reconnect after it is counted.
+      final fullReconnectRequested = recoverable && abort.reason is _FullReconnectRequested;
+      if (!fullReconnectRequested) _reconnectAttempts = _reconnectAttempts + 1;
+      logger.fine('attemptReconnect: ${fullReconnect ? 'full reconnect' : 'resume'} failed: $error');
+      if (fullReconnect || fullReconnectRequested || error is WebSocketException || error is MediaConnectException) {
         // a failed full reconnect stays a full reconnect. A resume that failed
         // at the transport or media layer cannot be resumed again. Set without the setter, this
         // attempt has already ended and nothing waits for a request any more.
         _fullReconnectOnNext = true;
-      }
-
-      if (e is UnexpectedConnectionState || e is CertificatePinningException) {
-        // certificate pinning failures are deterministic, retrying would only
-        // repeat TLS handshakes against an untrusted endpoint
-        recoverable = false;
       }
 
       if (recoverable) {
@@ -1477,7 +1473,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         await cleanUp();
         events.emit(
           EngineDisconnectedEvent(
-            reason: e is CertificatePinningException
+            reason: error is CertificatePinningException
                 ? DisconnectReason.signalingConnectionFailure
                 : DisconnectReason.disconnected,
           ),
