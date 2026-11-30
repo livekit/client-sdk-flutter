@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import 'dart:async';
+
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'datachannel_mock.dart';
@@ -339,8 +341,12 @@ a=rtpmap:32 MPV/90000
   /// While set, [getStats] waits for it, so a test decides when a stats read ends.
   Future<void>? statsGate;
 
+  /// Completes when a [getStats] call starts while [statsGate] is set.
+  final statsHeld = Completer<void>();
+
   @override
   Future<List<StatsReport>> getStats([MediaStreamTrack? track]) async {
+    if (statsGate != null && !statsHeld.isCompleted) statsHeld.complete();
     await statsGate;
     return [
       if (selectedCandidatePairId != null) ...[
@@ -379,8 +385,12 @@ a=rtpmap:32 MPV/90000
   /// While set, [setConfiguration] waits for it, so a test decides when applying ends.
   Future<void>? setConfigurationGate;
 
+  /// Completes when a [setConfiguration] call starts while [setConfigurationGate] is set.
+  final setConfigurationHeld = Completer<void>();
+
   @override
   Future<void> setConfiguration(Map<String, dynamic> configuration) async {
+    if (setConfigurationGate != null && !setConfigurationHeld.isCompleted) setConfigurationHeld.complete();
     await setConfigurationGate;
     appliedConfiguration = configuration;
   }

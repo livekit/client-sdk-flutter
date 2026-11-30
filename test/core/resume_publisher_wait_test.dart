@@ -478,11 +478,12 @@ void main() {
     // The stats read that records the pair before the restart offer is held.
     final gate = Completer<void>();
     final pc = publisherPc()..statsGate = gate.future;
+    final offersBefore = sentOfferIds().length;
     final previous = ws.handlers;
     sendResumeLeave();
     await answerResume(previous);
     final resumeHandlers = ws.handlers;
-    await settle();
+    await pc.statsHeld.future;
 
     ws.onData(
       lk_rtc.SignalResponse(
@@ -493,10 +494,11 @@ void main() {
       ).writeToBuffer(),
     );
 
-    // The re-join starts while the stats read is still held.
+    // The re-join starts while the stats read is still held, before any restart offer.
     await waitForNewSignalConnection(resumeHandlers);
     expect(ws.uri?.queryParameters['reconnect'], isNull, reason: 'the next attempt must re-join');
     expect(engineEvents.whereType<EngineResumedEvent>(), isEmpty);
+    expect(sentOfferIds(), hasLength(offersBefore), reason: 'the resume sent its restart offer');
     pc.statsGate = null;
     gate.complete();
   });
@@ -519,7 +521,7 @@ void main() {
     pc.statsGate = gate.future;
     answerOffer(restartOffer, ufrag: 'remote1');
     pc.selectPair('local1', 'remote1');
-    await settle();
+    await pc.statsHeld.future;
     expect(engineEvents.whereType<EngineResumedEvent>(), isEmpty, reason: 'the stats read is held');
 
     ws.onData(
