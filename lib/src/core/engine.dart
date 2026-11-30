@@ -49,6 +49,7 @@ import '../types/internal.dart';
 import '../types/other.dart';
 import '../utils/data_packet_buffer.dart';
 import '../utils/ttl_map.dart';
+import 'ice_restart_stats_fallback.dart';
 import 'signal_client.dart';
 import 'transport.dart';
 
@@ -523,6 +524,10 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   Future<void> _waitForReconnection() async {
     if (_isReconnecting) await _waitUntil(() => !_isReconnecting);
   }
+
+  /// Last reliable sequence the server received, from the reconnect response of the resume in
+  /// progress. Messages after it are resent when the resume is done.
+  int? _resumeLastMessageSeq;
 
   Future<void> _resendReliableMessagesForResume(int lastMessageSeq) async {
     logger.fine('Resending reliable messages from sequence $lastMessageSeq');
@@ -1006,6 +1011,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     publisher?.negotiateOpusNack = _singlePCMode;
 
     publisher?.pc.onConnectionState = (state) async {
+      publisher?.updateConnectionState(state);
       if ([
         rtc.RTCPeerConnectionState.RTCPeerConnectionStateClosed,
         rtc.RTCPeerConnectionState.RTCPeerConnectionStateFailed,
@@ -1480,6 +1486,8 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     }
 
     events.emit(const EngineResumingEvent());
+    // from this resume's reconnect response only
+    _resumeLastMessageSeq = null;
 
     // wait for socket to connect rtc server
     await signalClient.connect(
@@ -1501,14 +1509,30 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
     logger.fine('resumeConnection: reason: ${reason.name}');
 
+    // Only a publisher that is restarted has an ICE restart to wait for. In dual PC mode that is a
+    // publisher negotiated before the resume, so a client that never published resumes as fast as
+    // before. In single PC mode the publisher is the only peer connection and carries everything,
+    // so it is always restarted and always waited for.
+    Transport? restartingPublisher;
+    IceRestartStatsFallback? statsFallback;
     if (_publisherRequired) {
       logger.fine('resumeConnection: negotiating publisher...');
-      await publisher!.createAndSendOffer(
+      final publisher = this.publisher!;
+      // legacy, for a publisher that does not report its selected candidate pair
+      statsFallback = await IceRestartStatsFallback.beforeRestart(publisher);
+      final previousRestart = publisher.iceRestartOfferId;
+      await publisher.createAndSendOffer(
         const RTCOfferOptions(
           iceRestart: true,
         ),
       );
+      if (publisher.iceRestartOfferId != previousRestart) {
+        restartingPublisher = publisher;
+      } else {
+        logger.warning('resumeConnection: the publisher ICE restart offer was not sent, not waiting for it');
+      }
     }
+    final publisherWait = Stopwatch()..start();
 
     final isConnected = (await primary?.pc.getConnectionState())?.isConnected() ?? false;
 
@@ -1539,20 +1563,110 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       logger.fine('resumeConnection: primary connected');
     }
 
-    // The socket can drop while the peer connections were being restored. A
-    // resume that ends with a dead signal connection is a failure, not a
-    // success: throwing here lets the retry path run another resume instead of
-    // reporting the room as reconnected and cancelling the pending request.
-    // Mirrors the re-check in client-sdk-js and rust-sdks.
+    // The primary check above passes on a publisher or subscriber that still reports connected over
+    // its old candidate pair, which after a migration leads to the old media node. Until the
+    // publisher has finished its ICE restart, reliable data sent now would be lost, so the resume
+    // is not done before that. Both waits count from the restart offer.
+    if (restartingPublisher != null) {
+      logger.fine('resumeConnection: waiting for the publisher to finish its ICE restart...');
+      await _waitForPublisherIceRestart(
+        restartingPublisher,
+        statsFallback,
+        connectOptions.timeouts.peerConnection - publisherWait.elapsed,
+      );
+      logger.fine('resumeConnection: publisher reconnected after ${publisherWait.elapsedMilliseconds} ms');
+    }
+
+    // Resent only now: before the publisher finished its ICE restart they could take the old
+    // candidate pair, after a migration to the old node, and be lost again. Sends held during the
+    // reconnect go out after these, once _isReconnecting is cleared.
+    final lastMessageSeq = _resumeLastMessageSeq;
+    _resumeLastMessageSeq = null;
+    if (lastMessageSeq != null) {
+      await _resendReliableMessagesForResume(lastMessageSeq);
+    }
+
+    // The socket can drop while the peer connections were being restored or the messages above
+    // were resent. A resume that ends with a dead signal connection is a failure, not a
+    // success: throwing here lets the retry path run another resume instead of reporting the
+    // room as reconnected and cancelling the pending request. Mirrors the re-check in
+    // client-sdk-js and rust-sdks.
     if (signalClient.connectionState != ConnectionState.connected) {
       throw ConnectException(
         'resumeConnection: signal connection severed during resume',
         reason: ConnectionErrorReason.InternalError,
       );
     }
+    // a disconnect() during the resend ends the attempt without a resumed event
+    if (_isClosed) {
+      throw ConnectException(
+        'resumeConnection: engine closed during resume',
+        reason: ConnectionErrorReason.InternalError,
+      );
+    }
 
     _isReconnecting = false;
     events.emit(const EngineResumedEvent());
+  }
+
+  // A restart is finished once its answer is applied, the publisher is connected and its selected
+  // candidate pair was set up by this restart. Neither the state nor the answer is enough on its
+  // own: the publisher keeps reporting connected over its old pair, and a resume on the same node
+  // changes no state at all. The pair moves to the new ICE generation in both cases, and never
+  // moves when the publisher cannot reach the server.
+  //
+  // The pair is told apart by the ICE username fragments of the restart offer and its answer,
+  // which are new in every restart, from the pair reports of the publisher. A publisher that does
+  // not report its pair uses [statsFallback] instead.
+  //
+  // Fails with a MediaConnectException when the restart does not finish in time or the publisher
+  // fails, so the next attempt is a full reconnect. Fails with a ConnectException as soon as the
+  // engine closes, which ends the attempt without a resumed event, or the signal connection drops,
+  // which can no longer deliver the answer, so the next attempt is a resume again.
+  Future<void> _waitForPublisherIceRestart(
+    Transport publisher,
+    IceRestartStatsFallback? statsFallback,
+    Duration timeout,
+  ) async {
+    final waited = Stopwatch()..start();
+    while (true) {
+      if (_isClosed || isDisposed || publisher.isDisposed) {
+        throw ConnectException(
+          'resumeConnection: engine closed while waiting for the publisher',
+          reason: ConnectionErrorReason.InternalError,
+        );
+      }
+      // handleReconnect wakes this wait through _sendStateChanged when the signal connection drops
+      if (signalClient.connectionState != ConnectionState.connected) {
+        throw ConnectException(
+          'resumeConnection: signal connection severed while waiting for the publisher',
+          reason: ConnectionErrorReason.InternalError,
+        );
+      }
+      final state = publisher.reportedConnectionState;
+      // the first pair report can come during the wait, from then on it is used
+      final fallback = publisher.reportsSelectedPair ? null : statsFallback;
+      if (publisher.iceRestartAnswered && state == rtc.RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        if (fallback != null ? await fallback.showsIceRestartPair() : publisher.selectedPairIsFromIceRestart) {
+          return;
+        }
+      }
+      if (state == rtc.RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
+          state == rtc.RTCPeerConnectionState.RTCPeerConnectionStateClosed) {
+        throw MediaConnectException('resumeConnection: publisher $state during its ICE restart');
+      }
+      final remaining = timeout - waited.elapsed;
+      if (remaining <= Duration.zero) {
+        throw MediaConnectException('resumeConnection: Timed out waiting for the publisher ICE restart');
+      }
+      if (_isClosed || publisher.isDisposed) continue;
+      // _sendStateChanged fires when the engine closes or the signal connection drops
+      await Future.any([
+        publisher.iceRestartChanged,
+        _sendStateChanged.future,
+        if (fallback != null) Future<void>.delayed(IceRestartStatsFallback.pollInterval),
+      ]).timeout(remaining, onTimeout: () {});
+    }
   }
 
   @internal
@@ -1763,10 +1877,8 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         await negotiate();
       }
 
-      // Handle reliable message resending
-      if (event.response.hasLastMessageSeq()) {
-        await _resendReliableMessagesForResume(event.response.lastMessageSeq);
-      }
+      // the resume resends unacknowledged reliable messages once the publisher is back
+      _resumeLastMessageSeq = event.response.hasLastMessageSeq() ? event.response.lastMessageSeq : null;
 
       events.emit(const SignalReconnectedEvent());
     })
