@@ -1521,15 +1521,16 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     void severed() => abort.abort(
       ConnectException('resumeConnection: signal connection severed', reason: ConnectionErrorReason.InternalError),
     );
-    final cancelSevered = signalClient.events.on<SignalDisconnectedEvent>((event) {
-      if (event.reason == DisconnectReason.disconnected) severed();
-    });
+    final closeListener = signalClient.createListener()
+      ..on<SignalDisconnectedEvent>((event) {
+        if (event.reason == DisconnectReason.disconnected) severed();
+      });
     try {
       // a socket that closed before the listener was added
       if (signalClient.connectionState != ConnectionState.connected) severed();
       await _resumeOnSignalConnection(reason, abort);
     } finally {
-      await cancelSevered();
+      await closeListener.dispose();
     }
   }
 
