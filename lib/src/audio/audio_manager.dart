@@ -119,6 +119,7 @@ class AudioManager {
 
   bool get _isSessionActivationEnabled => _managementMode != AudioSessionManagementMode.externalCallSystem;
 
+  @internal
   @visibleForTesting
   void resetForTest() {
     _options = const AudioSessionOptions.communication();
