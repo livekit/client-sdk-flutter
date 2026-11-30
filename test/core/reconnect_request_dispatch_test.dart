@@ -286,21 +286,36 @@ void main() {
     ws.onDispose();
     await awaitNewSocket(firstHandlers);
 
-    // The first response is still being applied when its socket closes.
+    // The first response is still being applied when its socket closes. A second one waits behind
+    // it in the serialized signal handlers.
     final subscriber = container.engine.subscriber!.pc as MockPeerConnection;
     final gate = Completer<void>();
     subscriber.setConfigurationGate = gate.future;
     final resumeHandlers = ws.handlers;
     ws.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await subscriber.setConfigurationHeld.future;
+    ws.onData(
+      lk_rtc.SignalResponse(
+        reconnect: lk_rtc.ReconnectResponse(
+          iceServers: [
+            lk_rtc.ICEServer(urls: ['turn:stale.example.com']),
+          ],
+        ),
+      ).writeToBuffer(),
+    );
     ws.onDispose();
     await awaitNewSocket(resumeHandlers);
 
-    // The retry waits for its own response, so the first one finishing changes nothing.
+    // The retry waits for its own response, so neither old response changes anything.
     subscriber.setConfigurationGate = null;
     gate.complete();
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(roomEvents.whereType<RoomReconnectedEvent>(), isEmpty, reason: 'a stale response completed the resume');
+    expect(
+      '${subscriber.appliedConfiguration}',
+      isNot(contains('stale.example.com')),
+      reason: 'a stale response was applied',
+    );
 
     ws.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
     await room.events.waitFor<RoomReconnectedEvent>(duration: const Duration(seconds: 2));

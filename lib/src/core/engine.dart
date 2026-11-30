@@ -1866,6 +1866,16 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       events.emit(EngineJoinResponseEvent(response: event.response));
     })
     ..on<SignalReconnectResponseEvent>((event) async {
+      // A response whose socket was replaced, while it waited behind other signal handlers or
+      // while it was applied, must not configure the peer connections or complete the resume
+      // that already runs on the next socket.
+      bool replaced() {
+        if (event.socketId == signalClient.socketId) return false;
+        logger.fine('ignoring the reconnect response of a socket that was already replaced');
+        return true;
+      }
+
+      if (replaced()) return;
       final iceServersFromServer = event.response.iceServers.map((e) => e.toSDKType()).toList();
 
       if (iceServersFromServer.isNotEmpty) {
@@ -1890,17 +1900,12 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       if (!_singlePCMode) {
         await subscriber?.pc.setConfiguration(rtcConfiguration.toMap());
       }
+      if (replaced()) return;
 
       if (_singlePCMode || !_subscriberPrimary) {
         await negotiate();
       }
-
-      // The socket can be replaced while the response is applied. Its response must not complete
-      // the resume that already runs on the next socket.
-      if (event.socketId != signalClient.socketId) {
-        logger.fine('ignoring the reconnect response of a socket that was already replaced');
-        return;
-      }
+      if (replaced()) return;
 
       // the resume resends unacknowledged reliable messages once the publisher is back
       _resumeLastMessageSeq = event.response.hasLastMessageSeq() ? event.response.lastMessageSeq : null;
