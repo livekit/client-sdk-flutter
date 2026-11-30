@@ -208,6 +208,10 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   /// engine closing.
   AbortToken? _attemptAbort;
 
+  /// A Leave asking for a full reconnect that already ended a resume, see resumeConnection. Its
+  /// turn in the serialized signal handlers comes later and must not request another one.
+  SignalLeaveEvent? _leaveActedOn;
+
   RegionUrlProvider? _regionUrlProvider;
 
   lk_models.ServerInfo? _serverInfo;
@@ -1517,11 +1521,18 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     );
 
     // Armed only now: until connect() replaced the old socket, its close is no reason to give up
-    // on the new one.
+    // on the new one. Watched apart from the serialized signal handlers, which can still be busy
+    // with the reconnect response, so a Leave asking for a full reconnect is seen before the close
+    // that follows it and the retry is the full reconnect.
     void severed() => abort.abort(
       ConnectException('resumeConnection: signal connection severed', reason: ConnectionErrorReason.InternalError),
     );
-    final closeListener = signalClient.createListener()
+    final watcher = signalClient.createListener()
+      ..on<SignalLeaveEvent>((event) {
+        if (!event.requestsFullReconnect || abort.isAborted) return;
+        _leaveActedOn = event;
+        abort.abort(_FullReconnectRequested());
+      })
       ..on<SignalDisconnectedEvent>((event) {
         if (event.reason == DisconnectReason.disconnected) severed();
       });
@@ -1530,7 +1541,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       if (signalClient.connectionState != ConnectionState.connected) severed();
       await _resumeOnSignalConnection(reason, abort);
     } finally {
-      await closeListener.dispose();
+      await watcher.dispose();
     }
   }
 
@@ -2046,7 +2057,12 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         // an escalation from an already-failed resume must not be downgraded here.
         // reconnect immediately instead of waiting for next attempt
         await handleReconnect(ClientDisconnectReason.leaveReconnect);
-      } else if (event.action == lk_rtc.LeaveRequest_Action.RECONNECT || event.canReconnect) {
+      } else if (event.requestsFullReconnect) {
+        // the resume already ended for this Leave, and its retry is the full reconnect
+        if (identical(event, _leaveActedOn)) {
+          _leaveActedOn = null;
+          return;
+        }
         fullReconnectOnNext = true;
         // reconnect immediately instead of waiting for next attempt
         await handleReconnect(ClientDisconnectReason.leaveReconnect);

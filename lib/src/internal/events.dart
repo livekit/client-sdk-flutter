@@ -502,6 +502,12 @@ class SignalLeaveEvent with SignalEvent, InternalEvent {
   lk_rtc.LeaveRequest_Action get action => request.action;
   lk_models.DisconnectReason get reason => request.reason;
   lk_rtc.RegionSettings? get regions => request.hasRegions() ? request.regions : null;
+
+  /// Whether the server asks for a full reconnect: the RECONNECT action, or canReconnect from a
+  /// v12 server, which sends no action.
+  bool get requestsFullReconnect =>
+      action == lk_rtc.LeaveRequest_Action.RECONNECT || (action != lk_rtc.LeaveRequest_Action.RESUME && canReconnect);
+
   final lk_rtc.LeaveRequest request;
   const SignalLeaveEvent({
     required this.request,

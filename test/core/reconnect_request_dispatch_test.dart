@@ -130,6 +130,48 @@ void main() {
     expect(attempts.toSet(), {1}, reason: 'the ended resume was counted as a failed attempt');
   });
 
+  test('a RECONNECT leave and close while a response is applied re-join without using up a retry', () async {
+    final attempts = <int>[];
+    final cancel = room.events.listen((event) {
+      if (event is RoomAttemptReconnectEvent) attempts.add(event.attempt);
+    });
+
+    final firstHandlers = ws.handlers;
+    ws.onDispose();
+    await awaitNewSocket(firstHandlers);
+
+    // The reconnect response is still being applied, so the Leave waits behind it in the
+    // serialized signal handlers while the socket closes.
+    final subscriber = container.engine.subscriber!.pc as MockPeerConnection;
+    final gate = Completer<void>();
+    subscriber.setConfigurationGate = gate.future;
+    final resumeHandlers = ws.handlers;
+    ws.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
+    await subscriber.setConfigurationHeld.future;
+    ws.onData(
+      lk_rtc.SignalResponse(
+        leave: lk_rtc.LeaveRequest(
+          action: lk_rtc.LeaveRequest_Action.RECONNECT,
+          reason: lk_models.DisconnectReason.STATE_MISMATCH,
+        ),
+      ).writeToBuffer(),
+    );
+    ws.onDispose();
+
+    final restartUri = await awaitNewSocket(resumeHandlers);
+    expect(restartUri.queryParameters['reconnect'], isNull, reason: 'the retry must be the requested re-join');
+
+    // The queued Leave runs only now, while the re-join is in progress. It was already acted on,
+    // so it must not request another full reconnect after this one.
+    subscriber.setConfigurationGate = null;
+    gate.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    await cancel();
+
+    expect(container.engine.fullReconnectOnNext, isFalse, reason: 'the Leave requested a second full reconnect');
+    expect(attempts.toSet(), {1}, reason: 'the resume the server gave up on was counted as a failed attempt');
+  });
+
   test('an escalating reason is not lost when a later request replaces it', () async {
     final roomEvents = <RoomEvent>[];
     final cancel = room.events.listen(roomEvents.add);
