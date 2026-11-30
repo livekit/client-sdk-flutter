@@ -101,6 +101,7 @@ class PreConnectAudioBuffer {
   /// Puts the buffer into its recording state without touching the
   /// microphone, so tests can check what the Room does with a live buffer
   /// where no audio device exists.
+  @internal
   @visibleForTesting
   void markRecordingForTesting() {
     _isRecording = true;
