@@ -117,8 +117,6 @@ class AudioManager {
   // the native side never activates/deactivates the session.
   bool get _isAutomaticConfigurationEnabled => _managementMode != AudioSessionManagementMode.manual;
 
-  bool get _isSessionActivationEnabled => _managementMode != AudioSessionManagementMode.externalCallSystem;
-
   @visibleForTesting
   void resetForTest() {
     _options = const AudioSessionOptions.communication();
@@ -247,6 +245,12 @@ class AudioManager {
   /// native audio management is always disabled (LiveKit owns the session).
   /// Switching back to automatic mode reapplies LiveKit's managed policy.
   ///
+  /// Switching to [AudioSessionManagementMode.externalCallSystem] is only
+  /// supported while LiveKit holds no activation of the session. That means
+  /// while no audio plays or records, and after [deactivateAudioSession] when
+  /// [setAudioSessionOptions] was used. Otherwise, on iOS, the session LiveKit
+  /// activated stays active after the call.
+  ///
   /// Experimental: this API may change in a future release.
   @experimental
   Future<void> setAudioSessionManagementMode(AudioSessionManagementMode mode) async {
@@ -367,10 +371,7 @@ class AudioManager {
 
   Future<void> _syncAppleAudioSessionManagementMode() async {
     if (lkPlatformIs(PlatformType.iOS)) {
-      await Native.setAppleAudioSessionAutomaticManagementEnabled(
-        _isAutomaticConfigurationEnabled,
-        sessionActivationEnabled: _isSessionActivationEnabled,
-      );
+      await Native.setAppleAudioSessionManagementMode(_managementMode);
     }
   }
 
