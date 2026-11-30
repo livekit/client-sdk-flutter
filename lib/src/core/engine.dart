@@ -49,6 +49,7 @@ import '../types/internal.dart';
 import '../types/other.dart';
 import '../utils/data_packet_buffer.dart';
 import '../utils/ttl_map.dart';
+import 'ice_restart_stats_fallback.dart';
 import 'signal_client.dart';
 import 'transport.dart';
 
@@ -1503,14 +1504,12 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     // before. In single PC mode the publisher is the only peer connection and carries everything,
     // so it is always restarted and always waited for.
     Transport? restartingPublisher;
-    String? pairBeforeRestart;
+    IceRestartStatsFallback? statsFallback;
     if (_publisherRequired) {
       logger.fine('resumeConnection: negotiating publisher...');
       final publisher = this.publisher!;
-      // only the stats fallback compares with the pair from before the restart
-      if (!publisher.reportsSelectedPair) {
-        pairBeforeRestart = (await _selectedCandidatePairFromStats(publisher.pc))?.id;
-      }
+      // legacy, for a publisher that does not report its selected candidate pair
+      statsFallback = await IceRestartStatsFallback.beforeRestart(publisher);
       final previousRestart = publisher.iceRestartOfferId;
       await publisher.createAndSendOffer(
         const RTCOfferOptions(
@@ -1551,7 +1550,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       logger.fine('resumeConnection: waiting for the publisher to finish its ICE restart...');
       await _waitForPublisherIceRestart(
         restartingPublisher,
-        pairBeforeRestart,
+        statsFallback,
         connectOptions.timeouts.peerConnection - publisherWait.elapsed,
       );
       logger.fine('resumeConnection: publisher reconnected after ${publisherWait.elapsedMilliseconds} ms');
@@ -1588,14 +1587,18 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   // changes no state at all. The pair moves to the new ICE generation in both cases, and never
   // moves when the publisher cannot reach the server.
   //
-  // Where the peer connection reports its selected pair, the pair is told apart by the ICE
-  // username fragments of the restart offer and its answer, which are new in every restart.
-  // Elsewhere the stats are read every 100 ms, see [_statsShowIceRestartPair].
+  // The pair is told apart by the ICE username fragments of the restart offer and its answer,
+  // which are new in every restart, from the pair reports of the publisher. A publisher that does
+  // not report its pair uses [statsFallback] instead.
   //
   // Fails with a MediaConnectException when the restart does not finish in time or the publisher
   // fails, so the next attempt is a full reconnect. Fails with a ConnectException as soon as the
   // engine closes, which ends the attempt without a resumed event.
-  Future<void> _waitForPublisherIceRestart(Transport publisher, String? pairBefore, Duration timeout) async {
+  Future<void> _waitForPublisherIceRestart(
+    Transport publisher,
+    IceRestartStatsFallback? statsFallback,
+    Duration timeout,
+  ) async {
     final waited = Stopwatch()..start();
     while (true) {
       if (_isClosed || isDisposed || publisher.isDisposed) {
@@ -1605,11 +1608,10 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         );
       }
       final state = publisher.reportedConnectionState;
-      final reportsPair = publisher.reportsSelectedPair;
+      // the first pair report can come during the wait, from then on it is used
+      final fallback = publisher.reportsSelectedPair ? null : statsFallback;
       if (publisher.iceRestartAnswered && state == rtc.RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
-        if (reportsPair
-            ? publisher.selectedPairIsFromIceRestart
-            : await _statsShowIceRestartPair(publisher, pairBefore)) {
+        if (fallback != null ? await fallback.showsIceRestartPair() : publisher.selectedPairIsFromIceRestart) {
           return;
         }
       }
@@ -1622,74 +1624,13 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         throw MediaConnectException('resumeConnection: Timed out waiting for the publisher ICE restart');
       }
       if (_isClosed || publisher.isDisposed) continue;
-      // _sendStateChanged fires when the engine closes. Stats have no change event, so without
-      // pair reports they are read again on a short interval.
+      // _sendStateChanged fires when the engine closes
       await Future.any([
         publisher.iceRestartChanged,
         _sendStateChanged.future,
-        if (!reportsPair) Future<void>.delayed(const Duration(milliseconds: 100)),
+        if (fallback != null) Future<void>.delayed(IceRestartStatsFallback.pollInterval),
       ]).timeout(remaining, onTimeout: () {});
     }
-  }
-
-  // The fallback for a peer connection that does not report its selected pair, such as a browser
-  // without the event. The stats of the selected pair name the username fragments of its
-  // candidates on libwebrtc and recent Chrome, and those are compared as the pair reports are. Without fragments, a pair other than the one from before the
-  // restart offer has to do. A pair id is only two candidate ids, so this also passes on a pair
-  // picked for another reason. Where the stats name no selected pair at all, as in some browsers,
-  // there is nothing to check, and the applied answer and the connected state end the wait rather
-  // than making every resume a full reconnect.
-  Future<bool> _statsShowIceRestartPair(Transport publisher, String? pairBefore) async {
-    final pair = await _selectedCandidatePairFromStats(publisher.pc);
-    if (pair != null && pair.localUfrag != null) {
-      final done = publisher.isIceRestartPair(pair.localUfrag, pair.remoteUfrag);
-      if (done) logger.fine('resumeConnection: the stats name a selected pair of the ICE restart');
-      return done;
-    }
-    if (pair != null && pairBefore != null) {
-      final done = pair.id != pairBefore;
-      if (done) logger.fine('resumeConnection: the stats name a selected pair other than the one before the restart');
-      return done;
-    }
-    if (pair == null && pairBefore != null) return false;
-    logger.warning('resumeConnection: no selected candidate pair to check, the publisher ICE restart is taken as done');
-    return true;
-  }
-
-  // The selected candidate pair in the stats, with the username fragments of its candidates where
-  // the stats have them. Null when the stats do not say.
-  Future<({String id, String? localUfrag, String? remoteUfrag})?> _selectedCandidatePairFromStats(
-    rtc.RTCPeerConnection pc,
-  ) async {
-    try {
-      final reports = await pc.getStats();
-      final byId = {for (final report in reports) report.id: report};
-      String? pairId;
-      for (final report in reports) {
-        if (report.type == 'transport' && report.values['selectedCandidatePairId'] is String) {
-          pairId = report.values['selectedCandidatePairId'] as String;
-          break;
-        }
-        // where transport stats are missing, the pair itself says whether it is selected
-        if (report.type == 'candidate-pair' && report.values['selected'] == true) pairId = report.id;
-      }
-      if (pairId == null) return null;
-      String? ufrag(Object? candidateId) {
-        final value = byId[candidateId]?.values['usernameFragment'];
-        return value is String && value.isNotEmpty ? value : null;
-      }
-
-      final pair = byId[pairId]?.values;
-      final localUfrag = ufrag(pair?['localCandidateId']);
-      return (
-        id: pairId,
-        localUfrag: localUfrag,
-        remoteUfrag: localUfrag == null ? null : ufrag(pair?['remoteCandidateId']),
-      );
-    } catch (e) {
-      logger.fine('could not read the selected candidate pair: $e');
-    }
-    return null;
   }
 
   @internal
