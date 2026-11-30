@@ -1434,10 +1434,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       if (fullReconnect) {
         await restartConnection();
       } else {
-        await resumeConnection(
-          reason,
-          reconnectReason: reconnectReason,
-        );
+        await _resumeConnection(reason, reconnectReason, abort);
       }
       _clearPendingReconnect();
       _attemptingReconnect = false;
@@ -1493,13 +1490,18 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     }
   }
 
+  /// Resumes outside a reconnect attempt, with a token of its own that nothing aborts.
+  /// [attemptReconnect] resumes with the attempt's token instead.
   Future<void> resumeConnection(
     ClientDisconnectReason reason, {
     lk_models.ReconnectReason? reconnectReason,
-  }) async {
-    // The token of the attempt that runs this resume, taken before the first await so a later
-    // attempt cannot swap it. A resume started any other way has a token of its own.
-    final abort = _attemptAbort ?? AbortToken();
+  }) => _resumeConnection(reason, reconnectReason, AbortToken());
+
+  Future<void> _resumeConnection(
+    ClientDisconnectReason reason,
+    lk_models.ReconnectReason? reconnectReason,
+    AbortToken abort,
+  ) async {
     if (_isClosed) {
       return;
     }
