@@ -150,12 +150,12 @@ class SignalJoinResponseEvent with SignalEvent, InternalEvent {
 class SignalReconnectResponseEvent with SignalEvent, InternalEvent {
   final lk_rtc.ReconnectResponse response;
 
-  /// The [SignalClient.socketId] of the socket the response came on.
-  final int socketId;
+  /// Whether the socket the response came on is still the signal client's current one.
+  final bool Function() socketStillCurrent;
 
   const SignalReconnectResponseEvent({
     required this.response,
-    required this.socketId,
+    required this.socketStillCurrent,
   });
 
   @override
@@ -337,13 +337,13 @@ class SignalReconnectedEvent with SignalEvent, InternalEvent, EngineEvent {
 class SignalDisconnectedEvent with SignalEvent, InternalEvent {
   DisconnectReason? reason;
 
-  /// The [SignalClient.socketId] when the event was emitted. For [DisconnectReason.disconnected]
-  /// it is the id of the socket that closed.
-  final int socketId;
+  /// Whether the socket the event is about is still the signal client's current one. For
+  /// [DisconnectReason.disconnected] that is the socket that closed.
+  final bool Function() socketStillCurrent;
 
   SignalDisconnectedEvent({
     this.reason,
-    required this.socketId,
+    required this.socketStillCurrent,
   });
 
   @override

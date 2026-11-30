@@ -55,10 +55,6 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
   int _socketId = 0;
   LiveKitWebSocket? _ws;
 
-  /// Identifies the current socket. It changes whenever the socket is replaced or cleaned up.
-  @internal
-  int get socketId => _socketId;
-
   final _queue = Queue<lk_rtc.SignalRequest>();
   Duration? _pingTimeoutDuration;
   Timer? _pingTimeoutTimer;
@@ -230,7 +226,10 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
         if (!reconnect) {
           _connectionState = ConnectionState.disconnected;
           events.emit(
-            SignalDisconnectedEvent(reason: DisconnectReason.signalingConnectionFailure, socketId: _socketId),
+            SignalDisconnectedEvent(
+              reason: DisconnectReason.signalingConnectionFailure,
+              socketStillCurrent: _stillCurrent(_socketId),
+            ),
           );
         }
         rethrow;
@@ -281,7 +280,12 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
           finalError = error;
         }
       } finally {
-        events.emit(SignalDisconnectedEvent(reason: DisconnectReason.signalingConnectionFailure, socketId: _socketId));
+        events.emit(
+          SignalDisconnectedEvent(
+            reason: DisconnectReason.signalingConnectionFailure,
+            socketStillCurrent: _stillCurrent(_socketId),
+          ),
+        );
         throw finalError;
       }
     }
@@ -468,7 +472,9 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
         _resetPingTimeout();
         break;
       case lk_rtc.SignalResponse_Message.reconnect:
-        events.emit(SignalReconnectResponseEvent(response: msg.reconnect, socketId: _socketId));
+        events.emit(
+          SignalReconnectResponseEvent(response: msg.reconnect, socketStillCurrent: _stillCurrent(_socketId)),
+        );
         break;
       case lk_rtc.SignalResponse_Message.requestResponse:
         logger.fine('received request response: ${msg.requestResponse.reason}');
@@ -498,6 +504,11 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
         logger.warning('received unknown signal message');
     }
   }
+
+  /// Tells whether the socket [socketId] names is still the current one, for an event about it
+  /// that a listener may handle only after other events.
+  bool Function() _stillCurrent(int socketId) =>
+      () => socketId == _socketId;
 
   void _ifCurrentSocket(int socketId, void Function() action) {
     if (socketId != _socketId) {
@@ -540,7 +551,9 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
       return;
     }
     _connectionState = ConnectionState.disconnected;
-    events.emit(SignalDisconnectedEvent(reason: DisconnectReason.disconnected, socketId: _socketId));
+    events.emit(
+      SignalDisconnectedEvent(reason: DisconnectReason.disconnected, socketStillCurrent: _stillCurrent(_socketId)),
+    );
   }
 
   void _sendPing() {

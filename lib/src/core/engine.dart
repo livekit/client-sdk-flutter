@@ -1437,7 +1437,6 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         await resumeConnection(
           reason,
           reconnectReason: reconnectReason,
-          abort: abort,
         );
       }
       _clearPendingReconnect();
@@ -1497,8 +1496,10 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   Future<void> resumeConnection(
     ClientDisconnectReason reason, {
     lk_models.ReconnectReason? reconnectReason,
-    required AbortToken abort,
   }) async {
+    // The token of the attempt that runs this resume, taken before the first await so a later
+    // attempt cannot swap it. A resume started any other way has a token of its own.
+    final abort = _attemptAbort ?? AbortToken();
     if (_isClosed) {
       return;
     }
@@ -1881,7 +1882,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       // that already runs on the next socket. A full reconnect can also replace the peer
       // connections themselves meanwhile, so this is checked again after every await.
       bool replaced() {
-        if (event.socketId == signalClient.socketId) return false;
+        if (event.socketStillCurrent()) return false;
         logger.fine('ignoring the reconnect response of a socket that was already replaced');
         return true;
       }
@@ -1948,7 +1949,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       // so a close that arrives during that teardown starts no reconnect.
       // A close that waited here while a newer socket took over, such as
       // one a full reconnect opened, is no reason to reconnect that one.
-      if (event.reason == DisconnectReason.disconnected && !_isClosed && event.socketId == signalClient.socketId) {
+      if (event.reason == DisconnectReason.disconnected && !_isClosed && event.socketStillCurrent()) {
         await handleReconnect(
           ClientDisconnectReason.signal,
           reconnectReason: lk_models.ReconnectReason.RR_SIGNAL_DISCONNECTED,
