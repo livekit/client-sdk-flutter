@@ -144,6 +144,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
 
   /// Lets tests install a provider with known regions, so a failover can be
   /// exercised without reaching a real LiveKit Cloud endpoint.
+  @internal
   @visibleForTesting
   set regionUrlProviderForTesting(RegionUrlProvider? provider) {
     _regionUrlProvider = provider;
