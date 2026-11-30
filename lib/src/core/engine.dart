@@ -170,11 +170,11 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   set fullReconnectOnNext(bool value) {
     final requested = value && !_fullReconnectOnNext;
     _fullReconnectOnNext = value;
-    // A resume that is waiting for a peer connection stops waiting, see resumeConnection and
-    // _waitForPublisherIceRestart.
+    // A resume that is waiting for the primary connection stops waiting, see resumeConnection.
+    // Every caller also calls handleReconnect or drops the signal connection, which wakes the
+    // publisher wait.
     if (requested && _attemptingReconnect && !_attemptIsFullReconnect) {
       events.emit(const EngineFullReconnectRequestedEvent());
-      _sendStateChanged.complete();
     }
   }
 
@@ -1437,9 +1437,10 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       logger.fine('attemptReconnect: ${fullReconnect ? 'full reconnect' : 'resume'} failed: $e');
       bool recoverable = true;
       if (fullReconnect || e is WebSocketException || e is MediaConnectException) {
-        // a failed full reconnect stays a full reconnect; a resume that failed
-        // at the transport or media layer cannot be resumed again
-        fullReconnectOnNext = true;
+        // a failed full reconnect stays a full reconnect. A resume that failed
+        // at the transport or media layer cannot be resumed again. Set without the setter, this
+        // attempt has already ended and nothing waits for a request any more.
+        _fullReconnectOnNext = true;
       }
 
       if (e is UnexpectedConnectionState || e is CertificatePinningException) {
@@ -1701,8 +1702,8 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         throw MediaConnectException('resumeConnection: Timed out waiting for the publisher ICE restart');
       }
       if (_isClosed || publisher.isDisposed) continue;
-      // _sendStateChanged fires when the engine closes, the signal connection drops or a full
-      // reconnect is requested
+      // _sendStateChanged fires when the engine closes and through handleReconnect, which runs on
+      // a signal drop and on a full reconnect request
       await Future.any([
         publisher.iceRestartChanged,
         _sendStateChanged.future,
