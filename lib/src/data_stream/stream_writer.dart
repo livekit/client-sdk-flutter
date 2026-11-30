@@ -76,6 +76,7 @@ class WritableStream<T> implements StreamWriter<T> {
   @internal
   Engine engine;
 
+  @internal
   WritableStream({
     required this.streamId,
     required this.engine,

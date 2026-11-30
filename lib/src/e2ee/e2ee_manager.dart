@@ -17,6 +17,7 @@ import 'dart:typed_data' show Uint8List;
 import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
 
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:meta/meta.dart';
 
 import '../core/room.dart';
 import '../events.dart';
@@ -41,6 +42,7 @@ class E2EEManager {
     _encryptionEnabled = dcEncryptionEnabled;
   }
 
+  @internal
   Future<void> setup(Room room) async {
     if (_room != room) {
       await _cleanUp();
@@ -246,6 +248,7 @@ class E2EEManager {
 
   bool get isDataChannelEncryptionEnabled => _enabled && _encryptionEnabled;
 
+  @internal
   Future<Uint8List?> handleEncryptedData({
     required Uint8List data,
     required Uint8List iv,
@@ -267,6 +270,7 @@ class E2EEManager {
     }
   }
 
+  @internal
   Future<EncryptedPacket> encryptData({required Uint8List data}) async {
     final participantId = _room?.localParticipant?.identity;
     if (participantId == null || _dataPacketCryptor == null) {
