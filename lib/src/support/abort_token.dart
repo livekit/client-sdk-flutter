@@ -47,15 +47,13 @@ class AbortToken {
     if (reason != null) throw reason;
   }
 
-  /// Completes like [future], or fails with the reason once aborted. An abort that came first wins
-  /// even over a [future] that already completed. [future] itself is not cancelled, a wait with
-  /// its own timeout keeps running until it ends.
-  Future<T> guard<T>(Future<T> future) {
-    final reason = _reason;
-    if (reason != null) {
-      future.ignore();
-      return Future.error(reason);
-    }
-    return Future.any([future, this.future]);
+  /// Completes like [future], or fails with the reason once aborted. A value is never returned
+  /// once aborted, while an error of [future] that comes first stays its own, so the caller can
+  /// still tell a timeout from the abort. [future] itself is not cancelled, a wait with its own
+  /// timeout keeps running until it ends.
+  Future<T> guard<T>(Future<T> future) async {
+    final value = await Future.any([future, this.future]);
+    throwIfAborted();
+    return value;
   }
 }

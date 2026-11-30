@@ -48,6 +48,32 @@ void main() {
     await expectLater(wait, throwsA(isA<Exception>()));
   });
 
+  test('an abort wins over a value that is ready but not yet seen', () async {
+    final token = AbortToken();
+    final value = Completer<int>();
+    final wait = token.guard(value.future);
+    value.complete(7);
+    token.abort(Exception('gone'));
+    await expectLater(wait, throwsA(isA<Exception>()));
+  });
+
+  test('an earlier abort wins over a future that already completed', () async {
+    final done = Future.value(7);
+    await done;
+    final token = AbortToken()..abort(Exception('gone'));
+    await Future<void>.delayed(Duration.zero);
+    await expectLater(token.guard(done), throwsA(isA<Exception>()));
+  });
+
+  test('an error of the guarded future that comes first stays its own', () async {
+    final token = AbortToken();
+    final value = Completer<int>();
+    final wait = token.guard(value.future);
+    value.completeError(StateError('own'));
+    token.abort(Exception('gone'));
+    await expectLater(wait, throwsA(isA<StateError>()));
+  });
+
   test('an abort nobody waits for is not an unhandled error', () async {
     AbortToken().abort(Exception('gone'));
     await Future<void>.delayed(Duration.zero);
