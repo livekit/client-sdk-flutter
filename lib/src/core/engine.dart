@@ -1501,13 +1501,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       reconnectReason: reconnectReason,
     );
 
-    await events.waitFor<SignalReconnectedEvent>(
-      duration: connectOptions.timeouts.connection,
-      onTimeout: () => throw ConnectException(
-        'resumeConnection: Timed out waiting for SignalReconnectedEvent',
-        reason: ConnectionErrorReason.Timeout,
-      ),
-    );
+    await _waitForReconnectResponse();
 
     logger.fine('resumeConnection: reason: ${reason.name}');
 
@@ -1609,6 +1603,41 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
     _isReconnecting = false;
     events.emit(const EngineResumedEvent());
+  }
+
+  // Waits for the reconnect response of a resume. A server that no longer has the session sends a
+  // Leave with the RECONNECT action in its place and closes the socket. The close ends the wait
+  // with a ConnectException, and the Leave has already made the next attempt a full reconnect.
+  Future<void> _waitForReconnectResponse() async {
+    final response = Completer<void>();
+    void severed() {
+      if (response.isCompleted) return;
+      response.completeError(
+        ConnectException(
+          'resumeConnection: signal connection severed before the reconnect response',
+          reason: ConnectionErrorReason.InternalError,
+        ),
+      );
+    }
+
+    final cancelReconnected = events.on<SignalReconnectedEvent>((_) {
+      if (!response.isCompleted) response.complete();
+    });
+    final cancelDisconnected = signalClient.events.on<SignalDisconnectedEvent>((_) => severed());
+    // a socket that closed before the listeners were added
+    if (signalClient.connectionState != ConnectionState.connected) severed();
+    try {
+      await response.future.timeout(
+        connectOptions.timeouts.connection,
+        onTimeout: () => throw ConnectException(
+          'resumeConnection: Timed out waiting for SignalReconnectedEvent',
+          reason: ConnectionErrorReason.Timeout,
+        ),
+      );
+    } finally {
+      await cancelReconnected();
+      await cancelDisconnected();
+    }
   }
 
   // A restart is finished once its answer is applied, the publisher is connected and its selected

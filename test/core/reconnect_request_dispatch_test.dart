@@ -184,6 +184,38 @@ void main() {
     expect(roomEvents.whereType<RoomReconnectedEvent>(), isEmpty, reason: 'the resume must not be reported done');
   });
 
+  test('a RECONNECT leave in place of the reconnect response ends the resume', () async {
+    final roomEvents = <RoomEvent>[];
+    final cancel = room.events.listen(roomEvents.add);
+
+    final firstHandlers = ws.handlers;
+    ws.onDispose();
+    final resumeUri = await awaitNewSocket(firstHandlers);
+    expect(resumeUri.queryParameters['reconnect'], '1', reason: 'cycle 1 must be a resume');
+
+    // A server that no longer has the session answers the resume with the Leave alone and closes
+    // the socket. The resume used to wait for the reconnect response until its timeout, 10
+    // seconds by default.
+    final resumeHandlers = ws.handlers;
+    final sinceLeave = Stopwatch()..start();
+    ws.onData(
+      lk_rtc.SignalResponse(
+        leave: lk_rtc.LeaveRequest(
+          action: lk_rtc.LeaveRequest_Action.RECONNECT,
+          reason: lk_models.DisconnectReason.STATE_MISMATCH,
+        ),
+      ).writeToBuffer(),
+    );
+    ws.onDispose();
+
+    final restartUri = await awaitNewSocket(resumeHandlers);
+    await cancel();
+
+    expect(restartUri.queryParameters['reconnect'], isNull, reason: 'the next attempt must re-join');
+    expect(sinceLeave.elapsed, lessThan(const Duration(seconds: 2)));
+    expect(roomEvents.whereType<RoomReconnectedEvent>(), isEmpty, reason: 'the resume must not be reported done');
+  });
+
   test('a RECONNECT leave arriving mid-restart is not lost', () async {
     final roomEvents = <RoomEvent>[];
     final cancel = room.events.listen(roomEvents.add);
