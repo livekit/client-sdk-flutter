@@ -163,7 +163,13 @@ void main() {
 
     final resumeHandlers = ws.handlers;
     ws.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
-    await Future<void>.delayed(const Duration(milliseconds: 100));
+    // The resume marks the subscriber as restarting right before it starts listening for the
+    // primary, with no await in between, so from here the Leave reaches the listener rather than
+    // the check before it.
+    for (var i = 0; i < 200 && !container.engine.subscriber!.restartingIce; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(container.engine.subscriber!.restartingIce, isTrue, reason: 'the resume never waited for the primary');
     expect(roomEvents.whereType<RoomReconnectedEvent>(), isEmpty, reason: 'the resume must still be waiting');
 
     // The server gives up on the session. The resume used to keep waiting for
