@@ -499,13 +499,49 @@ void main() {
         ),
       ).writeToBuffer(),
     );
-    await settle();
-    pc.statsGate = null;
-    gate.complete();
-
+    // The re-join starts while the stats read is still held.
     await waitForNewSignalConnection(resumeHandlers);
     expect(ws.uri?.queryParameters['reconnect'], isNull, reason: 'the next attempt must re-join');
     expect(engineEvents.whereType<EngineResumedEvent>(), isEmpty, reason: 'resumed a session the server gave up');
+    pc.statsGate = null;
+    gate.complete();
+  });
+
+  test('a disconnect while messages are resent ends the resume without a resumed event', () async {
+    await connect();
+    final firstOffer = await negotiatePublisher();
+    final pc = publisherPc();
+    await container.engine.sendDataPacket(_marker(), reliability: Reliability.reliable);
+
+    // The app disconnects while the unacknowledged marker is being resent.
+    var disconnectOnResend = false;
+    for (final dc in mockDataChannels) {
+      dc.onMessageSend = (message) {
+        final packet = lk_models.DataPacket.fromBuffer(message.binary);
+        sent.add(packet);
+        if (disconnectOnResend && _isMarker(packet)) {
+          disconnectOnResend = false;
+          unawaited(room.disconnect());
+        }
+      };
+    }
+
+    final previous = ws.handlers;
+    sendResumeLeave();
+    await answerResume(previous, lastMessageSeq: 0);
+    final restartOffer = await waitForOffer(after: firstOffer);
+    final resumeHandlers = ws.handlers;
+    answerOffer(restartOffer, ufrag: 'remote1');
+    disconnectOnResend = true;
+    pc.selectPair('local1', 'remote1');
+    await settle();
+
+    expect(disconnectOnResend, isFalse, reason: 'the marker was never resent');
+    expect(engineEvents.whereType<EngineResumedEvent>(), isEmpty, reason: 'resumed after the disconnect');
+    expect(roomEvents.whereType<RoomReconnectedEvent>(), isEmpty);
+    expect(roomEvents.whereType<RoomDisconnectedEvent>(), hasLength(1));
+    expect(identical(ws.handlers, resumeHandlers), isTrue, reason: 'the SDK reconnected after the disconnect');
+    expect(container.engine.isClosed, isTrue);
   });
 
   test('a signal connection that drops while messages are resent fails the resume and resumes again', () async {

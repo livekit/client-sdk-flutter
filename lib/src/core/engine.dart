@@ -38,6 +38,7 @@ import '../options.dart';
 import '../proto/livekit_models.pb.dart' as lk_models;
 import '../proto/livekit_rtc.pb.dart' as lk_rtc;
 import '../publication/local.dart';
+import '../support/abort_token.dart';
 import '../support/disposable.dart';
 import '../support/platform.dart' show lkPlatformIsTest, lkPlatformIs, PlatformType;
 import '../support/region_url_provider.dart';
@@ -170,11 +171,11 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   set fullReconnectOnNext(bool value) {
     final requested = value && !_fullReconnectOnNext;
     _fullReconnectOnNext = value;
-    // A resume that is waiting for the primary connection stops waiting, see resumeConnection.
-    // Every caller also calls handleReconnect or drops the signal connection, which wakes the
-    // publisher wait.
+    // the server has given up on the session a running resume would restore
     if (requested && _attemptingReconnect && !_attemptIsFullReconnect) {
-      events.emit(const EngineFullReconnectRequestedEvent());
+      _attemptAbort?.abort(
+        MediaConnectException('resumeConnection: a full reconnect was requested during the resume'),
+      );
     }
   }
 
@@ -204,6 +205,10 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   final int _reconnectCount = defaultRetryDelaysInMs.length;
 
   bool _attemptingReconnect = false;
+
+  /// Ends the running reconnect attempt early: a full reconnect request, a signal drop or the
+  /// engine closing.
+  AbortToken? _attemptAbort;
 
   RegionUrlProvider? _regionUrlProvider;
 
@@ -1405,17 +1410,21 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     _attemptIsFullReconnect = fullReconnect;
 
     var succeeded = false;
+    final abort = AbortToken();
+    _attemptAbort = abort;
     try {
       _attemptingReconnect = true;
 
       if (await signalClient.networkIsAvailable() == false) {
         logger.fine('no internet connection, waiting...');
-        await signalClient.events.waitFor<SignalConnectivityChangedEvent>(
-          duration: connectOptions.timeouts.connection * 10,
-          filter: (event) => !event.state.contains(ConnectivityResult.none),
-          onTimeout: () => throw ConnectException(
-            'attemptReconnect: Timed out waiting for SignalConnectivityChangedEvent',
-            reason: ConnectionErrorReason.Timeout,
+        await abort.guard(
+          signalClient.events.waitFor<SignalConnectivityChangedEvent>(
+            duration: connectOptions.timeouts.connection * 10,
+            filter: (event) => !event.state.contains(ConnectivityResult.none),
+            onTimeout: () => throw ConnectException(
+              'attemptReconnect: Timed out waiting for SignalConnectivityChangedEvent',
+              reason: ConnectionErrorReason.Timeout,
+            ),
           ),
         );
       }
@@ -1426,6 +1435,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         await resumeConnection(
           reason,
           reconnectReason: reconnectReason,
+          abort: abort,
         );
       }
       _clearPendingReconnect();
@@ -1469,6 +1479,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     } finally {
       _attemptingReconnect = false;
       _attemptIsFullReconnect = false;
+      if (identical(_attemptAbort, abort)) _attemptAbort = null;
 
       // A full reconnect requested while this attempt was running that a
       // successful attempt didn't act on — dispatch it now. The failure path
@@ -1483,6 +1494,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   Future<void> resumeConnection(
     ClientDisconnectReason reason, {
     lk_models.ReconnectReason? reconnectReason,
+    required AbortToken abort,
   }) async {
     if (_isClosed) {
       return;
@@ -1492,6 +1504,8 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     // from this resume's reconnect response only
     _resumeLastMessageSeq = null;
 
+    // a resume that was aborted before it dials does not dial
+    abort.throwIfAborted();
     // wait for socket to connect rtc server
     await signalClient.connect(
       url!,
@@ -1502,7 +1516,33 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       reconnectReason: reconnectReason,
     );
 
-    await _waitForReconnectResponse();
+    // Armed only now: until connect() replaced the old socket, its close is no reason to give up
+    // on the new one.
+    void severed() => abort.abort(
+      ConnectException('resumeConnection: signal connection severed', reason: ConnectionErrorReason.InternalError),
+    );
+    final cancelSevered = signalClient.events.on<SignalDisconnectedEvent>((event) {
+      if (event.reason == DisconnectReason.disconnected) severed();
+    });
+    try {
+      // a socket that closed before the listener was added
+      if (signalClient.connectionState != ConnectionState.connected) severed();
+      await _resumeOnSignalConnection(reason, abort);
+    } finally {
+      await cancelSevered();
+    }
+  }
+
+  Future<void> _resumeOnSignalConnection(ClientDisconnectReason reason, AbortToken abort) async {
+    await abort.guard(
+      events.waitFor<SignalReconnectedEvent>(
+        duration: connectOptions.timeouts.connection,
+        onTimeout: () => throw ConnectException(
+          'resumeConnection: Timed out waiting for SignalReconnectedEvent',
+          reason: ConnectionErrorReason.Timeout,
+        ),
+      ),
+    );
 
     logger.fine('resumeConnection: reason: ${reason.name}');
 
@@ -1540,23 +1580,14 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         subscriber!.restartingIce = true;
       }
       logger.fine('resumeConnection: Waiting for primary to connect...');
-      // A full reconnect requested while this resume runs, such as a server Leave with the
-      // RECONNECT action, ends the wait. The server has given up on the session this resume
-      // would restore, so the primary would only be waited for until the timeout.
-      if (fullReconnectOnNext) {
-        throw MediaConnectException('resumeConnection: a full reconnect was requested during the resume');
-      }
-      final event = await events.waitFor<EngineEvent>(
-        filter: (event) =>
-            event is EngineFullReconnectRequestedEvent ||
-            (event is EnginePeerStateUpdatedEvent && event.isPrimary && event.state.isConnected()),
-        duration: connectOptions.timeouts.peerConnection,
-        onTimeout: () =>
-            throw MediaConnectException('resumeConnection: Timed out waiting for EnginePeerStateUpdatedEvent'),
+      await abort.guard(
+        events.waitFor<EnginePeerStateUpdatedEvent>(
+          filter: (event) => event.isPrimary && event.state.isConnected(),
+          duration: connectOptions.timeouts.peerConnection,
+          onTimeout: () =>
+              throw MediaConnectException('resumeConnection: Timed out waiting for EnginePeerStateUpdatedEvent'),
+        ),
       );
-      if (event is EngineFullReconnectRequestedEvent) {
-        throw MediaConnectException('resumeConnection: a full reconnect was requested during the resume');
-      }
       logger.fine('resumeConnection: primary connected');
     }
 
@@ -1569,6 +1600,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       await _waitForPublisherIceRestart(
         restartingPublisher,
         statsFallback,
+        abort,
         connectOptions.timeouts.peerConnection - publisherWait.elapsed,
       );
       logger.fine('resumeConnection: publisher reconnected after ${publisherWait.elapsedMilliseconds} ms');
@@ -1583,62 +1615,21 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       await _resendReliableMessagesForResume(lastMessageSeq);
     }
 
-    // The socket can drop while the peer connections were being restored or the messages above
-    // were resent. A resume that ends with a dead signal connection is a failure, not a
-    // success: throwing here lets the retry path run another resume instead of reporting the
-    // room as reconnected and cancelling the pending request. Mirrors the re-check in
+    // The socket can drop, the engine close or the server give up while the peer connections
+    // were being restored or the messages above were resent. Reporting the room as reconnected
+    // then would cancel the retry the drop requested. The connection state is read as well, it
+    // changes with the close itself, before any listener hears of it. Mirrors the re-check in
     // client-sdk-js and rust-sdks.
+    abort.throwIfAborted();
     if (signalClient.connectionState != ConnectionState.connected) {
       throw ConnectException(
         'resumeConnection: signal connection severed during resume',
         reason: ConnectionErrorReason.InternalError,
       );
     }
-    // a disconnect() during the resend ends the attempt without a resumed event
-    if (_isClosed) {
-      throw ConnectException(
-        'resumeConnection: engine closed during resume',
-        reason: ConnectionErrorReason.InternalError,
-      );
-    }
 
     _isReconnecting = false;
     events.emit(const EngineResumedEvent());
-  }
-
-  // Waits for the reconnect response of a resume. A server that no longer has the session sends a
-  // Leave with the RECONNECT action in its place and closes the socket. The close ends the wait
-  // with a ConnectException, and the Leave has already made the next attempt a full reconnect.
-  Future<void> _waitForReconnectResponse() async {
-    final response = Completer<void>();
-    void severed() {
-      if (response.isCompleted) return;
-      response.completeError(
-        ConnectException(
-          'resumeConnection: signal connection severed before the reconnect response',
-          reason: ConnectionErrorReason.InternalError,
-        ),
-      );
-    }
-
-    final cancelReconnected = events.on<SignalReconnectedEvent>((_) {
-      if (!response.isCompleted) response.complete();
-    });
-    final cancelDisconnected = signalClient.events.on<SignalDisconnectedEvent>((_) => severed());
-    // a socket that closed before the listeners were added
-    if (signalClient.connectionState != ConnectionState.connected) severed();
-    try {
-      await response.future.timeout(
-        connectOptions.timeouts.connection,
-        onTimeout: () => throw ConnectException(
-          'resumeConnection: Timed out waiting for SignalReconnectedEvent',
-          reason: ConnectionErrorReason.Timeout,
-        ),
-      );
-    } finally {
-      await cancelReconnected();
-      await cancelDisconnected();
-    }
   }
 
   // A restart is finished once its answer is applied, the publisher is connected and its selected
@@ -1651,32 +1642,21 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   // which are new in every restart, from the pair reports of the publisher. A publisher that does
   // not report its pair uses [statsFallback] instead.
   //
-  // Fails with a MediaConnectException when the restart does not finish in time, the publisher
-  // fails or a full reconnect is requested, such as by a server Leave with the RECONNECT action, so
-  // the next attempt is a full reconnect. Fails with a ConnectException as soon as the
-  // engine closes, which ends the attempt without a resumed event, or the signal connection drops,
-  // which can no longer deliver the answer, so the next attempt is a resume again.
+  // Fails with a MediaConnectException when the restart does not finish in time or the publisher
+  // fails, so the next attempt is a full reconnect, and with the reason of [abort] once the attempt
+  // is aborted.
   Future<void> _waitForPublisherIceRestart(
     Transport publisher,
     IceRestartStatsFallback? statsFallback,
+    AbortToken abort,
     Duration timeout,
   ) async {
     final waited = Stopwatch()..start();
     while (true) {
-      if (_isClosed || isDisposed || publisher.isDisposed) {
+      abort.throwIfAborted();
+      if (isDisposed || publisher.isDisposed) {
         throw ConnectException(
           'resumeConnection: engine closed while waiting for the publisher',
-          reason: ConnectionErrorReason.InternalError,
-        );
-      }
-      // The server has given up on the session this resume would restore.
-      if (fullReconnectOnNext) {
-        throw MediaConnectException('resumeConnection: a full reconnect was requested while waiting for the publisher');
-      }
-      // handleReconnect wakes this wait through _sendStateChanged when the signal connection drops
-      if (signalClient.connectionState != ConnectionState.connected) {
-        throw ConnectException(
-          'resumeConnection: signal connection severed while waiting for the publisher',
           reason: ConnectionErrorReason.InternalError,
         );
       }
@@ -1684,13 +1664,9 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       // the first pair report can come during the wait, from then on it is used
       final fallback = publisher.reportsSelectedPair ? null : statsFallback;
       if (publisher.iceRestartAnswered && state == rtc.RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
-        final done = fallback != null ? await fallback.showsIceRestartPair() : publisher.selectedPairIsFromIceRestart;
-        // a full reconnect requested while the stats were read wins over a finished restart
-        if (fullReconnectOnNext) {
-          throw MediaConnectException(
-            'resumeConnection: a full reconnect was requested while waiting for the publisher',
-          );
-        }
+        final done = fallback != null
+            ? await abort.guard(fallback.showsIceRestartPair())
+            : publisher.selectedPairIsFromIceRestart;
         if (done) return;
       }
       if (state == rtc.RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
@@ -1701,12 +1677,10 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       if (remaining <= Duration.zero) {
         throw MediaConnectException('resumeConnection: Timed out waiting for the publisher ICE restart');
       }
-      if (_isClosed || publisher.isDisposed) continue;
-      // _sendStateChanged fires when the engine closes and through handleReconnect, which runs on
-      // a signal drop and on a full reconnect request
+      if (publisher.isDisposed) continue;
       await Future.any([
         publisher.iceRestartChanged,
-        _sendStateChanged.future,
+        abort.future,
         if (fallback != null) Future<void>.delayed(IceRestartStatsFallback.pollInterval),
       ]).timeout(remaining, onTimeout: () {});
     }
@@ -2125,6 +2099,9 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   void markClosed() {
     if (_isClosed) return;
     _isClosed = true;
+    _attemptAbort?.abort(
+      ConnectException('resumeConnection: engine closed', reason: ConnectionErrorReason.InternalError),
+    );
     _sendStateChanged.complete();
     events.emit(EngineClosingEvent());
   }

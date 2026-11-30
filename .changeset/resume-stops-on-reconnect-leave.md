@@ -2,4 +2,4 @@
 livekit_client: patch
 ---
 
-A resume no longer waits out its timeout of up to 10 seconds when the server asks for a full reconnect: the wait for the reconnect response, the primary peer connection or the publisher's ICE restart now ends on the request and the full reconnect follows
+A resume now ends as soon as the server asks for a full reconnect or the signal connection drops, instead of waiting out a timeout of up to 10 seconds, and a resume the server gave up on is no longer reported as reconnected before the full reconnect
