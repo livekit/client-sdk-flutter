@@ -669,6 +669,8 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     ..on<EngineRestartedEvent>((event) async {
       // re-publish all tracks
       await localParticipant?.rePublishAllTracks();
+      // The room may have closed or started another reconnect while the tracks were republished.
+      if (engine.isClosed || connectionState != ConnectionState.connected) return;
 
       for (var participant in _remoteParticipants.toList()) {
         for (var pub in participant.trackPublications.values.toList()) {
@@ -789,6 +791,20 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       // and generates its own track id instead of infer from sdp track id.
       if (streamId.isNotEmpty && streamId.startsWith('TR')) {
         trackSid = streamId;
+      }
+
+      // In single peer connection mode the track id is generated locally, not the
+      // TR_ prefixed sid from the server, so the media section's mid finds the track.
+      if (trackSid == null || !trackSid.startsWith('TR')) {
+        final mapped = await engine.getTrackIdForReceiver(event.receiver);
+        if (mapped != null) {
+          trackSid = mapped;
+        } else {
+          logger.warning(
+            'could not map track ${event.track.id} of participant $participantSid to a track sid, '
+            'stream $streamId',
+          );
+        }
       }
 
       final participant = _remoteParticipants.findBySid(participantSid);
@@ -1330,6 +1346,9 @@ extension RoomDebugMethods on Room {
   /// - [disconnectSignalOnResumeNoMessages] is the same, but the server closes
   ///   the socket before sending anything, for the next three resumes.
   /// - [leaveRequestFullReconnect] makes the server send a `Leave{RECONNECT}`.
+  /// - [failOnV1Path] makes the next connect over the /rtc/v1 signal path fail
+  ///   as if the server lacked it, so the client falls back to /rtc and dual
+  ///   peer connection. Client side only, it can be set before connecting.
   Future<void> sendSimulateScenario({
     int? speakerUpdate,
     bool? nodeFailure,
@@ -1342,14 +1361,22 @@ extension RoomDebugMethods on Room {
     bool? disconnectSignalOnResume,
     bool? disconnectSignalOnResumeNoMessages,
     bool? leaveRequestFullReconnect,
+    bool? failOnV1Path,
   }) async {
+    if (failOnV1Path ?? false) {
+      engine.failNextV1Path();
+      return;
+    }
     if (signalReconnect != null && signalReconnect) {
-      await engine.signalClient.cleanUp();
+      await engine.signalClient.simulateSignalDrop();
       return;
     }
     if (fullReconnect != null && fullReconnect) {
+      // With no socket there is nothing to drop, and a pending full reconnect
+      // would turn the next real resume into one.
+      if (!engine.signalClient.hasSocket) return;
       engine.fullReconnectOnNext = true;
-      await engine.signalClient.cleanUp();
+      await engine.signalClient.simulateSignalDrop();
       return;
     }
     engine.signalClient.sendSimulateScenario(
@@ -1366,7 +1393,7 @@ extension RoomDebugMethods on Room {
     // The server only acts on the next resume, so start one now. Mirrors the
     // post action in client-sdk-js.
     if ((disconnectSignalOnResume ?? false) || (disconnectSignalOnResumeNoMessages ?? false)) {
-      await engine.signalClient.cleanUp();
+      await engine.signalClient.simulateSignalDrop();
     }
   }
 }
