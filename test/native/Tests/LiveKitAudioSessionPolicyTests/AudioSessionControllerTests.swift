@@ -134,7 +134,7 @@ final class AudioSessionControllerTests: XCTestCase {
                 let mode = inputs.isPlatformVoiceProcessingExpected ? "" : "+media"
                 return .init(configuration: "\(pushed)/\(side)\(mode)", isDefaultPreset: false)
             }
-            guard inputs.mode.configuresSessionFromEngine else { return nil }
+            guard inputs.configuresSessionFromEngine else { return nil }
             return .init(configuration: "preset", isDefaultPreset: true)
         }
     }
@@ -226,7 +226,7 @@ final class AudioSessionControllerTests: XCTestCase {
         // The session dropped the activation anyway, so it is not held, and
         // the engine is recorded as stopped.
         XCTAssertEqual(session.activationCount, 0)
-        XCTAssertFalse(controller.state.engine.isEnabled)
+        XCTAssertFalse(controller.engineState.isEnabled)
         assertSkipped(disable())
         XCTAssertEqual(session.count(of: .deactivate), 1)
     }
@@ -305,7 +305,7 @@ final class AudioSessionControllerTests: XCTestCase {
         assertFailed(enable(), at: "configure")
         XCTAssertEqual(session.activationCount, 0)
         XCTAssertEqual(session.count(of: .activate), 0)
-        XCTAssertFalse(controller.state.engine.isEnabled)
+        XCTAssertFalse(controller.engineState.isEnabled)
     }
 
     func testAStartRejectedAfterTheActivationGivesItBack() {
@@ -314,7 +314,7 @@ final class AudioSessionControllerTests: XCTestCase {
         assertFailed(enable(), at: "configure")
         XCTAssertEqual(session.activationCount, 0)
         XCTAssertFalse(session.isActive)
-        XCTAssertFalse(controller.state.engine.isEnabled)
+        XCTAssertFalse(controller.engineState.isEnabled)
 
         // Nothing is left held: the next call is balanced.
         assertApplied(enable())
@@ -355,14 +355,14 @@ final class AudioSessionControllerTests: XCTestCase {
         assertFailed(enable(playout: true, recording: true), at: "configure")
         // The engine goes on with the earlier state.
         XCTAssertEqual(session.activationCount, 1)
-        XCTAssertEqual(controller.state.engine, LKAudioEngineState(isPlayoutEnabled: true, isRecordingEnabled: false, hasRecorded: false))
+        XCTAssertEqual(controller.engineState, LKAudioEngineState(isPlayoutEnabled: true, isRecordingEnabled: false, hasRecorded: false))
     }
 
     func testAFailedDefaultPresetDoesNotRejectTheStart() {
         pushed = nil
         session.failsConfigureCall = 1
         assertSkipped(enable())
-        XCTAssertTrue(controller.state.engine.isEnabled)
+        XCTAssertTrue(controller.engineState.isEnabled)
 
         // The engine runs, so it has the activation, and the stop gives it back.
         XCTAssertEqual(session.activationCount, 1)
@@ -374,7 +374,7 @@ final class AudioSessionControllerTests: XCTestCase {
         pushed = nil
         session.refusesActivation = true
         assertSkipped(enable())
-        XCTAssertTrue(controller.state.engine.isEnabled)
+        XCTAssertTrue(controller.engineState.isEnabled)
         XCTAssertEqual(session.activationCount, 0)
 
         assertSkipped(disable())
@@ -443,7 +443,7 @@ final class AudioSessionControllerTests: XCTestCase {
         _ = disable(playout: true, recording: false)
         XCTAssertEqual(seen.last, LKAudioEngineState(isPlayoutEnabled: true, isRecordingEnabled: false, hasRecorded: true))
         _ = disable()
-        XCTAssertEqual(controller.state.engine, LKAudioEngineState())
+        XCTAssertEqual(controller.engineState, LKAudioEngineState())
     }
 
     // MARK: Voice processing expectation
@@ -607,23 +607,32 @@ final class AudioSessionControllerTests: XCTestCase {
         XCTAssertEqual(session.calls.first, .configure("new/play"))
     }
 
-    func testAPushDoesNotTakeTheSessionFromAnExternalCallSystem() {
+    func testAManagedPushDoesNotTakeTheSessionFromAnExternalCallSystem() {
         controller.setMode(.externalCallSystem)
         assertSkipped(controller.policyUpdated(appliesNow: false))
-        XCTAssertEqual(controller.state.mode, .externalCallSystem)
 
         session.externalActivation()
         assertApplied(enable())
         assertApplied(controller.policyUpdated(appliesNow: false))
+        assertSkipped(disable())
         XCTAssertEqual(session.count(of: .activate), 0)
+        XCTAssertEqual(session.count(of: .deactivate), 0)
         XCTAssertEqual(session.activationCount, 1)
     }
 
-    func testAnExplicitPushUnderAnExternalCallSystemConfiguresWithoutActivating() {
+    func testAnExplicitPushUnderAnExternalCallSystemIsAppliedOnceAndNeverActivates() {
         controller.setMode(.externalCallSystem)
         assertApplied(controller.policyUpdated(appliesNow: true))
         XCTAssertEqual(session.calls, [.configure("pushed/play"), .route("pushed/play")])
-        XCTAssertEqual(controller.state.mode, .externalCallSystem)
+
+        // The call system's own code set the session up for its call. The
+        // engine lifecycle leaves that alone now, and still takes nothing.
+        session.externalActivation()
+        session.clearCalls()
+        assertSkipped(enable())
+        assertSkipped(disable())
+        XCTAssertEqual(session.calls, [])
+        XCTAssertEqual(session.activationCount, 1)
     }
 
     func testAManagedPushPutsTheEngineLifecycleBackInCharge() {
@@ -658,7 +667,7 @@ final class AudioSessionControllerTests: XCTestCase {
         controller.setMode(.externalCallSystem)
         session.refusesRoute = true
         assertApplied(enable())
-        XCTAssertTrue(controller.state.engine.isEnabled)
+        XCTAssertTrue(controller.engineState.isEnabled)
     }
 
     func testAnExternalChangeOfTheCountDuringAnActivationDoesNotChangeWhatIsHeld() {

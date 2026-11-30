@@ -77,7 +77,8 @@ enum LKAudioSessionOutcome {
 final class LKAudioSessionController<Session: LKAudioSessionDriver> {
     /// What a configuration is resolved from.
     struct Inputs {
-        let mode: LKAudioSessionManagementMode
+        /// Whether the engine lifecycle configures the session.
+        let configuresSessionFromEngine: Bool
         let engine: LKAudioEngineState
         /// Whether the next capture is expected to run through the platform's
         /// voice processing.
@@ -102,7 +103,13 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
     // together with the session calls they belong to. An engine callback on
     // the audio thread and a call from the app then never see half of each
     // other.
-    private var mode = LKAudioSessionManagementMode.automatic
+    //
+    // The first two are what a management mode comes down to. They are kept
+    // apart because they change apart: every policy push says again whether
+    // the engine lifecycle configures the session, and only the mode call
+    // says who activates it.
+    private var configuresSessionFromEngine = true
+    private var ownsActivation = true
     private var engine = LKAudioEngineState()
     private var holdsActivation = false
     private var isPlatformVoiceProcessingExpected = true
@@ -116,15 +123,18 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
         self.resolve = resolve
     }
 
-    var state: (mode: LKAudioSessionManagementMode, engine: LKAudioEngineState) {
-        session.withLock { (mode, engine) }
+    var engineState: LKAudioEngineState {
+        session.withLock { engine }
     }
 
     /// Changing the mode never touches the session. Switching to
     /// `externalCallSystem` while the engine runs is not supported: an
     /// activation taken before the switch stays held.
     func setMode(_ mode: LKAudioSessionManagementMode) {
-        session.withLock { self.mode = mode }
+        session.withLock {
+            configuresSessionFromEngine = mode.configuresSessionFromEngine
+            ownsActivation = mode.ownsActivation
+        }
     }
 
     // MARK: Engine lifecycle
@@ -160,7 +170,7 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
             // stopped. The category follows the new state.
             if next.isEnabled { return configureFromEngine(next, isStartFromIdle: false) }
 
-            guard mode.releasesSessionAtFullStop, holdsActivation else { return .skipped }
+            guard configuresSessionFromEngine, ownsActivation, holdsActivation else { return .skipped }
             return giveActivationBack()
         }
     }
@@ -169,7 +179,7 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
 
     /// The app pushes a new policy. `store` caches it. It runs with the
     /// session locked, so an engine callback sees the new policy together
-    /// with what the push says about the mode, or neither.
+    /// with what the push says about the engine lifecycle, or neither.
     ///
     /// An explicit policy, which the app asked to have applied, is applied
     /// now. A managed one is applied now only while the engine runs. Applying
@@ -178,12 +188,13 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
     ///
     /// The mode is one value for the process, and another Flutter engine can
     /// have set it since. So the push also says again whether the engine
-    /// lifecycle drives the session, which the pushing side knows for itself.
-    /// It never says who activates: an external call system keeps the session.
+    /// lifecycle configures the session, which the pushing side knows for
+    /// itself. It never says who activates: an external call system keeps
+    /// the session.
     func policyUpdated(appliesNow: Bool, store: () -> Void = {}) -> LKAudioSessionOutcome {
         session.withLock {
             store()
-            if mode != .externalCallSystem { mode = appliesNow ? .manual : .automatic }
+            configuresSessionFromEngine = !appliesNow
             guard appliesNow || engine.isEnabled else { return .skipped }
             return configure(for: engine).outcome
         }
@@ -199,7 +210,7 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
             let update = LKAudioSessionPolicyResolver.voiceProcessingSessionUpdate(
                 expectationChanged: isPlatformVoiceProcessingExpected != expected,
                 isUpdatePending: needsVoiceProcessingUpdate,
-                isAutomaticManagementEnabled: mode.configuresSessionFromEngine,
+                isAutomaticManagementEnabled: configuresSessionFromEngine,
                 isSessionActive: engine.isEnabled
             )
             isPlatformVoiceProcessingExpected = expected
@@ -229,7 +240,7 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
     }
 
     private func configureFromEngine(_ next: LKAudioEngineState, isStartFromIdle: Bool) -> LKAudioSessionOutcome {
-        guard mode.configuresSessionFromEngine else { return .skipped }
+        guard configuresSessionFromEngine else { return .skipped }
         let heldBefore = holdsActivation
         let (outcome, isDefaultPreset) = configure(for: next)
         guard let error = outcome.error else { return outcome }
@@ -250,7 +261,7 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
     }
 
     private func configure(for engine: LKAudioEngineState) -> (outcome: LKAudioSessionOutcome, isDefaultPreset: Bool) {
-        let inputs = Inputs(mode: mode, engine: engine,
+        let inputs = Inputs(configuresSessionFromEngine: configuresSessionFromEngine, engine: engine,
                             isPlatformVoiceProcessingExpected: isPlatformVoiceProcessingExpected)
         guard let resolved = resolve(inputs) else { return (.skipped, false) }
         do {
@@ -261,7 +272,7 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
         // The pass owed for the expectation is done. A manual configuration
         // does not count: there the expectation waits for the engine
         // lifecycle to drive the session.
-        if mode.configuresSessionFromEngine { needsVoiceProcessingUpdate = false }
+        if configuresSessionFromEngine { needsVoiceProcessingUpdate = false }
         return (.applied, resolved.isDefaultPreset)
     }
 
@@ -276,7 +287,7 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
         } catch {
             // Before an external call system activates the session the route
             // can be refused. The next engine event applies it.
-            guard !mode.ownsActivation else { throw error }
+            guard !ownsActivation else { throw error }
             print("[LiveKit] Audio output route not applied, session not active yet: \(error)")
         }
     }
@@ -286,7 +297,7 @@ final class LKAudioSessionController<Session: LKAudioSessionDriver> {
     /// when an interruption begins: the interruption end can fail to activate
     /// again, or never arrive. Returns whether it activated the session.
     private func activateIfNeeded() throws -> Bool {
-        guard mode.ownsActivation, !holdsActivation || !session.isActive else { return false }
+        guard ownsActivation, !holdsActivation || !session.isActive else { return false }
         try session.activate()
         if !holdsActivation {
             holdsActivation = true

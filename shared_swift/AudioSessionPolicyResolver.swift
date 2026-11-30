@@ -32,9 +32,6 @@ enum LKAudioSessionManagementMode: String, Equatable, CaseIterable {
 
     /// Whether applying a configuration also activates the session.
     var ownsActivation: Bool { self != .externalCallSystem }
-
-    /// Whether a full engine stop releases the session.
-    var releasesSessionAtFullStop: Bool { self == .automatic }
 }
 
 /// Which audio-session shape to apply for a given engine state.

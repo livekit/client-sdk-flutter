@@ -1199,11 +1199,10 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
     private func effectiveConfigurationLocked(_ inputs: SessionController.Inputs)
         -> (configuration: RTCAudioSessionConfiguration, isDefaultPreset: Bool)?
     {
-        let mode = inputs.mode
         let engine = inputs.engine
         let usesDefaultPreset = cachedConfiguration == nil
         guard let configuration = cachedConfiguration
-            ?? (mode.configuresSessionFromEngine ? defaultRecordingConfigurationLocked() : nil)
+            ?? (inputs.configuresSessionFromEngine ? defaultRecordingConfigurationLocked() : nil)
         else { return nil }
 
         // The default preset is always resolved by engine state, like the Dart

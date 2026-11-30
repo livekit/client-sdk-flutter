@@ -164,7 +164,6 @@ final class ManagementModeTests: XCTestCase {
         let mode = LKAudioSessionManagementMode.automatic
         XCTAssertTrue(mode.configuresSessionFromEngine)
         XCTAssertTrue(mode.ownsActivation)
-        XCTAssertTrue(mode.releasesSessionAtFullStop)
     }
 
     func testManualOnlyAppliesWhatTheAppPushes() {
@@ -173,14 +172,12 @@ final class ManagementModeTests: XCTestCase {
         let mode = LKAudioSessionManagementMode.manual
         XCTAssertFalse(mode.configuresSessionFromEngine)
         XCTAssertTrue(mode.ownsActivation)
-        XCTAssertFalse(mode.releasesSessionAtFullStop)
     }
 
     func testAnExternalCallSystemKeepsTheActivation() {
         let mode = LKAudioSessionManagementMode.externalCallSystem
         XCTAssertTrue(mode.configuresSessionFromEngine)
         XCTAssertFalse(mode.ownsActivation)
-        XCTAssertFalse(mode.releasesSessionAtFullStop)
     }
 }
 
