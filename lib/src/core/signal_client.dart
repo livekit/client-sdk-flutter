@@ -473,6 +473,10 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
         _resetPingTimeout();
         break;
       case lk_rtc.SignalResponse_Message.reconnect:
+        // A resume gets no JoinResponse, so the pings restart here on the new
+        // socket with the settings of the JoinResponse. Without them a socket
+        // that goes dead after a resume would never time out.
+        if (_pingIntervalDuration != null) _startPingInterval();
         events.emit(
           SignalReconnectResponseEvent(response: msg.reconnect, socketStillCurrent: _stillCurrent(_socketId)),
         );
