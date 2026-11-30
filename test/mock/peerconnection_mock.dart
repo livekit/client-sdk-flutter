@@ -336,22 +336,28 @@ a=rtpmap:32 MPV/90000
   @override
   Future<List<RTCRtpSender>> getSenders() async => List.empty();
 
+  /// While set, [getStats] waits for it, so a test decides when a stats read ends.
+  Future<void>? statsGate;
+
   @override
-  Future<List<StatsReport>> getStats([MediaStreamTrack? track]) async => [
-    if (selectedCandidatePairId != null) ...[
-      StatsReport('T01', 'transport', 0, {'selectedCandidatePairId': selectedCandidatePairId}),
-      StatsReport(selectedCandidatePairId!, 'candidate-pair', 0, {
-        'localCandidateId': 'L-$selectedCandidatePairId',
-        'remoteCandidateId': 'R-$selectedCandidatePairId',
-      }),
-      StatsReport('L-$selectedCandidatePairId', 'local-candidate', 0, {
-        if (statsHaveUfrags && selectedPair != null) 'usernameFragment': selectedPair!.local,
-      }),
-      StatsReport('R-$selectedCandidatePairId', 'remote-candidate', 0, {
-        if (statsHaveUfrags && selectedPair != null) 'usernameFragment': selectedPair!.remote,
-      }),
-    ],
-  ];
+  Future<List<StatsReport>> getStats([MediaStreamTrack? track]) async {
+    await statsGate;
+    return [
+      if (selectedCandidatePairId != null) ...[
+        StatsReport('T01', 'transport', 0, {'selectedCandidatePairId': selectedCandidatePairId}),
+        StatsReport(selectedCandidatePairId!, 'candidate-pair', 0, {
+          'localCandidateId': 'L-$selectedCandidatePairId',
+          'remoteCandidateId': 'R-$selectedCandidatePairId',
+        }),
+        StatsReport('L-$selectedCandidatePairId', 'local-candidate', 0, {
+          if (statsHaveUfrags && selectedPair != null) 'usernameFragment': selectedPair!.local,
+        }),
+        StatsReport('R-$selectedCandidatePairId', 'remote-candidate', 0, {
+          if (statsHaveUfrags && selectedPair != null) 'usernameFragment': selectedPair!.remote,
+        }),
+      ],
+    ];
+  }
 
   /// Reported as the transport's selected candidate pair by [getStats], which reports no
   /// transport while it is null.

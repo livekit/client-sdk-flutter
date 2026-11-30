@@ -15,6 +15,7 @@
 @Timeout(Duration(seconds: 10))
 library;
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -467,6 +468,44 @@ void main() {
     expect(engineEvents.whereType<EngineFullRestartingEvent>(), hasLength(1));
     expect(engineEvents.whereType<EngineResumedEvent>(), isEmpty);
     expect(roomEvents.whereType<RoomReconnectedEvent>(), isEmpty);
+  });
+
+  test('a RECONNECT leave while the stats are read ends the resume without a resumed event', () async {
+    mockReportsSelectedPair = false;
+    await connect();
+    final firstOffer = await negotiatePublisher();
+    final pc = publisherPc()..statsHaveUfrags = true;
+
+    final previous = ws.handlers;
+    sendResumeLeave();
+    await answerResume(previous);
+    final restartOffer = await waitForOffer(after: firstOffer);
+    final resumeHandlers = ws.handlers;
+
+    // The restart pair is selected, but the wait is still reading the stats when the server gives
+    // up on the session. The socket stays open, so only the request can end the resume.
+    final gate = Completer<void>();
+    pc.statsGate = gate.future;
+    answerOffer(restartOffer, ufrag: 'remote1');
+    pc.selectPair('local1', 'remote1');
+    await settle();
+    expect(engineEvents.whereType<EngineResumedEvent>(), isEmpty, reason: 'the stats read is held');
+
+    ws.onData(
+      lk_rtc.SignalResponse(
+        leave: lk_rtc.LeaveRequest(
+          action: lk_rtc.LeaveRequest_Action.RECONNECT,
+          reason: lk_models.DisconnectReason.STATE_MISMATCH,
+        ),
+      ).writeToBuffer(),
+    );
+    await settle();
+    pc.statsGate = null;
+    gate.complete();
+
+    await waitForNewSignalConnection(resumeHandlers);
+    expect(ws.uri?.queryParameters['reconnect'], isNull, reason: 'the next attempt must re-join');
+    expect(engineEvents.whereType<EngineResumedEvent>(), isEmpty, reason: 'resumed a session the server gave up');
   });
 
   test('a signal connection that drops while messages are resent fails the resume and resumes again', () async {

@@ -1683,9 +1683,14 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       // the first pair report can come during the wait, from then on it is used
       final fallback = publisher.reportsSelectedPair ? null : statsFallback;
       if (publisher.iceRestartAnswered && state == rtc.RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
-        if (fallback != null ? await fallback.showsIceRestartPair() : publisher.selectedPairIsFromIceRestart) {
-          return;
+        final done = fallback != null ? await fallback.showsIceRestartPair() : publisher.selectedPairIsFromIceRestart;
+        // a full reconnect requested while the stats were read wins over a finished restart
+        if (fullReconnectOnNext) {
+          throw MediaConnectException(
+            'resumeConnection: a full reconnect was requested while waiting for the publisher',
+          );
         }
+        if (done) return;
       }
       if (state == rtc.RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
           state == rtc.RTCPeerConnectionState.RTCPeerConnectionStateClosed) {
