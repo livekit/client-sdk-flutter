@@ -6,9 +6,20 @@ updates:
       interval: "weekly"
     open-pull-requests-limit: 10
     versioning-strategy: "increase-if-necessary"
+    # One weekly PR for minor and patch bumps. Majors still open on their own
+    # because they can change the range apps resolve.
+    groups:
+      pub-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns:
+          - "*"
