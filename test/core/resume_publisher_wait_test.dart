@@ -470,6 +470,37 @@ void main() {
     expect(roomEvents.whereType<RoomReconnectedEvent>(), isEmpty);
   });
 
+  test('a RECONNECT leave while the stats are read before the restart ends the resume', () async {
+    mockReportsSelectedPair = false;
+    await connect();
+    await negotiatePublisher();
+
+    // The stats read that records the pair before the restart offer is held.
+    final gate = Completer<void>();
+    final pc = publisherPc()..statsGate = gate.future;
+    final previous = ws.handlers;
+    sendResumeLeave();
+    await answerResume(previous);
+    final resumeHandlers = ws.handlers;
+    await settle();
+
+    ws.onData(
+      lk_rtc.SignalResponse(
+        leave: lk_rtc.LeaveRequest(
+          action: lk_rtc.LeaveRequest_Action.RECONNECT,
+          reason: lk_models.DisconnectReason.STATE_MISMATCH,
+        ),
+      ).writeToBuffer(),
+    );
+
+    // The re-join starts while the stats read is still held.
+    await waitForNewSignalConnection(resumeHandlers);
+    expect(ws.uri?.queryParameters['reconnect'], isNull, reason: 'the next attempt must re-join');
+    expect(engineEvents.whereType<EngineResumedEvent>(), isEmpty);
+    pc.statsGate = null;
+    gate.complete();
+  });
+
   test('a RECONNECT leave while the stats are read ends the resume without a resumed event', () async {
     mockReportsSelectedPair = false;
     await connect();

@@ -1556,7 +1556,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       logger.fine('resumeConnection: negotiating publisher...');
       final publisher = this.publisher!;
       // legacy, for a publisher that does not report its selected candidate pair
-      statsFallback = await IceRestartStatsFallback.beforeRestart(publisher);
+      statsFallback = await abort.guard(IceRestartStatsFallback.beforeRestart(publisher));
       final previousRestart = publisher.iceRestartOfferId;
       await publisher.createAndSendOffer(
         const RTCOfferOptions(
