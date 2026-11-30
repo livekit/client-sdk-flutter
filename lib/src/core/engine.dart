@@ -1945,8 +1945,10 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     ..on<SignalDisconnectedEvent>((event) async {
       logger.fine('Signal disconnected ${event.reason}');
       // disconnect() marks the engine closed before it tears anything down,
-      // so a close that arrives during that teardown starts no reconnect
-      if (event.reason == DisconnectReason.disconnected && !_isClosed) {
+      // so a close that arrives during that teardown starts no reconnect.
+      // A close that waited here while a newer socket took over, such as
+      // one a full reconnect opened, is no reason to reconnect that one.
+      if (event.reason == DisconnectReason.disconnected && !_isClosed && event.socketId == signalClient.socketId) {
         await handleReconnect(
           ClientDisconnectReason.signal,
           reconnectReason: lk_models.ReconnectReason.RR_SIGNAL_DISCONNECTED,

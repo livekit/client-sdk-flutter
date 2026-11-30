@@ -336,8 +336,14 @@ class SignalReconnectedEvent with SignalEvent, InternalEvent, EngineEvent {
 @internal
 class SignalDisconnectedEvent with SignalEvent, InternalEvent {
   DisconnectReason? reason;
+
+  /// The [SignalClient.socketId] when the event was emitted. For [DisconnectReason.disconnected]
+  /// it is the id of the socket that closed.
+  final int socketId;
+
   SignalDisconnectedEvent({
     this.reason,
+    required this.socketId,
   });
 
   @override

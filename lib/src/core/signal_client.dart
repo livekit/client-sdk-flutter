@@ -229,7 +229,9 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
         // emitting here would race its reconnect handling.
         if (!reconnect) {
           _connectionState = ConnectionState.disconnected;
-          events.emit(SignalDisconnectedEvent(reason: DisconnectReason.signalingConnectionFailure));
+          events.emit(
+            SignalDisconnectedEvent(reason: DisconnectReason.signalingConnectionFailure, socketId: _socketId),
+          );
         }
         rethrow;
       }
@@ -279,7 +281,7 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
           finalError = error;
         }
       } finally {
-        events.emit(SignalDisconnectedEvent(reason: DisconnectReason.signalingConnectionFailure));
+        events.emit(SignalDisconnectedEvent(reason: DisconnectReason.signalingConnectionFailure, socketId: _socketId));
         throw finalError;
       }
     }
@@ -538,7 +540,7 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
       return;
     }
     _connectionState = ConnectionState.disconnected;
-    events.emit(SignalDisconnectedEvent(reason: DisconnectReason.disconnected));
+    events.emit(SignalDisconnectedEvent(reason: DisconnectReason.disconnected, socketId: _socketId));
   }
 
   void _sendPing() {

@@ -205,6 +205,43 @@ void main() {
     ]);
   });
 
+  test('the close of the old socket does not resume a re-join that already finished', () async {
+    final firstHandlers = ws.handlers;
+    ws.onDispose();
+    await awaitNewSocket(firstHandlers);
+
+    // The reconnect response is still being applied, so the Leave and the close wait behind it in
+    // the serialized signal handlers.
+    final subscriber = container.engine.subscriber!.pc as MockPeerConnection;
+    final gate = Completer<void>();
+    subscriber.setConfigurationGate = gate.future;
+    final resumeHandlers = ws.handlers;
+    ws.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
+    await subscriber.setConfigurationHeld.future;
+    ws.onData(
+      lk_rtc.SignalResponse(
+        leave: lk_rtc.LeaveRequest(
+          action: lk_rtc.LeaveRequest_Action.RECONNECT,
+          reason: lk_models.DisconnectReason.STATE_MISMATCH,
+        ),
+      ).writeToBuffer(),
+    );
+    ws.onDispose();
+
+    // The re-join finishes before the old handlers run.
+    await awaitNewSocket(resumeHandlers);
+    final rejoinHandlers = ws.handlers;
+    final reconnected = room.events.waitFor<RoomReconnectedEvent>(duration: const Duration(seconds: 5));
+    await container.answerJoin();
+    await reconnected;
+
+    // The queued close of the old socket must leave the new one alone.
+    subscriber.setConfigurationGate = null;
+    gate.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect(identical(ws.handlers, rejoinHandlers), isTrue, reason: 'a stale close replaced the re-joined socket');
+  });
+
   test('an escalating reason is not lost when a later request replaces it', () async {
     final roomEvents = <RoomEvent>[];
     final cancel = room.events.listen(roomEvents.add);
