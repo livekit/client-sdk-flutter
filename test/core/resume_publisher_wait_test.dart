@@ -437,6 +437,38 @@ void main() {
     expect(engineEvents.whereType<EngineFullRestartingEvent>(), isEmpty);
   });
 
+  test('a RECONNECT leave while the resume waits for the publisher starts a full reconnect right away', () async {
+    await connect();
+    final firstOffer = await negotiatePublisher();
+
+    final previous = ws.handlers;
+    sendResumeLeave();
+    await answerResume(previous);
+    await waitForOffer(after: firstOffer);
+    await settle();
+    expect(engineEvents.whereType<EngineResumedEvent>(), isEmpty, reason: 'the resume must wait for the publisher');
+    final resumeHandlers = ws.handlers;
+
+    // The server gives up on the session but keeps the socket open, so the restart answer never
+    // comes. The resume used to wait for the publisher until its timeout, 10 seconds by default.
+    final sinceLeave = Stopwatch()..start();
+    ws.onData(
+      lk_rtc.SignalResponse(
+        leave: lk_rtc.LeaveRequest(
+          action: lk_rtc.LeaveRequest_Action.RECONNECT,
+          reason: lk_models.DisconnectReason.STATE_MISMATCH,
+        ),
+      ).writeToBuffer(),
+    );
+    await waitForNewSignalConnection(resumeHandlers);
+
+    expect(ws.uri?.queryParameters['reconnect'], isNull, reason: 'the next attempt must re-join');
+    expect(sinceLeave.elapsed, lessThan(const Duration(seconds: 2)));
+    expect(engineEvents.whereType<EngineFullRestartingEvent>(), hasLength(1));
+    expect(engineEvents.whereType<EngineResumedEvent>(), isEmpty);
+    expect(roomEvents.whereType<RoomReconnectedEvent>(), isEmpty);
+  });
+
   test('a signal connection that drops while messages are resent fails the resume and resumes again', () async {
     await connect();
     final firstOffer = await negotiatePublisher();

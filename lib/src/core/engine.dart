@@ -170,9 +170,11 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   set fullReconnectOnNext(bool value) {
     final requested = value && !_fullReconnectOnNext;
     _fullReconnectOnNext = value;
-    // A resume that is waiting for a peer connection stops waiting, see resumeConnection.
+    // A resume that is waiting for a peer connection stops waiting, see resumeConnection and
+    // _waitForPublisherIceRestart.
     if (requested && _attemptingReconnect && !_attemptIsFullReconnect) {
       events.emit(const EngineFullReconnectRequestedEvent());
+      _sendStateChanged.complete();
     }
   }
 
@@ -1619,8 +1621,9 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   // which are new in every restart, from the pair reports of the publisher. A publisher that does
   // not report its pair uses [statsFallback] instead.
   //
-  // Fails with a MediaConnectException when the restart does not finish in time or the publisher
-  // fails, so the next attempt is a full reconnect. Fails with a ConnectException as soon as the
+  // Fails with a MediaConnectException when the restart does not finish in time, the publisher
+  // fails or a full reconnect is requested, such as by a server Leave with the RECONNECT action, so
+  // the next attempt is a full reconnect. Fails with a ConnectException as soon as the
   // engine closes, which ends the attempt without a resumed event, or the signal connection drops,
   // which can no longer deliver the answer, so the next attempt is a resume again.
   Future<void> _waitForPublisherIceRestart(
@@ -1635,6 +1638,10 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
           'resumeConnection: engine closed while waiting for the publisher',
           reason: ConnectionErrorReason.InternalError,
         );
+      }
+      // The server has given up on the session this resume would restore.
+      if (fullReconnectOnNext) {
+        throw MediaConnectException('resumeConnection: a full reconnect was requested while waiting for the publisher');
       }
       // handleReconnect wakes this wait through _sendStateChanged when the signal connection drops
       if (signalClient.connectionState != ConnectionState.connected) {
@@ -1660,7 +1667,8 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         throw MediaConnectException('resumeConnection: Timed out waiting for the publisher ICE restart');
       }
       if (_isClosed || publisher.isDisposed) continue;
-      // _sendStateChanged fires when the engine closes or the signal connection drops
+      // _sendStateChanged fires when the engine closes, the signal connection drops or a full
+      // reconnect is requested
       await Future.any([
         publisher.iceRestartChanged,
         _sendStateChanged.future,
