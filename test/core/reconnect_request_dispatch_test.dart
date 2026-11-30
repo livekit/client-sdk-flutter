@@ -80,7 +80,7 @@ void main() {
     expect(resumeUri.queryParameters['reconnect'], '1', reason: 'cycle 1 must be a resume');
 
     // What a server `Leave{RECONNECT}` mid-resume does.
-    container.engine.fullReconnectOnNext = true;
+    container.engine.setFullReconnectOnNext(true);
 
     final resumeHandlers = ws.handlers;
     ws.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
@@ -189,7 +189,7 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 50));
 
     // A full reconnect is requested while the resume dials. Pinning still ends the room.
-    container.engine.fullReconnectOnNext = true;
+    container.engine.setFullReconnectOnNext(true);
     dial.complete();
     await attempt.timeout(const Duration(seconds: 2));
 
@@ -521,7 +521,7 @@ void main() {
 
     // Cycle 1: a full reconnect, answered with a JoinResponse.
     final firstHandlers = ws.handlers;
-    container.engine.fullReconnectOnNext = true;
+    container.engine.setFullReconnectOnNext(true);
     ws.onDispose();
     final joinUri = await awaitNewSocket(firstHandlers);
     expect(joinUri.queryParameters['reconnect'], isNull, reason: 'cycle 1 must be a re-join');

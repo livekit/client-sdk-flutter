@@ -168,7 +168,11 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   /// request arrived mid-attempt — use [isFullReconnectInProgress] to ask
   /// what the running attempt is doing.
   bool get fullReconnectOnNext => _fullReconnectOnNext;
-  set fullReconnectOnNext(bool value) {
+
+  /// Sets the pending full-reconnect request. A request made while a resume runs also ends that
+  /// resume at its next wait, and the next attempt is the full reconnect.
+  @internal
+  void setFullReconnectOnNext(bool value) {
     final requested = value && !_fullReconnectOnNext;
     _fullReconnectOnNext = value;
     // the server has given up on the session a running resume would restore
@@ -457,7 +461,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
     await signalClient.cleanUp();
 
-    fullReconnectOnNext = false;
+    setFullReconnectOnNext(false);
     _attemptingReconnect = false;
 
     // Reset reliability state
@@ -495,7 +499,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
   Future<void> _onPublisherNegotiationError(Object error) async {
     if (error is NegotiationError) {
-      fullReconnectOnNext = true;
+      setFullReconnectOnNext(true);
     }
     await handleReconnect(
       ClientDisconnectReason.negotiationFailed,
@@ -1331,12 +1335,12 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     // `leaveReconnect` is intentionally not escalated: since protocol v13 a server
     // Leave carries an action, and `RESUME` (what the server sends for a node
     // migration) must stay a resume. The callers that need a full reconnect
-    // (`RECONNECT` leave, connection check) set `fullReconnectOnNext` themselves.
+    // (`RECONNECT` leave, connection check) call `setFullReconnectOnNext` themselves.
     if ([
       ClientDisconnectReason.negotiationFailed,
       ClientDisconnectReason.peerConnectionFailed,
     ].contains(reason)) {
-      fullReconnectOnNext = true;
+      setFullReconnectOnNext(true);
     }
 
     _isReconnecting = true;
@@ -1400,7 +1404,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     // Reason based escalation is decided in handleReconnect. The server side
     // switch is checked here so the latest ClientConfiguration wins.
     if (_clientConfiguration?.resumeConnection == lk_models.ClientConfigSetting.DISABLED) {
-      fullReconnectOnNext = true;
+      setFullReconnectOnNext(true);
     }
 
     // Consume the flag up front: this attempt's mode is now fixed, and from
@@ -1408,7 +1412,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     // arrived while we were running (e.g. a server RECONNECT leave during a
     // resume), which the finally block dispatches. Mirrors client-sdk-js.
     final fullReconnect = fullReconnectOnNext;
-    fullReconnectOnNext = false;
+    setFullReconnectOnNext(false);
     _attemptIsFullReconnect = fullReconnect;
 
     var succeeded = false;
@@ -2071,7 +2075,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
           _leaveActedOn = null;
           return;
         }
-        fullReconnectOnNext = true;
+        setFullReconnectOnNext(true);
         // reconnect immediately instead of waiting for next attempt
         await handleReconnect(ClientDisconnectReason.leaveReconnect);
       } else {
@@ -2083,7 +2087,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
           return;
         }
         await signalClient.cleanUp();
-        fullReconnectOnNext = false;
+        setFullReconnectOnNext(false);
         await disconnect(reason: event.reason.toSDKType());
       }
     })
