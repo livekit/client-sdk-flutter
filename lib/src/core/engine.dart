@@ -1444,7 +1444,10 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       _attemptingReconnect = false;
       _isReconnecting = false;
       succeeded = true;
-    } catch (e) {
+    } catch (error) {
+      // An abort that came first explains the failure better than an error it led to, such as an
+      // offer that failed after the server asked for a full reconnect.
+      final e = abort.reason ?? error;
       // A full reconnect request switches the mode of the next attempt, it is no failed attempt.
       // It only ends a resume, and the next attempt is the full reconnect, which is counted.
       if (e is! _FullReconnectRequested) _reconnectAttempts = _reconnectAttempts + 1;

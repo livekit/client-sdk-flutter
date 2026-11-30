@@ -28,6 +28,9 @@ class AbortToken {
   /// Whether [abort] was called.
   bool get isAborted => _reason != null;
 
+  /// The reason of the first [abort], null before it.
+  Exception? get reason => _reason;
+
   /// Fails with the reason once aborted.
   Future<Never> get future => _completer.future;
 

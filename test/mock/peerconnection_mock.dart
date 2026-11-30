@@ -113,8 +113,21 @@ class MockPeerConnection extends RTCPeerConnection {
   @override
   Future<RTCSessionDescription?> getLocalDescription() async => _localDescription;
 
+  /// While set, [setLocalDescription] waits for it, so a test decides when applying ends.
+  Future<void>? setLocalDescriptionGate;
+
+  /// Completes when a [setLocalDescription] call starts while [setLocalDescriptionGate] is set.
+  final setLocalDescriptionHeld = Completer<void>();
+
+  /// While set, [setLocalDescription] throws it.
+  Object? setLocalDescriptionError;
+
   @override
   Future<void> setLocalDescription(RTCSessionDescription description) async {
+    if (setLocalDescriptionGate != null && !setLocalDescriptionHeld.isCompleted) setLocalDescriptionHeld.complete();
+    await setLocalDescriptionGate;
+    final error = setLocalDescriptionError;
+    if (error != null) throw error;
     _localDescription = description;
     _handleIceConnection();
   }
