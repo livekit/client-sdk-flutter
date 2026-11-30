@@ -278,6 +278,35 @@ void main() {
     await room.events.waitFor<RoomReconnectedEvent>(duration: const Duration(seconds: 2));
   });
 
+  test('the reconnect response of a replaced socket does not complete the next resume', () async {
+    final roomEvents = <RoomEvent>[];
+    final cancel = room.events.listen(roomEvents.add);
+
+    final firstHandlers = ws.handlers;
+    ws.onDispose();
+    await awaitNewSocket(firstHandlers);
+
+    // The first response is still being applied when its socket closes.
+    final subscriber = container.engine.subscriber!.pc as MockPeerConnection;
+    final gate = Completer<void>();
+    subscriber.setConfigurationGate = gate.future;
+    final resumeHandlers = ws.handlers;
+    ws.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    ws.onDispose();
+    await awaitNewSocket(resumeHandlers);
+
+    // The retry waits for its own response, so the first one finishing changes nothing.
+    subscriber.setConfigurationGate = null;
+    gate.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(roomEvents.whereType<RoomReconnectedEvent>(), isEmpty, reason: 'a stale response completed the resume');
+
+    ws.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
+    await room.events.waitFor<RoomReconnectedEvent>(duration: const Duration(seconds: 2));
+    await cancel();
+  });
+
   test('a close of the old socket before the resume dials does not abort the resume', () async {
     final engineEvents = <EngineEvent>[];
     final cancel = container.engine.events.listen(engineEvents.add);

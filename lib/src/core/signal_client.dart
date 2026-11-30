@@ -55,6 +55,10 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
   int _socketId = 0;
   LiveKitWebSocket? _ws;
 
+  /// Identifies the current socket. It changes whenever the socket is replaced or cleaned up.
+  @internal
+  int get socketId => _socketId;
+
   final _queue = Queue<lk_rtc.SignalRequest>();
   Duration? _pingTimeoutDuration;
   Timer? _pingTimeoutTimer;
@@ -462,7 +466,7 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
         _resetPingTimeout();
         break;
       case lk_rtc.SignalResponse_Message.reconnect:
-        events.emit(SignalReconnectResponseEvent(response: msg.reconnect));
+        events.emit(SignalReconnectResponseEvent(response: msg.reconnect, socketId: _socketId));
         break;
       case lk_rtc.SignalResponse_Message.requestResponse:
         logger.fine('received request response: ${msg.requestResponse.reason}');

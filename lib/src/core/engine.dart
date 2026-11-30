@@ -1894,6 +1894,13 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         await negotiate();
       }
 
+      // The socket can be replaced while the response is applied. Its response must not complete
+      // the resume that already runs on the next socket.
+      if (event.socketId != signalClient.socketId) {
+        logger.fine('ignoring the reconnect response of a socket that was already replaced');
+        return;
+      }
+
       // the resume resends unacknowledged reliable messages once the publisher is back
       _resumeLastMessageSeq = event.response.hasLastMessageSeq() ? event.response.lastMessageSeq : null;
 

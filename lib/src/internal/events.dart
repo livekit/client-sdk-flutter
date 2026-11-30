@@ -149,8 +149,13 @@ class SignalJoinResponseEvent with SignalEvent, InternalEvent {
 // Received a ReconnectResponse from the server.
 class SignalReconnectResponseEvent with SignalEvent, InternalEvent {
   final lk_rtc.ReconnectResponse response;
+
+  /// The [SignalClient.socketId] of the socket the response came on.
+  final int socketId;
+
   const SignalReconnectResponseEvent({
     required this.response,
+    required this.socketId,
   });
 
   @override

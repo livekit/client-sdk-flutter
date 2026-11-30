@@ -376,8 +376,12 @@ a=rtpmap:32 MPV/90000
   /// server hands out new ICE servers in the `ReconnectResponse`).
   Map<String, dynamic>? appliedConfiguration;
 
+  /// While set, [setConfiguration] waits for it, so a test decides when applying ends.
+  Future<void>? setConfigurationGate;
+
   @override
   Future<void> setConfiguration(Map<String, dynamic> configuration) async {
+    await setConfigurationGate;
     appliedConfiguration = configuration;
   }
 
