@@ -115,6 +115,32 @@ void main() {
       // No pong comes back, so the ping timeout reports the socket as lost.
       await disconnected.timeout(const Duration(seconds: 2));
     });
+
+    testWidgets('resume keeps pings disabled when the latest join omits ping settings', (tester) async {
+      addTearDown(client.dispose);
+      Future<void> connect({bool reconnect = false}) => client.connect(
+        exampleUri,
+        token,
+        connectOptions: connectOptions,
+        roomOptions: roomOptions,
+        reconnect: reconnect,
+      );
+
+      await connect();
+      final firstJoin = joinResponse.deepCopy()
+        ..join.pingInterval = 1
+        ..join.pingTimeout = 2;
+      connector.onData(firstJoin.writeToBuffer());
+
+      await connect();
+      connector.onData(joinResponse.writeToBuffer());
+      await connect(reconnect: true);
+      connector.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
+
+      await tester.pump(const Duration(seconds: 3));
+      expect(connector.sockets.last.sent.where(sentPing), isEmpty);
+      expect(client.connectionState, ConnectionState.connected);
+    });
   });
 }
 

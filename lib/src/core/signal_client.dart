@@ -352,6 +352,9 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
           _pingIntervalDuration = Duration(seconds: msg.join.pingInterval);
           logger.info('ping config timeout: ${msg.join.pingTimeout}, interval: ${msg.join.pingInterval} ');
           _startPingInterval();
+        } else {
+          _pingTimeoutDuration = null;
+          _pingIntervalDuration = null;
         }
         participantSid = msg.join.participant.sid;
         events.emit(SignalJoinResponseEvent(response: msg.join));
