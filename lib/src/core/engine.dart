@@ -900,6 +900,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         signalClient.connectionState == ConnectionState.connecting) {
       final track = event.track;
       final receiver = event.receiver;
+      final mid = event.transceiver?.mid;
       events.once<EngineConnectedEvent>((event) async {
         Timer(const Duration(milliseconds: 10), () {
           events.emit(
@@ -907,6 +908,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
               track: track,
               stream: stream,
               receiver: receiver,
+              mid: mid,
             ),
           );
         });
@@ -924,16 +926,24 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         track: event.track,
         stream: stream,
         receiver: event.receiver,
+        mid: event.transceiver?.mid,
       ),
     );
   }
 
   /// The track sid for the media section [receiver] belongs to, from the
-  /// server's mid to track id mapping. Null when the receiver's transceiver is
-  /// not found or its mid is not mapped.
+  /// server's mid to track id mapping. Null when the media section is not found
+  /// or its mid is not mapped.
+  ///
+  /// [mid] is the media section's mid as the track event reported it. Without it
+  /// the peer connection's transceivers are searched for [receiver], which is
+  /// avoided where possible: on Android, reading them disposes the native
+  /// transceivers handed out before.
   @internal
-  Future<String?> getTrackIdForReceiver(rtc.RTCRtpReceiver? receiver) async {
-    if (receiver == null || _midToTrackId.isEmpty) return null;
+  Future<String?> getTrackIdForReceiver(rtc.RTCRtpReceiver? receiver, {String? mid}) async {
+    if (_midToTrackId.isEmpty) return null;
+    if (mid != null && mid.isNotEmpty) return _midToTrackId[mid];
+    if (receiver == null) return null;
     final pc = (subscriber ?? publisher)?.pc;
     if (pc == null) return null;
     try {
@@ -2293,8 +2303,38 @@ extension EngineInternalMethods on Engine {
       }
     }
     matched.addAll([...partialMatched, ...unmatched]);
+    await setCodecPreferences(transceiver, matched);
+  }
+
+  /// Sets [codecs] on [transceiver]. If that fails, the transceiver is looked up
+  /// again on the publisher by its sender and tried once more.
+  ///
+  /// On Android, reading a peer connection's transceivers disposes the native
+  /// transceivers handed out before, and flutter_webrtc reads them whenever a
+  /// remote track arrives. In single peer connection mode that is the connection
+  /// local tracks publish on, so a transceiver can go stale between being added
+  /// and being configured.
+  @internal
+  Future<void> setCodecPreferences(
+    rtc.RTCRtpTransceiver transceiver,
+    List<rtc.RTCRtpCodecCapability> codecs,
+  ) async {
     try {
-      await transceiver.setCodecPreferences(matched);
+      await transceiver.setCodecPreferences(codecs);
+      return;
+    } catch (e) {
+      logger.fine('setCodecPreferences failed, looking the transceiver up again: $e');
+    }
+
+    try {
+      final senderId = transceiver.sender.senderId;
+      final transceivers = await publisher?.pc.getTransceivers() ?? [];
+      final current = transceivers.where((t) => t.sender.senderId == senderId).firstOrNull;
+      if (current == null) {
+        logger.warning('setCodecPreferences failed: no transceiver for sender $senderId');
+        return;
+      }
+      await current.setCodecPreferences(codecs);
     } catch (e) {
       logger.warning('setCodecPreferences failed: $e');
     }

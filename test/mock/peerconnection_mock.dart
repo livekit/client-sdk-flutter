@@ -382,8 +382,17 @@ a=rtpmap:32 MPV/90000
   /// transport while it is null.
   String? selectedCandidatePairId;
 
+  /// Returned by [getTransceivers].
+  List<RTCRtpTransceiver> currentTransceivers = [];
+
+  /// How many times [getTransceivers] has been called.
+  int getTransceiversCalls = 0;
+
   @override
-  Future<List<RTCRtpTransceiver>> getTransceivers() async => List.empty();
+  Future<List<RTCRtpTransceiver>> getTransceivers() async {
+    getTransceiversCalls++;
+    return List.of(currentTransceivers);
+  }
 
   @override
   Future<void> removeStream(MediaStream stream) async {}

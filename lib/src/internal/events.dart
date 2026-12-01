@@ -656,10 +656,14 @@ class EngineTrackAddedEvent with EngineEvent, InternalEvent {
   final rtc.MediaStreamTrack track;
   final rtc.MediaStream stream;
   final rtc.RTCRtpReceiver? receiver;
+
+  /// The mid of the media section the track arrived on, when the peer connection reported it.
+  final String? mid;
   const EngineTrackAddedEvent({
     required this.track,
     required this.stream,
     required this.receiver,
+    this.mid,
   });
 
   @override
