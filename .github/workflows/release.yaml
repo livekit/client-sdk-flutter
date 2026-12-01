@@ -47,7 +47,7 @@ jobs:
     outputs:
       release: ${{ steps.verwalter.outputs.release }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha || inputs.ref }}
       - id: verwalter
@@ -60,7 +60,7 @@ jobs:
     if: needs.gate.outputs.release == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha || inputs.ref }}
       - uses: ./.github/actions/setup-flutter
@@ -84,7 +84,7 @@ jobs:
       released: ${{ steps.verwalter.outputs.released }}
       releases: ${{ steps.verwalter.outputs.releases }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           # The merge commit itself: a push to main right after the merge
           # must not move the tag.
@@ -145,7 +145,7 @@ jobs:
     permissions:
       contents: write # reads only. A draft release is visible only with write access
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha || inputs.ref }}
           fetch-depth: 0
@@ -166,7 +166,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha || inputs.ref }}
       - uses: ./.github/actions/setup-flutter
