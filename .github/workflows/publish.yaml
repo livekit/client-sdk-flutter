@@ -52,7 +52,7 @@ jobs:
 
       # Runs `dart pub publish --force`. release.yaml validated the package
       # before the tag was created.
-      - uses: livekit/verwalter@9da894a1e4f7d298095a961be60c818afd47905b # v0.32.0-rc.1
+      - uses: livekit/verwalter@fdd5d50cee3ed37bc946d01925ef391c03d48619 # v0.32.0-rc.1
         env:
           GH_TOKEN: ${{ github.token }}
         with:
