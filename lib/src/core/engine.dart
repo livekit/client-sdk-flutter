@@ -900,7 +900,6 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         signalClient.connectionState == ConnectionState.connecting) {
       final track = event.track;
       final receiver = event.receiver;
-      final mid = event.transceiver?.mid;
       events.once<EngineConnectedEvent>((event) async {
         Timer(const Duration(milliseconds: 10), () {
           events.emit(
@@ -908,7 +907,6 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
               track: track,
               stream: stream,
               receiver: receiver,
-              mid: mid,
             ),
           );
         });
@@ -926,27 +924,22 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         track: event.track,
         stream: stream,
         receiver: event.receiver,
-        mid: event.transceiver?.mid,
       ),
     );
   }
 
   /// The track sid for the media section [receiver] belongs to, from the
-  /// server's mid to track id mapping. Null when the media section is not found
-  /// or its mid is not mapped.
-  ///
-  /// [mid] is the media section's mid as the track event reported it. Without it
-  /// the peer connection's transceivers are searched for [receiver], which is
-  /// avoided where possible: on Android, reading them disposes the native
-  /// transceivers handed out before.
+  /// server's mid to track id mapping. Null when the receiver's transceiver is
+  /// not found or its mid is not mapped.
   @internal
-  Future<String?> getTrackIdForReceiver(rtc.RTCRtpReceiver? receiver, {String? mid}) async {
-    if (_midToTrackId.isEmpty) return null;
-    if (mid != null && mid.isNotEmpty) return _midToTrackId[mid];
-    if (receiver == null) return null;
+  Future<String?> getTrackIdForReceiver(rtc.RTCRtpReceiver? receiver) async {
+    if (receiver == null || _midToTrackId.isEmpty) return null;
     final transport = subscriber ?? publisher;
     if (transport == null) return null;
     try {
+      // On Android this read disposes the transceivers handed out before, so it waits for one
+      // that is being set up. The result needs no protection: only ids and mids are read from
+      // it, and those are plain values.
       final transceivers = await transport.withOfferLock(() => transport.pc.getTransceivers());
       final receiverId = receiver.receiverId;
       for (final transceiver in transceivers) {

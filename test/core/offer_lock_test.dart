@@ -24,11 +24,7 @@ import 'package:protobuf/protobuf.dart';
 import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/core/engine.dart';
 import 'package:livekit_client/src/core/transport.dart' show Transport;
-import 'package:livekit_client/src/internal/events.dart';
-import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
-import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
 import '../mock/e2e_container.dart';
-import '../mock/mediastream_mock.dart';
 import '../mock/peerconnection_mock.dart';
 import 'signal_client_test.dart' show offerResponse;
 
@@ -51,90 +47,16 @@ class _GatedPeerConnection extends MockPeerConnection {
   }
 }
 
+class _FakeReceiver implements rtc.RTCRtpReceiver {
+  @override
+  String get receiverId => 'receiver';
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
-  late E2EContainer container;
-  late MockPeerConnection publisherPc;
-
-  setUp(() async {
-    container = E2EContainer();
-    await container.connectRoom();
-    publisherPc = container.engine.publisher!.pc as MockPeerConnection;
-  });
-
-  tearDown(() async {
-    await container.dispose();
-  });
-
-  group('getTrackIdForReceiver', () {
-    setUp(() async {
-      final offer = offerResponse.deepCopy();
-      offer.offer.midToTrackId['0'] = 'TR_mapped';
-      container.wsConnector.onData(offer.writeToBuffer());
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-    });
-
-    test('resolves a reported mid without reading the transceivers', () async {
-      final subscriberPc = container.engine.subscriber!.pc as MockPeerConnection;
-      final readsBefore = subscriberPc.getTransceiversCalls + publisherPc.getTransceiversCalls;
-
-      expect(await container.engine.getTrackIdForReceiver(null, mid: '0'), 'TR_mapped');
-
-      expect(subscriberPc.getTransceiversCalls + publisherPc.getTransceiversCalls, readsBefore);
-    });
-
-    test('a track event that carries a mid subscribes the mapped track', () async {
-      final subscribed = container.room.events.waitFor<TrackSubscribedEvent>(
-        filter: (event) => event.publication.sid == 'TR_mapped',
-        duration: const Duration(seconds: 1),
-      );
-      container.wsConnector.onData(
-        lk_rtc.SignalResponse(
-          update: lk_rtc.ParticipantUpdate(
-            participants: [
-              lk_models.ParticipantInfo(
-                sid: 'PA_remote',
-                identity: 'remote',
-                version: 1,
-                state: lk_models.ParticipantInfo_State.ACTIVE,
-                tracks: [
-                  lk_models.TrackInfo(
-                    sid: 'TR_mapped',
-                    name: 'TR_mapped',
-                    type: lk_models.TrackType.AUDIO,
-                    source: lk_models.TrackSource.MICROPHONE,
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ).writeToBuffer(),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-
-      // The track id is one the peer connection generated, so only the mid can map it.
-      container.engine.events.emit(
-        EngineTrackAddedEvent(
-          track: FakeMediaStreamTrack(id: 'generated-track-id', kind: 'audio'),
-          stream: FakeMediaStream('PA_remote|stream'),
-          receiver: null,
-          mid: '0',
-        ),
-      );
-
-      expect((await subscribed).participant.identity, 'remote');
-    });
-
-    test('is null for a mid the server did not map', () async {
-      expect(await container.engine.getTrackIdForReceiver(null, mid: '7'), isNull);
-    });
-
-    test('is null without a mid or a receiver', () async {
-      expect(await container.engine.getTrackIdForReceiver(null), isNull);
-      expect(await container.engine.getTrackIdForReceiver(null, mid: ''), isNull);
-    });
-  });
-
-  group('offer lock', () {
+  group('Transport', () {
     late _GatedPeerConnection pc;
     late Transport transport;
     final remoteOffer = rtc.RTCSessionDescription('sdp', 'offer');
@@ -193,8 +115,26 @@ void main() {
       await offering;
       expect(offers, hasLength(1));
     });
+  });
 
-    test('the engine takes the lock of its publisher', () async {
+  group('Engine', () {
+    late E2EContainer container;
+
+    setUp(() async {
+      container = E2EContainer();
+      await container.connectRoom();
+      // A mapping from the server makes getTrackIdForReceiver search the transceivers.
+      final offer = offerResponse.deepCopy();
+      offer.offer.midToTrackId['0'] = 'TR_mapped';
+      container.wsConnector.onData(offer.writeToBuffer());
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    });
+
+    tearDown(() async {
+      await container.dispose();
+    });
+
+    test('withPublisherOfferLock takes the lock of the publisher', () async {
       final work = Completer<void>();
       final locked = container.engine.withPublisherOfferLock(() => work.future);
 
@@ -207,6 +147,26 @@ void main() {
       await locked;
       await other;
       expect(ran, isTrue);
+    });
+
+    test('reading the transceivers for a received track waits for the work under the lock', () async {
+      final subscriber = container.engine.subscriber!;
+      final subscriberPc = subscriber.pc as MockPeerConnection;
+      final work = Completer<void>();
+      final locked = subscriber.withOfferLock(() => work.future);
+
+      final lookup = container.engine.getTrackIdForReceiver(_FakeReceiver());
+      await pumpEventQueue();
+      expect(subscriberPc.getTransceiversCalls, 0);
+
+      work.complete();
+      await locked;
+      await lookup;
+      expect(subscriberPc.getTransceiversCalls, 1);
+    });
+
+    test('getTrackIdForReceiver is null without a receiver', () async {
+      expect(await container.engine.getTrackIdForReceiver(null), isNull);
     });
   });
 }

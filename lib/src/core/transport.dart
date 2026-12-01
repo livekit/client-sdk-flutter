@@ -536,11 +536,11 @@ class Transport extends Disposable {
   /// Runs [action] while no offer is built and no remote description is applied on this peer
   /// connection. [action] must not negotiate, which would wait for the same lock.
   ///
-  /// A transceiver is added and configured under it. On Android, reading a peer connection's
-  /// transceivers disposes the native transceivers handed out before, and flutter_webrtc reads
-  /// them whenever a remote description brings a remote track. In single peer connection mode
-  /// that is the connection local tracks publish on, so a transceiver added just before would
-  /// be disposed before it is configured.
+  /// A transceiver is added and configured under it, and the transceivers are read under it.
+  /// On Android, reading a peer connection's transceivers disposes the native transceivers
+  /// handed out before, and flutter_webrtc also reads them whenever a remote description brings
+  /// a remote track. In single peer connection mode that is the connection local tracks publish
+  /// on, so a transceiver added just before would be disposed before it is configured.
   @internal
   Future<T> withOfferLock<T>(Future<T> Function() action) => _offerLock.synchronized(action);
 

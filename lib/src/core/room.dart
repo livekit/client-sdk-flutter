@@ -797,7 +797,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       // In single peer connection mode the track id is generated locally, not the
       // TR_ prefixed sid from the server, so the media section's mid finds the track.
       if (trackSid == null || !trackSid.startsWith('TR')) {
-        final mapped = await engine.getTrackIdForReceiver(event.receiver, mid: event.mid);
+        final mapped = await engine.getTrackIdForReceiver(event.receiver);
         if (mapped != null) {
           trackSid = mapped;
         } else {
