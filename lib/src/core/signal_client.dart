@@ -347,7 +347,8 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
 
     switch (msg.whichMessage()) {
       case lk_rtc.SignalResponse_Message.join:
-        if (msg.join.pingTimeout > 0) {
+        // A zero interval would ping in a tight loop, so both must be set, as in the Swift SDK.
+        if (msg.join.pingTimeout > 0 && msg.join.pingInterval > 0) {
           _pingTimeoutDuration = Duration(seconds: msg.join.pingTimeout);
           _pingIntervalDuration = Duration(seconds: msg.join.pingInterval);
           logger.info('ping config timeout: ${msg.join.pingTimeout}, interval: ${msg.join.pingInterval} ');

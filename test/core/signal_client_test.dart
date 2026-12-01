@@ -141,6 +141,26 @@ void main() {
       expect(connector.sockets.last.sent.where(sentPing), isEmpty);
       expect(client.connectionState, ConnectionState.connected);
     });
+
+    test('a join with a zero ping interval keeps pings disabled, also after a resume', () async {
+      await client.connect(exampleUri, token, connectOptions: connectOptions, roomOptions: roomOptions);
+      final join = joinResponse.deepCopy()
+        ..join.pingInterval = 0
+        ..join.pingTimeout = 2;
+      connector.onData(join.writeToBuffer());
+      await client.connect(
+        exampleUri,
+        token,
+        connectOptions: connectOptions,
+        roomOptions: roomOptions,
+        reconnect: true,
+      );
+      connector.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
+
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(connector.sockets.expand((socket) => socket.sent).where(sentPing), isEmpty);
+      expect(client.connectionState, ConnectionState.connected);
+    });
   });
 }
 
