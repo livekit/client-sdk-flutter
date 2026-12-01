@@ -362,6 +362,10 @@ class Transport extends Disposable {
   /// Builds one offer at a time. A call that overlaps another waits for it, then finds that
   /// offer waiting for its answer and defers to [renegotiate] instead of sending a second one.
   /// Only an ICE restart replaces a waiting offer.
+  ///
+  /// A remote description is applied under it as well, and so is the work passed to
+  /// [withOfferLock], so that neither an offer nor a remote track lands in the middle of
+  /// setting up a transceiver.
   final _offerLock = sync.Lock();
   @internal
   TransportOnOffer? onOffer;
@@ -479,7 +483,7 @@ class Transport extends Disposable {
         logger.warning('[$objectId] ignoring duplicate answer (offerId: $offerId)');
         return;
       }
-      await pc.setRemoteDescription(sd);
+      await _offerLock.synchronized(() => pc.setRemoteDescription(sd));
       // only a successfully applied answer makes later copies duplicates
       if (sd.type == 'answer' && offerId > 0) _answeredOfferId = offerId;
       // An answer to the restart offer, or to a later offer that carries the same new ICE
@@ -528,6 +532,17 @@ class Transport extends Disposable {
 
   Future<void> createAndSendOffer([RTCOfferOptions? options]) =>
       _offerLock.synchronized(() => _createAndSendOffer(options));
+
+  /// Runs [action] while no offer is built and no remote description is applied on this peer
+  /// connection. [action] must not negotiate, which would wait for the same lock.
+  ///
+  /// A transceiver is added and configured under it. On Android, reading a peer connection's
+  /// transceivers disposes the native transceivers handed out before, and flutter_webrtc reads
+  /// them whenever a remote description brings a remote track. In single peer connection mode
+  /// that is the connection local tracks publish on, so a transceiver added just before would
+  /// be disposed before it is configured.
+  @internal
+  Future<T> withOfferLock<T>(Future<T> Function() action) => _offerLock.synchronized(action);
 
   Future<void> _createAndSendOffer(RTCOfferOptions? options) async {
     if (isDisposed) {

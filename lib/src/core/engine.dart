@@ -944,10 +944,10 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     if (_midToTrackId.isEmpty) return null;
     if (mid != null && mid.isNotEmpty) return _midToTrackId[mid];
     if (receiver == null) return null;
-    final pc = (subscriber ?? publisher)?.pc;
-    if (pc == null) return null;
+    final transport = subscriber ?? publisher;
+    if (transport == null) return null;
     try {
-      final transceivers = await pc.getTransceivers();
+      final transceivers = await transport.withOfferLock(() => transport.pc.getTransceivers());
       final receiverId = receiver.receiverId;
       for (final transceiver in transceivers) {
         if (transceiver.receiver.receiverId == receiverId) {
@@ -2244,14 +2244,22 @@ extension EngineInternalMethods on Engine {
     if (encodings != null) {
       transceiverInit.sendEncodings = encodings;
     }
-    final transceiver = await publisher!.pc.addTransceiver(
-      track: simulcastTrack.mediaStreamTrack,
-      kind: rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo,
-      init: transceiverInit,
-    );
-    await setPreferredCodec(transceiver, track.kind.toString().toLowerCase(), videoCodec);
+    final transceiver = await publisher!.withOfferLock(() async {
+      final transceiver = await publisher!.pc.addTransceiver(
+        track: simulcastTrack.mediaStreamTrack,
+        kind: rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo,
+        init: transceiverInit,
+      );
+      await setPreferredCodec(transceiver, track.kind.toString().toLowerCase(), videoCodec);
+      return transceiver;
+    });
     return transceiver.sender;
   }
+
+  /// Runs [action] under the publisher's offer lock, see [Transport.withOfferLock]. Without a
+  /// publisher [action] runs as it is.
+  @internal
+  Future<T> withPublisherOfferLock<T>(Future<T> Function() action) => publisher?.withOfferLock(action) ?? action();
 
   Future<void> setPreferredCodec(rtc.RTCRtpTransceiver transceiver, String kind, String videoCodec) async {
     // when setting codec preferences, the capabilites need to be read from
@@ -2303,38 +2311,8 @@ extension EngineInternalMethods on Engine {
       }
     }
     matched.addAll([...partialMatched, ...unmatched]);
-    await setCodecPreferences(transceiver, matched);
-  }
-
-  /// Sets [codecs] on [transceiver]. If that fails, the transceiver is looked up
-  /// again on the publisher by its sender and tried once more.
-  ///
-  /// On Android, reading a peer connection's transceivers disposes the native
-  /// transceivers handed out before, and flutter_webrtc reads them whenever a
-  /// remote track arrives. In single peer connection mode that is the connection
-  /// local tracks publish on, so a transceiver can go stale between being added
-  /// and being configured.
-  @internal
-  Future<void> setCodecPreferences(
-    rtc.RTCRtpTransceiver transceiver,
-    List<rtc.RTCRtpCodecCapability> codecs,
-  ) async {
     try {
-      await transceiver.setCodecPreferences(codecs);
-      return;
-    } catch (e) {
-      logger.fine('setCodecPreferences failed, looking the transceiver up again: $e');
-    }
-
-    try {
-      final senderId = transceiver.sender.senderId;
-      final transceivers = await publisher?.pc.getTransceivers() ?? [];
-      final current = transceivers.where((t) => t.sender.senderId == senderId).firstOrNull;
-      if (current == null) {
-        logger.warning('setCodecPreferences failed: no transceiver for sender $senderId');
-        return;
-      }
-      await current.setCodecPreferences(codecs);
+      await transceiver.setCodecPreferences(matched);
     } catch (e) {
       logger.warning('setCodecPreferences failed: $e');
     }

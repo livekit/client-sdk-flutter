@@ -15,12 +15,15 @@
 @Timeout(Duration(seconds: 5))
 library;
 
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:protobuf/protobuf.dart';
 
 import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/core/engine.dart';
+import 'package:livekit_client/src/core/transport.dart' show Transport;
 import 'package:livekit_client/src/internal/events.dart';
 import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
 import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
@@ -29,44 +32,28 @@ import '../mock/mediastream_mock.dart';
 import '../mock/peerconnection_mock.dart';
 import 'signal_client_test.dart' show offerResponse;
 
-class _FakeSender implements rtc.RTCRtpSender {
-  _FakeSender(this.senderId);
+/// A peer connection whose remote description takes as long to apply as the test decides.
+class _GatedPeerConnection extends MockPeerConnection {
+  /// While set, [setRemoteDescription] waits for it.
+  Completer<void>? remoteDescriptionGate;
+
+  /// Completes when a [setRemoteDescription] call starts.
+  final remoteDescriptionStarted = Completer<void>();
+
+  final applied = <rtc.RTCSessionDescription>[];
 
   @override
-  final String senderId;
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-/// A transceiver that throws from [setCodecPreferences] when [stale], the way a transceiver
-/// does on Android once its native object has been disposed.
-class _FakeTransceiver implements rtc.RTCRtpTransceiver {
-  _FakeTransceiver(String senderId, {this.stale = false}) : sender = _FakeSender(senderId);
-
-  @override
-  final rtc.RTCRtpSender sender;
-
-  final bool stale;
-
-  List<rtc.RTCRtpCodecCapability>? codecs;
-
-  @override
-  Future<void> setCodecPreferences(List<rtc.RTCRtpCodecCapability> codecs) async {
-    if (stale) {
-      throw 'Unable to RTCRtpTransceiver::setCodecPreferences: RtpTransceiver has been disposed.';
-    }
-    this.codecs = codecs;
+  Future<void> setRemoteDescription(rtc.RTCSessionDescription description) async {
+    if (!remoteDescriptionStarted.isCompleted) remoteDescriptionStarted.complete();
+    await remoteDescriptionGate?.future;
+    applied.add(description);
+    await super.setRemoteDescription(description);
   }
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
   late E2EContainer container;
   late MockPeerConnection publisherPc;
-  final codecs = [rtc.RTCRtpCodecCapability(clockRate: 90000, mimeType: 'video/VP8')];
 
   setUp(() async {
     container = E2EContainer();
@@ -147,38 +134,79 @@ void main() {
     });
   });
 
-  group('setCodecPreferences', () {
-    test('uses the given transceiver and does not read the transceivers', () async {
-      final transceiver = _FakeTransceiver('sender');
+  group('offer lock', () {
+    late _GatedPeerConnection pc;
+    late Transport transport;
+    final remoteOffer = rtc.RTCSessionDescription('sdp', 'offer');
 
-      await container.engine.setCodecPreferences(transceiver, codecs);
-
-      expect(transceiver.codecs, codecs);
-      expect(publisherPc.getTransceiversCalls, 0);
+    setUp(() async {
+      pc = _GatedPeerConnection();
+      transport = await Transport.create(
+        (Map<String, dynamic> configuration, [Map<String, dynamic>? constraints]) async => pc,
+        connectOptions: const ConnectOptions(),
+      );
+      addTearDown(transport.dispose);
     });
 
-    test('retries on the current transceiver of the same sender when the given one is stale', () async {
-      final current = _FakeTransceiver('sender');
-      publisherPc.currentTransceivers = [_FakeTransceiver('other'), current];
+    test('a remote description waits for the work under the lock', () async {
+      final work = Completer<void>();
+      final locked = transport.withOfferLock(() => work.future);
 
-      await container.engine.setCodecPreferences(_FakeTransceiver('sender', stale: true), codecs);
+      final applying = transport.setRemoteDescription(remoteOffer);
+      await pumpEventQueue();
+      expect(pc.applied, isEmpty);
 
-      expect(current.codecs, codecs);
-      expect((publisherPc.currentTransceivers.first as _FakeTransceiver).codecs, isNull);
+      work.complete();
+      await locked;
+      await applying;
+      expect(pc.applied, [remoteOffer]);
     });
 
-    test('completes when no current transceiver has the sender', () async {
-      publisherPc.currentTransceivers = [_FakeTransceiver('other')];
+    test('work under the lock waits for a remote description being applied', () async {
+      pc.remoteDescriptionGate = Completer<void>();
+      final applying = transport.setRemoteDescription(remoteOffer);
+      await pc.remoteDescriptionStarted.future;
 
-      await container.engine.setCodecPreferences(_FakeTransceiver('sender', stale: true), codecs);
+      var ran = false;
+      final locked = transport.withOfferLock(() async => ran = true);
+      await pumpEventQueue();
+      expect(ran, isFalse);
 
-      expect((publisherPc.currentTransceivers.first as _FakeTransceiver).codecs, isNull);
+      pc.remoteDescriptionGate!.complete();
+      await applying;
+      await locked;
+      expect(ran, isTrue);
     });
 
-    test('completes when the current transceiver fails too', () async {
-      publisherPc.currentTransceivers = [_FakeTransceiver('sender', stale: true)];
+    test('an offer waits for the work under the lock', () async {
+      final offers = <rtc.RTCSessionDescription>[];
+      transport.onOffer = (offer, _) => offers.add(offer);
+      final work = Completer<void>();
+      final locked = transport.withOfferLock(() => work.future);
 
-      await container.engine.setCodecPreferences(_FakeTransceiver('sender', stale: true), codecs);
+      final offering = transport.createAndSendOffer();
+      await pumpEventQueue();
+      expect(offers, isEmpty);
+
+      work.complete();
+      await locked;
+      await offering;
+      expect(offers, hasLength(1));
+    });
+
+    test('the engine takes the lock of its publisher', () async {
+      final work = Completer<void>();
+      final locked = container.engine.withPublisherOfferLock(() => work.future);
+
+      var ran = false;
+      final other = container.engine.publisher!.withOfferLock(() async => ran = true);
+      await pumpEventQueue();
+      expect(ran, isFalse);
+
+      work.complete();
+      await locked;
+      await other;
+      expect(ran, isTrue);
     });
   });
 }
