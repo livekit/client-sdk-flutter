@@ -186,6 +186,10 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
   bool _attemptIsFullReconnect = false;
 
+  /// Whether a reconnect is scheduled or running.
+  @internal
+  bool get isReconnecting => _isReconnecting || _attemptingReconnect;
+
   /// Whether the reconnect attempt currently running is a full reconnect
   /// (as opposed to a resume). False when no attempt is in flight.
   bool get isFullReconnectInProgress => _attemptIsFullReconnect;

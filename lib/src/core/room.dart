@@ -16,6 +16,7 @@ import 'dart:async';
 import 'dart:typed_data' show Uint8List;
 
 import 'package:collection/collection.dart';
+import 'package:connectivity_plus/connectivity_plus.dart' show ConnectivityResult;
 import 'package:meta/meta.dart';
 import 'package:synchronized/synchronized.dart' as sync;
 
@@ -50,6 +51,7 @@ import '../track/local/video.dart';
 import '../track/track.dart';
 import '../track/web/_audio_api.dart' if (dart.library.js_interop) '../track/web/_audio_html.dart' as audio;
 import '../types/data_stream.dart';
+import '../types/internal.dart';
 import '../types/other.dart';
 import '../types/rpc.dart';
 import '../types/transcription_segment.dart';
@@ -141,6 +143,10 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
   /// and reports a disconnect before [connect] retries another region, and
   /// that cleanup must not throw away state the retry still needs.
   bool _connectInProgress = false;
+
+  /// Set when connectivity is lost, read and cleared when it returns. A loss from before the
+  /// current session must not resume it, so a cleanup or a full reconnect clears it too.
+  bool _lostConnectivity = false;
 
   /// Lets tests install a provider with known regions, so a failover can be
   /// exercised without reaching a real LiveKit Cloud endpoint.
@@ -442,7 +448,33 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     }
   }
 
+  /// Resumes the session when connectivity returns after a loss. Until then the room keeps the
+  /// connection it had before the loss, and that connection can take many seconds to fail.
+  Future<void> _onConnectivityChanged(List<ConnectivityResult> state) async {
+    if (!_shouldResumeOnConnectivity(state)) return;
+    logger.info('connectivity returned after a loss, resuming');
+    await engine.handleReconnect(
+      ClientDisconnectReason.networkSwitch,
+      reconnectReason: lk_models.ReconnectReason.RR_SIGNAL_DISCONNECTED,
+    );
+  }
+
+  /// Records a loss. True when connectivity returns after a loss while the room is connected and
+  /// no connect or reconnect runs.
+  bool _shouldResumeOnConnectivity(List<ConnectivityResult> state) {
+    final hasConnectivity = state.isNotEmpty && !state.contains(ConnectivityResult.none);
+    final hadLostConnectivity = _lostConnectivity;
+    _lostConnectivity = !hasConnectivity;
+    return hasConnectivity &&
+        hadLostConnectivity &&
+        !_connectInProgress &&
+        !engine.isClosed &&
+        !engine.isReconnecting &&
+        connectionState == ConnectionState.connected;
+  }
+
   void _setUpSignalListeners() => _signalListener
+    ..on<SignalConnectivityChangedEvent>((event) => _onConnectivityChanged(event.state))
     ..on<SignalParticipantUpdateEvent>((event) => _onParticipantUpdateEvent(event.participants))
     ..on<SignalSpeakersChangedEvent>((event) => _onSignalSpeakersChangedEvent(event.speakers))
     ..on<SignalConnectionQualityUpdateEvent>((event) => _onSignalConnectionQualityUpdateEvent(event.updates))
@@ -647,6 +679,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       notifyListeners();
     })
     ..on<EngineFullRestartingEvent>((event) async {
+      _lostConnectivity = false;
       events.emit(const RoomReconnectingEvent());
 
       // reset params
@@ -1201,6 +1234,7 @@ extension RoomPrivateMethods on Room {
   // resets internal state to a re-usable state
   Future<void> _cleanUp({bool disposeLocalParticipant = true, bool preservePreConnectAudio = false}) async {
     logger.fine('[${objectId}] cleanUp()');
+    _lostConnectivity = false;
 
     // Fail any open data streams so their handlers return rather than awaiting a reader that will
     // never finish. Handler registrations deliberately survive, so streams arriving after a
