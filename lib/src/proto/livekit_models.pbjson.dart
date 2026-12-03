@@ -1362,7 +1362,7 @@ const ClientInfo$json = {
     {'1': 'device_model', '3': 6, '4': 1, '5': 9, '10': 'deviceModel'},
     {'1': 'browser', '3': 7, '4': 1, '5': 9, '10': 'browser'},
     {'1': 'browser_version', '3': 8, '4': 1, '5': 9, '10': 'browserVersion'},
-    {'1': 'address', '3': 9, '4': 1, '5': 9, '10': 'address'},
+    {'1': 'address', '3': 9, '4': 1, '5': 9, '8': {}, '10': 'address'},
     {'1': 'network', '3': 10, '4': 1, '5': 9, '10': 'network'},
     {'1': 'other_sdks', '3': 11, '4': 1, '5': 9, '10': 'otherSdks'},
     {'1': 'client_protocol', '3': 12, '4': 1, '5': 5, '10': 'clientProtocol'},
@@ -1410,16 +1410,16 @@ final $typed_data.Uint8List clientInfoDescriptor =
         'IYCgd2ZXJzaW9uGAIgASgJUgd2ZXJzaW9uEhoKCHByb3RvY29sGAMgASgFUghwcm90b2NvbBIO'
         'CgJvcxgEIAEoCVICb3MSHQoKb3NfdmVyc2lvbhgFIAEoCVIJb3NWZXJzaW9uEiEKDGRldmljZV'
         '9tb2RlbBgGIAEoCVILZGV2aWNlTW9kZWwSGAoHYnJvd3NlchgHIAEoCVIHYnJvd3NlchInCg9i'
-        'cm93c2VyX3ZlcnNpb24YCCABKAlSDmJyb3dzZXJWZXJzaW9uEhgKB2FkZHJlc3MYCSABKAlSB2'
-        'FkZHJlc3MSGAoHbmV0d29yaxgKIAEoCVIHbmV0d29yaxIdCgpvdGhlcl9zZGtzGAsgASgJUglv'
-        'dGhlclNka3MSJwoPY2xpZW50X3Byb3RvY29sGAwgASgFUg5jbGllbnRQcm90b2NvbBJCCgxjYX'
-        'BhYmlsaXRpZXMYDSADKA4yHi5saXZla2l0LkNsaWVudEluZm8uQ2FwYWJpbGl0eVIMY2FwYWJp'
-        'bGl0aWVzIr8BCgNTREsSCwoHVU5LTk9XThAAEgYKAkpTEAESCQoFU1dJRlQQAhILCgdBTkRST0'
-        'lEEAMSCwoHRkxVVFRFUhAEEgYKAkdPEAUSCQoFVU5JVFkQBhIQCgxSRUFDVF9OQVRJVkUQBxII'
-        'CgRSVVNUEAgSCgoGUFlUSE9OEAkSBwoDQ1BQEAoSDQoJVU5JVFlfV0VCEAsSCAoETk9ERRAMEg'
-        'oKBlVOUkVBTBANEgkKBUVTUDMyEA4SCgoGRE9UTkVUEA8iVQoKQ2FwYWJpbGl0eRIOCgpDQVBf'
-        'VU5VU0VEEAASFgoSQ0FQX1BBQ0tFVF9UUkFJTEVSEAESHwobQ0FQX0NPTVBSRVNTSU9OX0RFRk'
-        'xBVEVfUkFXEAI=');
+        'cm93c2VyX3ZlcnNpb24YCCABKAlSDmJyb3dzZXJWZXJzaW9uEh0KB2FkZHJlc3MYCSABKAlCA8'
+        'BQAVIHYWRkcmVzcxIYCgduZXR3b3JrGAogASgJUgduZXR3b3JrEh0KCm90aGVyX3Nka3MYCyAB'
+        'KAlSCW90aGVyU2RrcxInCg9jbGllbnRfcHJvdG9jb2wYDCABKAVSDmNsaWVudFByb3RvY29sEk'
+        'IKDGNhcGFiaWxpdGllcxgNIAMoDjIeLmxpdmVraXQuQ2xpZW50SW5mby5DYXBhYmlsaXR5Ugxj'
+        'YXBhYmlsaXRpZXMivwEKA1NESxILCgdVTktOT1dOEAASBgoCSlMQARIJCgVTV0lGVBACEgsKB0'
+        'FORFJPSUQQAxILCgdGTFVUVEVSEAQSBgoCR08QBRIJCgVVTklUWRAGEhAKDFJFQUNUX05BVElW'
+        'RRAHEggKBFJVU1QQCBIKCgZQWVRIT04QCRIHCgNDUFAQChINCglVTklUWV9XRUIQCxIICgROT0'
+        'RFEAwSCgoGVU5SRUFMEA0SCQoFRVNQMzIQDhIKCgZET1RORVQQDyJVCgpDYXBhYmlsaXR5Eg4K'
+        'CkNBUF9VTlVTRUQQABIWChJDQVBfUEFDS0VUX1RSQUlMRVIQARIfChtDQVBfQ09NUFJFU1NJT0'
+        '5fREVGTEFURV9SQVcQAg==');
 
 @$core.Deprecated('Use clientConfigurationDescriptor instead')
 const ClientConfiguration$json = {
