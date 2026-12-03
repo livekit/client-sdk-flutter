@@ -303,7 +303,7 @@ void main() {
       expect(resubscribed!.fec.mode, lk_rtc.FECProtectionMode.FEC_MODE_ADAPTIVE);
     });
 
-    test('is ignored for audio tracks', () async {
+    test('throws for audio tracks', () async {
       const sid = 'TR_remote_pub_fec_audio';
       final pub = RemoteTrackPublication<RemoteAudioTrack>(
         participant: room.remoteParticipants.values.first,
@@ -315,7 +315,7 @@ void main() {
       );
       addTearDown(() async => await pub.dispose());
 
-      await pub.setFecProtection(FecProtection.adaptive);
+      await expectLater(pub.setFecProtection(FecProtection.adaptive), throwsUnsupportedError);
       expect(pub.fecProtection, FecProtection.disabled);
       expect(lastSettingsFor(sid), isNull);
     });

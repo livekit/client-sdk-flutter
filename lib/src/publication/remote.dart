@@ -354,10 +354,11 @@ class RemoteTrackPublication<T extends RemoteTrack> extends TrackPublication<T> 
   /// The setting can be made before the track is subscribed, is kept across
   /// resubscriptions, and changes without renegotiation.
   /// [FecProtection.disabled], the default, stops the repair packets.
+  ///
+  /// Throws an [UnsupportedError] for a non-video track.
   Future<void> setFecProtection(FecProtection protection) async {
     if (kind != TrackType.VIDEO) {
-      logger.warning('FEC protection is only supported for video tracks');
-      return;
+      throw UnsupportedError('FEC protection is only supported for video tracks');
     }
     if (protection == _fecProtection) return;
     _fecProtection = protection;
