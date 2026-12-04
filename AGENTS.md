@@ -63,6 +63,14 @@ Requires `cargo-make`, `protoc` and `tera`. Re-run `cargo make dart-package` whe
 
 Two things to know about that hook: it picks the locally built library purely on target *OS*, not architecture, so a host build can be bundled into an iOS or Android build by mistake — verify the desktop target first when debugging. And its download mode (used when no local library is present) fetches `build-<triple>.zip` from the `livekit-ffi` GitHub release matching the package version and verifies its SHA-256, so a version whose release lacks assets fails at build time rather than at runtime.
 
+## Web backend on livekit-client (experimental)
+
+On web, `Room` runs its session through `lib/src/core/backend/` instead of the Dart engine: `RoomBackend` is the seam, `js/js_room_backend.dart` implements it on livekit-client (the JS SDK), loaded at runtime from the web-only asset `assets/js/livekit-client.esm.js` (refresh with `scripts/fetch_livekit_js.sh <version>` and keep `kBundledLiveKitJsVersion` in sync). livekit-client owns signaling, peer connections and reconnects. Dart keeps capture, rendering, adaptive stream decisions and the participant model, fed by protobuf snapshots read from livekit-client. Build with `--dart-define=LIVEKIT_WEB_DART_ENGINE=true` to use the Dart engine on web instead.
+
+- Only files under `lib/src/core/backend/js/` and `backend_web.dart` may import `dart:js_interop` for the backend, the rest reaches it through `RoomBackend`.
+- Code that talks to `room.engine` directly must check `room.backend` first, the engine is never connected when a backend is set. Features the backend lacks call `room.requireDartEngine(...)`.
+- Native platforms have no backend (`backend_io.dart` returns null), so the unit tests cover the Dart engine path only.
+
 ## Common pitfalls (from issue history)
 
 - `flutter_webrtc` is pinned to an exact version on purpose: livekit_client and flutter_webrtc must agree on the same WebRTC-SDK native pods, and mismatches break user builds (CocoaPods conflicts). Bump it only in sync with a matching WebRTC-SDK version.
