@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import 'dart:async';
+
 import 'package:meta/meta.dart';
 
 import '../../livekit_client.dart';
@@ -133,7 +135,16 @@ abstract class TrackPublication<T extends Track> extends Disposable {
     // send signal to server (if mute initiated by local user)
     if (event.shouldSendSignal) {
       logger.fine('${this} Sending mute signal... sid:${sid}, muted:${event.muted}');
-      participant.room.engine.signalClient.sendMuteTrack(sid, event.muted);
+      final backend = participant.room.backend;
+      if (backend != null) {
+        unawaited(
+          backend.setTrackMuted(sid, event.muted).catchError((Object e) {
+            logger.warning('${this} backend setTrackMuted() did throw $e');
+          }),
+        );
+      } else {
+        participant.room.engine.signalClient.sendMuteTrack(sid, event.muted);
+      }
     }
     _metadataMuted = event.muted;
     // emit events

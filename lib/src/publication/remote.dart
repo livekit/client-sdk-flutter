@@ -220,7 +220,16 @@ class RemoteTrackPublication<T extends RemoteTrack> extends TrackPublication<T> 
     final settings = _buildTrackSettings();
     _lastSentTrackSettings = settings;
     logger.fine('[Visibility] Sending... ${settings.toProto3Json()}');
-    participant.room.engine.signalClient.sendUpdateTrackSettings(settings);
+    _sendTrackSettings(settings);
+  }
+
+  void _sendTrackSettings(lk_rtc.UpdateTrackSettings settings) {
+    final backend = participant.room.backend;
+    if (backend != null) {
+      backend.updateTrackSettings(participant.identity, settings);
+    } else {
+      participant.room.engine.signalClient.sendUpdateTrackSettings(settings);
+    }
   }
 
   @internal
@@ -385,7 +394,12 @@ class RemoteTrackPublication<T extends RemoteTrack> extends TrackPublication<T> 
       trackSids: [sid],
       subscribe: subscribed,
     );
-    participant.room.engine.signalClient.sendUpdateSubscription(subscription);
+    final backend = participant.room.backend;
+    if (backend != null) {
+      backend.setSubscribed(participant.identity, sid, subscribed);
+    } else {
+      participant.room.engine.signalClient.sendUpdateSubscription(subscription);
+    }
   }
 
   lk_rtc.UpdateTrackSettings _buildTrackSettings() {
@@ -425,7 +439,7 @@ class RemoteTrackPublication<T extends RemoteTrack> extends TrackPublication<T> 
     _cancelPendingTrackSettingsUpdateRequest?.call();
     final settings = _buildTrackSettings();
     _lastSentTrackSettings = settings;
-    participant.room.engine.signalClient.sendUpdateTrackSettings(settings);
+    _sendTrackSettings(settings);
   }
 
   @internal
