@@ -115,6 +115,9 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     final didUpdate = await super.updateFromInfo(info);
     if (!didUpdate) return false;
 
+    // A backend keeps the server's mute state in sync itself.
+    if (room.backend != null) return true;
+
     // Reconcile local mute state with the server's copy.
     for (final trackInfo in info.tracks) {
       final pub = trackPublications[trackInfo.sid];
@@ -163,6 +166,31 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
 
     // Use defaultPublishOptions if options is null
     publishOptions ??= track.lastPublishOptions ?? room.roomOptions.defaultAudioPublishOptions;
+
+    if (room.backend case final backend?) {
+      final options = publishOptions;
+      final shouldStop = !track.isActive;
+      try {
+        // Start capture first so a failure leaves no server-side publication.
+        await track.start();
+        final trackInfo = await backend.publishTrack(
+          track,
+          name: options.name ?? AudioPublishOptions.defaultMicrophoneName,
+          audioOptions: options,
+        );
+        track.lastPublishOptions = options;
+        return await _didPublishViaBackend(
+          LocalTrackPublication<LocalAudioTrack>(
+            participant: this,
+            info: trackInfo,
+            track: track,
+          ),
+        );
+      } catch (_) {
+        if (shouldStop) await track.stop();
+        rethrow;
+      }
+    }
 
     final audioEncoding = publishOptions.encoding ?? AudioEncoding.presetMusic;
     final List<rtc.RTCRtpEncoding> encodings = [audioEncoding.toRTCRtpEncoding()];
@@ -279,6 +307,29 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
 
     // Use defaultPublishOptions if options is null
     publishOptions ??= track.lastPublishOptions ?? room.roomOptions.defaultVideoPublishOptions;
+
+    if (room.backend case final backend?) {
+      final options = publishOptions.copyWith(videoCodec: publishOptions.videoCodec.toLowerCase());
+      await track.start();
+      final trackInfo = await backend.publishTrack(
+        track,
+        name:
+            options.name ??
+            (track.source == TrackSource.screenShareVideo
+                ? VideoPublishOptions.defaultScreenShareName
+                : VideoPublishOptions.defaultCameraName),
+        videoOptions: options,
+      );
+      track.lastPublishOptions = options;
+      track.codec = options.videoCodec;
+      final pub = LocalTrackPublication<LocalVideoTrack>(
+        participant: this,
+        info: trackInfo,
+        track: track,
+      );
+      pub.backupVideoCodec = options.backupVideoCodec;
+      return _didPublishViaBackend(pub);
+    }
 
     if (publishOptions.videoCodec.toLowerCase() != publishOptions.videoCodec) {
       publishOptions = publishOptions.copyWith(
@@ -554,6 +605,31 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     return pub;
   }
 
+  /// The part of publishing that is the same for every [RoomBackend] track.
+  Future<LocalTrackPublication<T>> _didPublishViaBackend<T extends LocalTrack>(LocalTrackPublication<T> pub) async {
+    final track = pub.track!;
+    final backend = room.backend!;
+    track.backendReplaceTrack = (mediaStreamTrack) => backend.replaceTrack(pub.sid, mediaStreamTrack);
+    addTrackPublication(pub);
+
+    await track.onPublish();
+    await track.processor?.onPublish(room);
+
+    final listener = track.createListener();
+    listener.on((TrackEndedEvent event) async {
+      logger.fine('TrackEndedEvent: ${event.track}');
+      await removePublishedTrack(pub.sid);
+    });
+
+    [events, room.events].emit(
+      LocalTrackPublishedEvent(
+        participant: this,
+        publication: pub,
+      ),
+    );
+    return pub;
+  }
+
   Future<void> removePublishedTrack(String trackSid, {bool notify = true}) async {
     logger.finer('Unpublish track sid: $trackSid, notify: $notify');
     final pub = trackPublications.remove(trackSid);
@@ -562,6 +638,14 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
       return;
     }
     final track = pub.track;
+    if (track != null && room.backend != null) {
+      track.backendReplaceTrack = null;
+      try {
+        await room.backend!.unpublishTrack(trackSid);
+      } catch (e) {
+        logger.warning('[$objectId] backend unpublishTrack() did throw $e');
+      }
+    }
     if (track != null) {
       if (room.roomOptions.stopLocalTrackOnUnpublish) {
         await track.stop();
@@ -676,6 +760,14 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     String? topic,
   }) async {
     final publishReliably = reliable == true;
+    if (room.backend case final backend?) {
+      return backend.publishData(
+        data,
+        reliable: publishReliably,
+        destinationIdentities: destinationIdentities,
+        topic: topic,
+      );
+    }
     final packet = lk_models.DataPacket(
       kind: publishReliably ? lk_models.DataPacket_Kind.RELIABLE : lk_models.DataPacket_Kind.LOSSY,
       user: lk_models.UserPacket(
@@ -693,6 +785,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
   /// Note: this requires `CanUpdateOwnMetadata` permission encoded in the token.
   /// @param metadata
   Future<void> setMetadata(String metadata) {
+    if (room.backend case final backend?) return backend.setMetadata(metadata);
     final requestId = room.engine.signalClient.sendUpdateLocalMetadata(
       lk_rtc.UpdateParticipantMetadata(
         name: name,
@@ -705,6 +798,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
   /// Sets and updates the attributes of the local participant.
   /// @attributes key-value pairs to set
   Future<void> setAttributes(Map<String, String> attributes) {
+    if (room.backend case final backend?) return backend.setAttributes(attributes);
     final requestId = room.engine.signalClient.sendUpdateLocalMetadata(
       lk_rtc.UpdateParticipantMetadata(
         name: name,
@@ -719,6 +813,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
   ///  Note: this requires `CanUpdateOwnMetadata` permission encoded in the token.
   ///  @param name
   Future<void> setName(String name) {
+    if (room.backend case final backend?) return backend.setName(name);
     final requestId = room.engine.signalClient.sendUpdateLocalMetadata(
       lk_rtc.UpdateParticipantMetadata(
         name: name,
@@ -926,13 +1021,18 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     required bool allParticipantsAllowed,
     List<ParticipantTrackPermission> trackPermissions = const [],
   }) {
+    room.requireDartEngine('Track subscription permissions');
     _allParticipantsAllowed = allParticipantsAllowed;
     _participantTrackPermissions = trackPermissions;
     sendTrackSubscriptionPermissions();
   }
 
   void sendTrackSubscriptionPermissions() {
-    if (room.engine.connectionState != ConnectionState.connected) {
+    if (room.connectionState != ConnectionState.connected) {
+      return;
+    }
+    if (room.backend != null) {
+      logger.warning('Track subscription permissions are not supported yet on the livekit-client web backend');
       return;
     }
     room.engine.signalClient.sendUpdateSubscriptionPermissions(
@@ -1051,19 +1151,30 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
 
 extension DataStreamParticipantMethods on LocalParticipant {
   /// Sends a complete text payload as a data stream.
-  Future<TextStreamInfo> sendText(String text, {SendTextOptions? options}) => room.dataStreams.sendText(text, options);
+  Future<TextStreamInfo> sendText(String text, {SendTextOptions? options}) {
+    room.requireDartEngine('Data streams');
+    return room.dataStreams.sendText(text, options);
+  }
 
   /// Sends a complete in-memory byte payload as a data stream.
   Future<ByteStreamInfo> sendBytes(List<int> bytes, {SendBytesOptions? options}) =>
       room.dataStreams.sendBytes(bytes, options);
 
   /// Sends a file as a byte data stream, returning `{'id': streamId}`.
-  Future<Map<String, String>> sendFile(File file, {required SendFileOptions options}) =>
-      room.dataStreams.sendFile(file, options);
+  Future<Map<String, String>> sendFile(File file, {required SendFileOptions options}) {
+    room.requireDartEngine('Data streams');
+    return room.dataStreams.sendFile(file, options);
+  }
 
   /// Opens an incremental text stream. Incremental writers are never compressed or inlined.
-  Future<TextStreamWriter> streamText(StreamTextOptions? options) => room.dataStreams.streamText(options);
+  Future<TextStreamWriter> streamText(StreamTextOptions? options) {
+    room.requireDartEngine('Data streams');
+    return room.dataStreams.streamText(options);
+  }
 
   /// Opens an incremental byte stream. Incremental writers are never compressed or inlined.
-  Future<ByteStreamWriter> streamBytes(StreamBytesOptions? options) => room.dataStreams.streamBytes(options);
+  Future<ByteStreamWriter> streamBytes(StreamBytesOptions? options) {
+    room.requireDartEngine('Data streams');
+    return room.dataStreams.streamBytes(options);
+  }
 }
