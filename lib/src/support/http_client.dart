@@ -16,6 +16,7 @@ import 'package:http/http.dart' as http;
 import 'package:meta/meta.dart';
 
 import '../options.dart';
+import '../utils.dart';
 import 'http_client/io.dart' if (dart.library.js_interop) 'http_client/web.dart' as impl;
 
 /// Replaces the HTTP client the SDK builds, so tests can answer the requests
@@ -33,7 +34,7 @@ Future<http.Response> sdkHttpGet(
 }) async {
   final client = createSdkHttpClient(networkOptions);
   try {
-    return await client.get(uri, headers: headers);
+    return await _redactingAccessToken(() => client.get(uri, headers: headers));
   } finally {
     client.close();
   }
@@ -46,8 +47,32 @@ Future<http.Response> sdkHttpHead(
 }) async {
   final client = createSdkHttpClient(networkOptions);
   try {
-    return await client.head(uri, headers: headers);
+    return await _redactingAccessToken(() => client.head(uri, headers: headers));
   } finally {
     client.close();
+  }
+}
+
+/// Runs [request] and masks the access token in the error of a failed request.
+///
+/// On web the token can be a query parameter of the request URL, and the error of a failed
+/// request repeats that URL. The SDK logs that error and throws it to the app, so a usable
+/// credential would end up in app logs and error reports. The token is masked the same way the
+/// signalling URL log masks it. An error whose URL carries no token is rethrown as it is.
+Future<T> _redactingAccessToken<T>(Future<T> Function() request) async {
+  try {
+    return await request();
+  } on http.ClientException catch (error, stackTrace) {
+    final uri = error.uri;
+    final token = uri?.accessToken;
+    if (uri == null || token == null) rethrow;
+    final redactedUri = uri.redactingAccessToken;
+    final redacted = error is http.RequestAbortedException
+        ? http.RequestAbortedException(redactedUri)
+        : http.ClientException(
+            token.isEmpty ? error.message : error.message.replaceAll(token, '<redacted>'),
+            redactedUri,
+          );
+    Error.throwWithStackTrace(redacted, stackTrace);
   }
 }

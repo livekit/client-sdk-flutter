@@ -61,6 +61,10 @@ extension UriExt on Uri {
       },
     );
   }
+
+  /// The value of the `access_token` query parameter, or null when this URL has none.
+  @internal
+  String? get accessToken => queryParameters[_accessTokenParam];
 }
 
 const _accessTokenParam = 'access_token';
