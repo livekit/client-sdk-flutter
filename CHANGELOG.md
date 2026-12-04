@@ -4,7 +4,7 @@
 
 ### Minor Changes
 
-- RTCConfiguration.continualGatheringPolicy. Peer connections now gather ICE candidates continually by default, like the Swift, Android and JS SDKs, so a network change such as Wi-Fi to cellular produces new candidates without waiting for an ICE restart. Set RTCContinualGatheringPolicy.gatherOnce to keep the previous behavior. - [#1311](https://github.com/livekit/client-sdk-flutter/pull/1311) ([@lukasIO](https://github.com/lukasIO))
+- RTCConfiguration.continualGatheringPolicy. Peer connections now gather ICE candidates continually by default, like the Swift, Android and JS SDKs, so a network change such as Wi-Fi to cellular produces new candidates without waiting for an ICE restart. Set RTCContinualGatheringPolicy.gatherOnce to keep the previous behavior. - [#1299](https://github.com/livekit/client-sdk-flutter/pull/1299) ([@evgeniy-gera-it](https://github.com/evgeniy-gera-it))
 - LiveKitClient.initialize() now enables enableWARP and zeroPlayoutDelay by default. Pass false to keep the previous behavior - [#1321](https://github.com/livekit/client-sdk-flutter/pull/1321) ([@cloudwebrtc](https://github.com/cloudwebrtc))
 - Data published without reliable: true is no longer retransmitted, because the maxRetransmits of 0 on the lossy data channel now reaches the platform - [#1323](https://github.com/livekit/client-sdk-flutter/pull/1323) ([@hiroshihorie](https://github.com/hiroshihorie))
 - Single peer connection support - [#1025](https://github.com/livekit/client-sdk-flutter/pull/1025) ([@hiroshihorie](https://github.com/hiroshihorie))
