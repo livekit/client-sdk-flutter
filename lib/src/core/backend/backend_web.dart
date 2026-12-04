@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import 'js/js_room_backend.dart';
 import 'room_backend.dart';
 
-// The livekit-client backend is not wired up yet.
-RoomBackend? createPlatformRoomBackend(RoomBackendDelegate delegate) => null;
+const _useDartEngine = bool.fromEnvironment('LIVEKIT_WEB_DART_ENGINE');
+
+RoomBackend? createPlatformRoomBackend(RoomBackendDelegate delegate) => _useDartEngine ? null : JsRoomBackend(delegate);
