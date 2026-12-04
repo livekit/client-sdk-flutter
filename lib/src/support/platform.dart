@@ -42,6 +42,9 @@ BrowserType lkBrowser() => lkBrowserImplementation();
 
 BrowserVersion lkBrowserVersion() => lkBrowserVersionImplementation();
 
+/// The hardware model on Linux, null when the system does not expose one.
+Future<String?> lkLinuxDeviceModel() => lkLinuxDeviceModelImplementation();
+
 /// skips stop/replaceTrack for the following platforms and only toggles
 /// track.enabled.
 bool skipStopForTrackMute() => (lkPlatformIs(PlatformType.web) && [BrowserType.firefox].contains(lkBrowser()));

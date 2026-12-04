@@ -51,3 +51,21 @@ BrowserType lkBrowserImplementation() {
 BrowserVersion lkBrowserVersionImplementation() {
   return const BrowserVersion(0, 0, 0);
 }
+
+Future<String?> lkLinuxDeviceModelImplementation() async {
+  const paths = [
+    // firmware tables of x86 PCs, laptops and servers
+    '/sys/class/dmi/id/product_name',
+    // ARM boards, where the value ends with a NUL
+    '/proc/device-tree/model',
+  ];
+  for (final path in paths) {
+    try {
+      final model = (await File(path).readAsString()).replaceAll(String.fromCharCode(0), '').trim();
+      if (model.isNotEmpty) return model;
+    } on FileSystemException {
+      continue;
+    }
+  }
+  return null;
+}
