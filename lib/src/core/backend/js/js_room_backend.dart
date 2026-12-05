@@ -18,6 +18,7 @@ import 'dart:typed_data';
 
 import 'package:dart_webrtc/dart_webrtc.dart' show MediaStreamTrackWeb;
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
+import 'package:web/web.dart' as web;
 
 import '../../../exceptions.dart';
 import '../../../options.dart';
@@ -36,6 +37,7 @@ import 'livekit_js.dart';
 /// livekit-client owns the signal connection, peer connections, reconnects
 /// and simulcast. Dart keeps owning capture, rendering, adaptive stream
 /// decisions and the participant model, so the public API is unchanged.
+/// Events reach [Room] through [JsEventBridge].
 class JsRoomBackend implements RoomBackend {
   JsRoomBackend(this._sink);
 
@@ -57,9 +59,8 @@ class JsRoomBackend implements RoomBackend {
 
   @override
   Future<void> prepareConnection(String url, String? token) async {
-    final module = await LiveKitJs.load();
-    final room = _room ?? LiveKitJs.createRoom(module, jsRoomOptions(const RoomOptions()));
-    await room.prepareConnection(url.toJS, token?.toJS).toDart;
+    final room = _room ?? (await LiveKitJs.load()).createRoom(jsRoomOptions(const RoomOptions()));
+    await room.prepareConnection(url, token).toDart;
   }
 
   @override
@@ -71,7 +72,7 @@ class JsRoomBackend implements RoomBackend {
   }) async {
     final module = await LiveKitJs.load();
     _disposeRoom();
-    final room = LiveKitJs.createRoom(module, jsRoomOptions(roomOptions));
+    final room = module.createRoom(jsRoomOptions(roomOptions));
     _room = room;
     _events = JsEventBridge(
       room,
@@ -82,23 +83,21 @@ class JsRoomBackend implements RoomBackend {
     _state = ConnectionState.connecting;
     _phase = _Phase.connecting;
     try {
-      await room.connect(url.toJS, token.toJS, jsConnectOptions(connectOptions)).toDart;
+      await room.connect(url, token, jsConnectOptions(connectOptions)).toDart;
     } catch (error) {
       _state = ConnectionState.disconnected;
       _phase = _Phase.idle;
       _disposeRoom();
-      throw toConnectException(error);
+      throw toConnectException(error, module);
     }
     _state = ConnectionState.connected;
     _phase = _Phase.connected;
     return RoomBackendJoin(
       room: roomInfoOf(room),
       localParticipant: participantInfoOf(room.localParticipant),
-      otherParticipants: [
-        for (final participant in jsMapValues(room.remoteParticipants)) participantInfoOf(participant as JsParticipant),
-      ],
-      serverVersion: room.serverInfo?.version?.toDart,
-      serverRegion: room.serverInfo?.region?.toDart,
+      otherParticipants: [for (final participant in room.remoteParticipants.values) participantInfoOf(participant)],
+      serverVersion: room.serverInfo?.version,
+      serverRegion: room.serverInfo?.region,
     );
   }
 
@@ -110,7 +109,7 @@ class JsRoomBackend implements RoomBackend {
   }
 
   @override
-  Future<void> simulateScenario(String scenario) => _requireRoom().simulateScenario(scenario.toJS).toDart;
+  Future<void> simulateScenario(String scenario) => _requireRoom().simulateScenario(scenario).toDart;
 
   @override
   Future<void> disconnect() async {
@@ -118,7 +117,7 @@ class JsRoomBackend implements RoomBackend {
     if (room == null) return;
     _phase = _Phase.leaving;
     try {
-      await room.disconnect(false.toJS).toDart;
+      await room.disconnect(false).toDart;
     } finally {
       _state = ConnectionState.disconnected;
       _phase = _Phase.idle;
@@ -151,17 +150,15 @@ class JsRoomBackend implements RoomBackend {
     VideoPublishOptions? videoOptions,
   }) async {
     final room = _requireRoom();
-    final media = track.mediaStreamTrack;
-    if (media is! MediaStreamTrackWeb) {
-      throw UnsupportedError('Only browser media tracks can be published on web');
-    }
     final options = <String, Object?>{
       'name': name,
       'source': jsTrackSource(track.source),
       if (audioOptions != null) ...jsAudioPublishOptions(audioOptions),
       if (videoOptions != null) ...jsVideoPublishOptions(videoOptions, track.source),
     };
-    final publication = await room.localParticipant.publishTrack(media.jsTrack, options.jsify() as JSObject).toDart;
+    final publication = await room.localParticipant
+        .publishTrack(_browserTrack(track.mediaStreamTrack), options.jsify() as JSObject)
+        .toDart;
     final info = trackInfoOf(publication);
     _localPublications[info.sid] = publication;
     return info;
@@ -169,23 +166,18 @@ class JsRoomBackend implements RoomBackend {
 
   @override
   Future<void> replaceTrack(String trackSid, rtc.MediaStreamTrack track) async {
-    final publication = _localPublications[trackSid];
-    final jsTrack = publication?.track;
+    final jsTrack = _localPublications[trackSid]?.track;
     if (jsTrack == null) return;
-    if (track is! MediaStreamTrackWeb) {
-      throw UnsupportedError('Only browser media tracks can be published on web');
-    }
-    await jsTrack.replaceTrack(track.jsTrack, true.toJS).toDart;
+    await jsTrack.replaceTrack(_browserTrack(track), true).toDart;
   }
 
   @override
   Future<void> unpublishTrack(String trackSid) async {
-    final publication = _localPublications.remove(trackSid);
-    final jsTrack = publication?.track;
+    final jsTrack = _localPublications.remove(trackSid)?.track;
     final room = _room;
     if (jsTrack == null || room == null) return;
     // Dart owns capture and decides whether the track stops.
-    await room.localParticipant.unpublishTrack(jsTrack, false.toJS).toDart;
+    await room.localParticipant.unpublishTrack(jsTrack, false).toDart;
   }
 
   @override
@@ -213,10 +205,10 @@ class JsRoomBackend implements RoomBackend {
   }
 
   @override
-  Future<void> setMetadata(String metadata) => _requireRoom().localParticipant.setMetadata(metadata.toJS).toDart;
+  Future<void> setMetadata(String metadata) => _requireRoom().localParticipant.setMetadata(metadata).toDart;
 
   @override
-  Future<void> setName(String name) => _requireRoom().localParticipant.setName(name.toJS).toDart;
+  Future<void> setName(String name) => _requireRoom().localParticipant.setName(name).toDart;
 
   @override
   Future<void> setAttributes(Map<String, String> attributes) =>
@@ -226,7 +218,7 @@ class JsRoomBackend implements RoomBackend {
 
   @override
   void setSubscribed(String participantIdentity, String trackSid, bool subscribed) {
-    _remotePublication(participantIdentity, trackSid)?.setSubscribed(subscribed.toJS);
+    _remotePublication(participantIdentity, trackSid)?.setSubscribed(subscribed);
   }
 
   @override
@@ -236,23 +228,20 @@ class JsRoomBackend implements RoomBackend {
       if (publication == null) continue;
       // livekit-client runs with its own adaptive stream off, so these
       // requests are what the server gets.
-      publication.setEnabled((!settings.disabled).toJS);
+      publication.setEnabled(!settings.disabled);
       if (settings.hasWidth() && settings.hasHeight()) {
         publication.setVideoDimensions({'width': settings.width, 'height': settings.height}.jsify() as JSObject);
       } else if (settings.hasQuality()) {
-        publication.setVideoQuality(settings.quality.value.toJS);
+        publication.setVideoQuality(settings.quality.value);
       }
       if (settings.hasFps() && settings.fps > 0) {
-        publication.setVideoFPS(settings.fps.toJS);
+        publication.setVideoFPS(settings.fps);
       }
     }
   }
 
-  JsRemoteTrackPublication? _remotePublication(String participantIdentity, String trackSid) {
-    final participant = _room?.getParticipantByIdentity(participantIdentity.toJS);
-    if (participant == null) return null;
-    return jsMapGet(participant.trackPublications, trackSid) as JsRemoteTrackPublication?;
-  }
+  JsRemoteTrackPublication? _remotePublication(String participantIdentity, String trackSid) =>
+      _room?.getParticipantByIdentity(participantIdentity)?.trackPublications.get(trackSid.toJS);
 
   JsRoom _requireRoom() {
     final room = _room;
@@ -264,3 +253,10 @@ class JsRoomBackend implements RoomBackend {
 }
 
 enum _Phase { idle, connecting, connected, leaving }
+
+/// The browser track behind [track]. Only tracks captured in the browser can
+/// be published on web.
+web.MediaStreamTrack _browserTrack(rtc.MediaStreamTrack track) => switch (track) {
+  final MediaStreamTrackWeb browserTrack => browserTrack.jsTrack,
+  _ => throw UnsupportedError('Only browser media tracks can be published on web'),
+};

@@ -18,9 +18,7 @@ import 'dart:js_interop';
 import 'package:dart_webrtc/dart_webrtc.dart' show MediaStreamTrackWeb, MediaStreamWeb;
 import 'package:web/web.dart' as web;
 
-import '../../../extensions.dart';
 import '../../../logger.dart';
-import '../../../proto/livekit_models.pb.dart' as lk_models;
 import '../../../types/other.dart';
 import '../room_backend_event.dart';
 import 'convert.dart';
@@ -59,147 +57,82 @@ class JsEventBridge {
   /// participant's info, within the same synchronous handler, so the info is
   /// read once that handler is done. Every event takes this path, which keeps
   /// them in order.
-  void _emitLater(String label, RoomBackendEvent? Function() build) {
+  void _emitLater(String label, RoomBackendEvent Function() build) {
     scheduleMicrotask(() {
       if (_closed) return;
-      final RoomBackendEvent? event;
+      final RoomBackendEvent event;
       try {
         event = build();
       } catch (error, stackTrace) {
         logger.warning('[JsRoomBackend] could not read $label: $error', error, stackTrace);
         return;
       }
-      if (event != null) _sink(event);
+      _sink(event);
     });
   }
 
   void _participantChanged(JsParticipant participant) =>
       _emitLater('participant', () => ParticipantInfoChanged(participantInfoOf(participant)));
 
-  void _listen() {
-    // A listener that throws would throw into livekit-client's emit and break
-    // the code that emitted, for example its signal message handler. Each
-    // listener is guarded, and declares the exact number of arguments the
-    // event passes, since dart2js throws on a call with fewer.
-    void on(String event, JSFunction listener) => _room.on(event.toJS, listener);
-    void guard(String event, void Function() body) {
-      try {
-        body();
-      } catch (error, stackTrace) {
-        logger.warning('[JsRoomBackend] $event listener failed: $error', error, stackTrace);
-      }
-    }
+  void _roomChanged() => _emitLater('room', () => RoomInfoChanged(roomInfoOf(_room)));
 
-    on(
-      'connectionStateChanged',
-      ((JSString state) => guard('connectionStateChanged', () {
-        _onConnectionState(switch (state.toDart) {
-          'connected' => ConnectionState.connected,
-          'connecting' => ConnectionState.connecting,
-          'reconnecting' || 'signalReconnecting' => ConnectionState.reconnecting,
-          _ => ConnectionState.disconnected,
-        });
-      })).toJS,
-    );
-    on('signalReconnecting', (() => _emitLater('resuming', () => const SessionResuming())).toJS);
-    on('reconnecting', (() => _emitLater('reconnecting', () => const SessionReconnecting())).toJS);
-    on('reconnected', (() => _emitLater('reconnected', () => const SessionReconnected())).toJS);
-    on(
-      'disconnected',
-      ((JSAny? reason) => guard('disconnected', () {
+  void _listen() {
+    _room
+      ..onConnectionStateChanged((state) => _onConnectionState(connectionStateOf(state)))
+      ..onSignalReconnecting(() => _emitLater('resuming', () => const SessionResuming()))
+      ..onReconnecting(() => _emitLater('reconnecting', () => const SessionReconnecting()))
+      ..onReconnected(() => _emitLater('reconnected', () => const SessionReconnected()))
+      ..onDisconnected((reason) {
         _onConnectionState(ConnectionState.disconnected);
         if (!_reportsDisconnect()) return;
-        final value = reason.isA<JSNumber>() ? (reason as JSNumber).toDartInt : 0;
-        final mapped = lk_models.DisconnectReason.valueOf(value)?.toSDKType() ?? DisconnectReason.unknown;
+        final mapped = disconnectReasonOf(reason);
         _emitLater('disconnect', () => SessionEnded(mapped));
-      })).toJS,
-    );
-
-    on(
-      'participantConnected',
-      ((JsParticipant participant) => guard('participantConnected', () => _participantChanged(participant))).toJS,
-    );
-    on(
-      'participantActive',
-      ((JsParticipant participant) => guard('participantActive', () => _participantChanged(participant))).toJS,
-    );
-    on(
-      'participantDisconnected',
-      ((JsParticipant participant) => guard('participantDisconnected', () {
-        final identity = participant.identity.toDart;
+      })
+      ..onParticipantConnected(_participantChanged)
+      ..onParticipantActive(_participantChanged)
+      ..onParticipantDisconnected((participant) {
+        final identity = participant.identity;
         _emitLater('participant left', () => ParticipantLeft(identity));
-      })).toJS,
-    );
-
-    // Each of these changes the participant's info and passes the
-    // participant second. Reading the whole info again lets the existing Dart
-    // update path work out what changed.
-    for (final event in const [
-      'trackPublished',
-      'trackUnpublished',
-      'trackMuted',
-      'trackUnmuted',
-      'participantMetadataChanged',
-      'participantNameChanged',
-      'participantAttributesChanged',
-      'participantPermissionsChanged',
-    ]) {
-      on(
-        event,
-        ((JSAny? first, JsParticipant participant) => guard(event, () => _participantChanged(participant))).toJS,
-      );
-    }
-
-    on(
-      'trackSubscribed',
-      ((JsTrack track, JsTrackPublication publication, JsParticipant participant) => guard('trackSubscribed', () {
+      })
+      ..onTrackSubscribed((track, publication, participant) {
         _participantChanged(participant);
         final jsTrack = track.mediaStreamTrack;
         final event = RemoteTrackSubscribed(
-          participantIdentity: participant.identity.toDart,
-          trackSid: publication.trackSid.toDart,
+          participantIdentity: participant.identity,
+          trackSid: publication.trackSid,
           track: MediaStreamTrackWeb(jsTrack),
           stream: MediaStreamWeb(web.MediaStream([jsTrack].toJS), 'livekit-js'),
         );
         _emitLater('track subscribed', () => event);
-      })).toJS,
-    );
-    on(
-      'trackUnsubscribed',
-      ((JsTrack track, JsTrackPublication publication, JsParticipant participant) => guard('trackUnsubscribed', () {
+      })
+      ..onTrackUnsubscribed((track, publication, participant) {
         final event = RemoteTrackUnsubscribed(
-          participantIdentity: participant.identity.toDart,
-          trackSid: publication.trackSid.toDart,
+          participantIdentity: participant.identity,
+          trackSid: publication.trackSid,
         );
         _emitLater('track unsubscribed', () => event);
-      })).toJS,
-    );
-
-    on(
-      'activeSpeakersChanged',
-      ((JSArray<JsParticipant> speakers) => guard('activeSpeakersChanged', () {
-        final list = [
-          for (final speaker in speakers.toDart)
-            RoomBackendSpeaker(sid: speaker.sid.toDart, level: speaker.audioLevel.toDartDouble),
-        ];
-        _emitLater('active speakers', () => ActiveSpeakersChanged(list));
-      })).toJS,
-    );
-
-    void roomChanged() => _emitLater('room', () => RoomInfoChanged(roomInfoOf(_room)));
-    on('roomMetadataChanged', ((JSAny? _) => guard('roomMetadataChanged', roomChanged)).toJS);
-    on('recordingStatusChanged', ((JSAny? _) => guard('recordingStatusChanged', roomChanged)).toJS);
-
-    on(
-      'dataReceived',
-      ((JSUint8Array payload, JsParticipant? participant, JSAny? kind, JSString? topic) => guard('dataReceived', () {
+      })
+      ..onActiveSpeakersChanged((speakers) {
+        final event = ActiveSpeakersChanged([
+          for (final speaker in speakers) RoomBackendSpeaker(sid: speaker.sid, level: speaker.audioLevel),
+        ]);
+        _emitLater('active speakers', () => event);
+      })
+      ..onRoomMetadataChanged(_roomChanged)
+      ..onRecordingStatusChanged(_roomChanged)
+      ..onDataReceived((payload, participant, topic) {
         final event = DataPacketReceived(
-          participantIdentity: participant?.identity.toDart ?? '',
-          payload: payload.toDart,
-          topic: topic?.toDart,
+          participantIdentity: participant?.identity ?? '',
+          payload: payload,
+          topic: topic,
         );
         _emitLater('data', () => event);
-      })).toJS,
-    );
+      });
+
+    // Reading the whole info again lets the existing Dart update path work
+    // out what changed.
+    for (final event in JsParticipantInfoEvent.values) {
+      _room.onParticipantInfoEvent(event, _participantChanged);
+    }
   }
 }
