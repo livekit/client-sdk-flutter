@@ -21,6 +21,7 @@ import '../../../extensions.dart';
 import '../../../options.dart';
 import '../../../proto/livekit_models.pb.dart' as lk_models;
 import '../../../types/other.dart';
+import '../../../types/video_encoding.dart';
 import 'livekit_js.dart';
 
 lk_models.ParticipantInfo participantInfoOf(JsParticipant participant) {
@@ -67,41 +68,61 @@ String jsTrackSource(TrackSource source) => switch (source) {
   TrackSource.unknown => 'unknown',
 };
 
-JSObject jsRoomOptions(RoomOptions options) =>
-    <String, Object?>{
-          // Dart decides what each video view needs and forwards it through
-          // updateTrackSettings, so the JS side must not apply its own.
-          'adaptiveStream': false,
-          'dynacast': options.dynacast,
-          // Dart owns capture, unpublishing never stops a track on the JS side.
-          'stopLocalTrackOnUnpublish': false,
-        }.jsify()
-        as JSObject;
+JsRoomOptions jsRoomOptions(RoomOptions options) => JsRoomOptions(
+  // Dart decides what each video view needs and forwards it through
+  // updateTrackSettings, so the JS side must not apply its own.
+  adaptiveStream: false,
+  dynacast: options.dynacast,
+  // Dart owns capture, unpublishing never stops a track on the JS side.
+  stopLocalTrackOnUnpublish: false,
+);
 
-JSObject jsConnectOptions(ConnectOptions options) =>
-    <String, Object?>{
-          'autoSubscribe': options.autoSubscribe,
-        }.jsify()
-        as JSObject;
+JsRoomConnectOptions jsConnectOptions(ConnectOptions options) =>
+    JsRoomConnectOptions(autoSubscribe: options.autoSubscribe);
 
-Map<String, Object?> jsAudioPublishOptions(AudioPublishOptions options) => {
-  'dtx': options.dtx,
-  if (options.red != null) 'red': options.red,
-  if (options.encoding != null) 'audioPreset': {'maxBitrate': options.encoding!.maxBitrate},
-  if (options.stream != null) 'stream': options.stream,
-  if (options.preConnect) 'preConnectBuffer': true,
-};
+JsTrackPublishOptions jsTrackPublishOptions({
+  required String name,
+  required TrackSource source,
+  AudioPublishOptions? audio,
+  VideoPublishOptions? video,
+}) {
+  final options = JsTrackPublishOptions(name: name, source: jsTrackSource(source));
+  if (audio != null) {
+    options.dtx = audio.dtx;
+    if (audio.red case final red?) options.red = red;
+    if (audio.encoding case final encoding?) options.audioPreset = JsAudioPreset(maxBitrate: encoding.maxBitrate);
+    if (audio.stream case final stream?) options.stream = stream;
+    if (audio.preConnect) options.preConnectBuffer = true;
+  }
+  if (video != null) {
+    options
+      ..videoCodec = video.videoCodec
+      ..simulcast = video.simulcast;
+    // livekit-client reads screenShareEncoding for screen shares and
+    // videoEncoding for everything else.
+    if (video.videoEncoding case final encoding?) options.videoEncoding = _jsVideoEncoding(encoding);
+    if (video.screenShareEncoding case final encoding?) options.screenShareEncoding = _jsVideoEncoding(encoding);
+    if (video.scalabilityMode case final mode?) options.scalabilityMode = mode;
+    if (!video.backupVideoCodec.enabled) options.backupCodec = false;
+    if (video.stream case final stream?) options.stream = stream;
+  }
+  return options;
+}
 
-Map<String, Object?> jsVideoPublishOptions(VideoPublishOptions options, TrackSource source) {
-  final encoding = source == TrackSource.screenShareVideo ? options.screenShareEncoding : options.videoEncoding;
-  return {
-    'videoCodec': options.videoCodec,
-    'simulcast': options.simulcast,
-    if (encoding != null) 'videoEncoding': {'maxBitrate': encoding.maxBitrate, 'maxFramerate': encoding.maxFramerate},
-    if (options.scalabilityMode != null) 'scalabilityMode': options.scalabilityMode,
-    if (!options.backupVideoCodec.enabled) 'backupCodec': false,
-    if (options.stream != null) 'stream': options.stream,
-  };
+JsVideoEncoding _jsVideoEncoding(VideoEncoding encoding) =>
+    JsVideoEncoding(maxBitrate: encoding.maxBitrate, maxFramerate: encoding.maxFramerate);
+
+JsDataPublishOptions jsDataPublishOptions({
+  required bool reliable,
+  List<String>? destinationIdentities,
+  String? topic,
+}) {
+  final options = JsDataPublishOptions(reliable: reliable);
+  if (destinationIdentities != null) {
+    options.destinationIdentities = [for (final identity in destinationIdentities) identity.toJS].toJS;
+  }
+  if (topic != null) options.topic = topic;
+  return options;
 }
 
 /// livekit-client rejects a failed connect with a ConnectionError. Anything

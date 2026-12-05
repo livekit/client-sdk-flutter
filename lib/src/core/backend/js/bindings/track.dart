@@ -16,6 +16,7 @@ import 'dart:js_interop';
 
 import 'package:web/web.dart' as web;
 
+import 'options.dart';
 import 'proto.dart';
 
 extension type JsTrack._(JSObject _) implements JSObject {
@@ -44,6 +45,6 @@ extension type JsRemoteTrackPublication._(JSObject _) implements JsTrackPublicat
 
   /// A `VideoQuality` value, the same numbers as the protocol enum.
   external void setVideoQuality(int quality);
-  external void setVideoDimensions(JSObject dimensions);
+  external void setVideoDimensions(JsVideoDimensions dimensions);
   external void setVideoFPS(int fps);
 }

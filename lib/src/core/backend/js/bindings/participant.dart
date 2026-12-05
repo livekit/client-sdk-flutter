@@ -17,6 +17,7 @@ import 'dart:js_interop';
 import 'package:web/web.dart' as web;
 
 import 'js_map.dart';
+import 'options.dart';
 import 'proto.dart';
 import 'track.dart';
 
@@ -39,9 +40,9 @@ extension type JsRemoteParticipant._(JSObject _) implements JsParticipant {
 }
 
 extension type JsLocalParticipant._(JSObject _) implements JsParticipant {
-  external JSPromise<JsLocalTrackPublication> publishTrack(web.MediaStreamTrack track, JSObject options);
+  external JSPromise<JsLocalTrackPublication> publishTrack(web.MediaStreamTrack track, JsTrackPublishOptions options);
   external JSPromise<JSAny?> unpublishTrack(JsLocalTrack track, bool stopOnUnpublish);
-  external JSPromise<JSAny?> publishData(JSUint8Array data, JSObject options);
+  external JSPromise<JSAny?> publishData(JSUint8Array data, JsDataPublishOptions options);
   external JSPromise<JSAny?> setMetadata(String metadata);
   external JSPromise<JSAny?> setName(String name);
   external JSPromise<JSAny?> setAttributes(JSObject attributes);

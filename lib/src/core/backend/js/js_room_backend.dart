@@ -150,15 +150,13 @@ class JsRoomBackend implements RoomBackend {
     VideoPublishOptions? videoOptions,
   }) async {
     final room = _requireRoom();
-    final options = <String, Object?>{
-      'name': name,
-      'source': jsTrackSource(track.source),
-      if (audioOptions != null) ...jsAudioPublishOptions(audioOptions),
-      if (videoOptions != null) ...jsVideoPublishOptions(videoOptions, track.source),
-    };
-    final publication = await room.localParticipant
-        .publishTrack(_browserTrack(track.mediaStreamTrack), options.jsify() as JSObject)
-        .toDart;
+    final options = jsTrackPublishOptions(
+      name: name,
+      source: track.source,
+      audio: audioOptions,
+      video: videoOptions,
+    );
+    final publication = await room.localParticipant.publishTrack(_browserTrack(track.mediaStreamTrack), options).toDart;
     final info = trackInfoOf(publication);
     _localPublications[info.sid] = publication;
     return info;
@@ -194,14 +192,12 @@ class JsRoomBackend implements RoomBackend {
     List<String>? destinationIdentities,
     String? topic,
   }) async {
-    final options = <String, Object?>{
-      'reliable': reliable,
-      'destinationIdentities': ?destinationIdentities,
-      'topic': ?topic,
-    };
-    await _requireRoom().localParticipant
-        .publishData(Uint8List.fromList(data).toJS, options.jsify() as JSObject)
-        .toDart;
+    final options = jsDataPublishOptions(
+      reliable: reliable,
+      destinationIdentities: destinationIdentities,
+      topic: topic,
+    );
+    await _requireRoom().localParticipant.publishData(Uint8List.fromList(data).toJS, options).toDart;
   }
 
   @override
@@ -230,7 +226,7 @@ class JsRoomBackend implements RoomBackend {
       // requests are what the server gets.
       publication.setEnabled(!settings.disabled);
       if (settings.hasWidth() && settings.hasHeight()) {
-        publication.setVideoDimensions({'width': settings.width, 'height': settings.height}.jsify() as JSObject);
+        publication.setVideoDimensions(JsVideoDimensions(width: settings.width, height: settings.height));
       } else if (settings.hasQuality()) {
         publication.setVideoQuality(settings.quality.value);
       }

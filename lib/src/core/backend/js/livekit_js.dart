@@ -17,6 +17,7 @@
 export 'bindings/errors.dart';
 export 'bindings/js_map.dart';
 export 'bindings/module.dart';
+export 'bindings/options.dart';
 export 'bindings/participant.dart';
 export 'bindings/proto.dart';
 export 'bindings/room.dart';

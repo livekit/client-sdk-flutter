@@ -17,6 +17,7 @@ import 'dart:typed_data';
 
 import '../../../../logger.dart';
 import 'js_map.dart';
+import 'options.dart';
 import 'participant.dart';
 import 'proto.dart';
 import 'track.dart';
@@ -28,7 +29,7 @@ extension type JsServerInfo._(JSObject _) implements JSObject {
 
 extension type JsRoom._(JSObject _) implements JSObject {
   external JSPromise<JSAny?> prepareConnection(String url, [String? token]);
-  external JSPromise<JSAny?> connect(String url, String token, [JSObject? options]);
+  external JSPromise<JSAny?> connect(String url, String token, [JsRoomConnectOptions? options]);
   external JSPromise<JSAny?> disconnect([bool? stopTracks]);
   external JsLocalParticipant get localParticipant;
 

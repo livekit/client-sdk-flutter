@@ -17,6 +17,7 @@ import 'dart:js_interop_unsafe';
 import 'dart:ui_web' as ui_web;
 
 import '../../../../livekit.dart' show LiveKitClient;
+import 'options.dart';
 import 'room.dart';
 
 /// The livekit-client build shipped with this package as a web-only asset.
@@ -32,7 +33,7 @@ const _moduleUrlOverride = String.fromEnvironment('LIVEKIT_JS_URL');
 /// The exports of the livekit-client ES module.
 extension type JsLiveKitModule._(JSObject _) implements JSObject {
   external String get version;
-  external void setWrapperSdkInfo(JSObject info);
+  external void setWrapperSdkInfo(JsWrapperSdkInfo info);
   external void setLogLevel(String level);
 
   @JS('Room')
@@ -41,7 +42,7 @@ extension type JsLiveKitModule._(JSObject _) implements JSObject {
   @JS('ConnectionError')
   external JSFunction get connectionErrorClass;
 
-  JsRoom createRoom(JSObject options) => roomClass.callAsConstructor<JsRoom>(options);
+  JsRoom createRoom(JsRoomOptions options) => roomClass.callAsConstructor<JsRoom>(options);
 }
 
 /// Loads livekit-client once per page.
@@ -61,7 +62,7 @@ abstract final class LiveKitJs {
     final module = (await importModule(url.toJS).toDart) as JsLiveKitModule;
     // The server should see this client as the Flutter SDK. livekit-client
     // moves its own version to ClientInfo.other_sdks.
-    module.setWrapperSdkInfo({'sdk': 'FLUTTER', 'version': LiveKitClient.version}.jsify() as JSObject);
+    module.setWrapperSdkInfo(JsWrapperSdkInfo(sdk: 'FLUTTER', version: LiveKitClient.version));
     module.setLogLevel('warn');
     return module;
   }
