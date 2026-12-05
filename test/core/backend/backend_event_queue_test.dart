@@ -1,0 +1,83 @@
+// Copyright 2026 LiveKit, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:livekit_client/src/core/backend/backend_event_queue.dart';
+import 'package:livekit_client/src/core/backend/room_backend_event.dart';
+
+void main() {
+  late List<String> handled;
+  late BackendEventQueue queue;
+
+  String name(RoomBackendEvent event) => switch (event) {
+    ParticipantLeft(:final identity) => identity,
+    _ => event.runtimeType.toString(),
+  };
+
+  setUp(() {
+    handled = [];
+    queue = BackendEventQueue((event) async {
+      // Yield, so a queue that runs handlers concurrently would reorder them.
+      await Future<void>.delayed(Duration.zero);
+      if (event case ParticipantLeft(identity: 'throws')) throw StateError('handler failed');
+      handled.add(name(event));
+    });
+  });
+
+  test('handles events one at a time, in order', () async {
+    for (final identity in ['a', 'b', 'c']) {
+      queue.add(ParticipantLeft(identity));
+    }
+    await queue.idle;
+    expect(handled, ['a', 'b', 'c']);
+  });
+
+  test('holds events until released', () async {
+    queue.hold();
+    queue.add(const ParticipantLeft('a'));
+    await pumpEventQueue();
+    expect(handled, isEmpty);
+
+    queue.release();
+    await queue.idle;
+    expect(handled, ['a']);
+  });
+
+  test('a throwing handler does not stop the queue', () async {
+    queue.add(const ParticipantLeft('throws'));
+    queue.add(const ParticipantLeft('after'));
+    await queue.idle;
+    expect(handled, ['after']);
+  });
+
+  test('reset drops queued events, later ones still run', () async {
+    queue.hold();
+    queue.add(const ParticipantLeft('dropped'));
+    queue.reset();
+    queue.add(const ParticipantLeft('kept'));
+    await queue.idle;
+    expect(handled, ['kept']);
+  });
+
+  test('hold drops the events of the previous session', () async {
+    queue.hold();
+    queue.add(const ParticipantLeft('old'));
+    queue.hold();
+    queue.add(const ParticipantLeft('new'));
+    queue.release();
+    await queue.idle;
+    expect(handled, ['new']);
+  });
+}

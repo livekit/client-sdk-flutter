@@ -16,6 +16,12 @@ import 'package:meta/meta.dart';
 
 import 'backend_io.dart' if (dart.library.js_interop) 'backend_web.dart' as impl;
 import 'room_backend.dart';
+import 'room_backend_event.dart';
+
+/// Replaces [createPlatformRoomBackend] in tests, so the backend path of
+/// [Room] can run on the VM.
+@visibleForTesting
+RoomBackend? Function(RoomBackendSink sink)? debugRoomBackendFactory;
 
 /// The backend [Room] uses on this platform, or null for the Dart engine.
 ///
@@ -23,4 +29,5 @@ import 'room_backend.dart';
 /// unless the app is built with
 /// `--dart-define=LIVEKIT_WEB_DART_ENGINE=true`.
 @internal
-RoomBackend? createPlatformRoomBackend(RoomBackendDelegate delegate) => impl.createPlatformRoomBackend(delegate);
+RoomBackend? createPlatformRoomBackend(RoomBackendSink sink) =>
+    (debugRoomBackendFactory ?? impl.createPlatformRoomBackend)(sink);

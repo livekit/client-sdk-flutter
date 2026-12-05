@@ -16,7 +16,6 @@ import 'dart:async';
 import 'dart:typed_data' show Uint8List;
 
 import 'package:collection/collection.dart';
-import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:meta/meta.dart';
 import 'package:synchronized/synchronized.dart' as sync;
 
@@ -56,7 +55,9 @@ import '../types/rpc.dart';
 import '../types/transcription_segment.dart';
 import '../utils.dart' show isSVCCodec, unpackStreamId;
 import 'backend/backend.dart';
+import 'backend/backend_event_queue.dart';
 import 'backend/room_backend.dart';
+import 'backend/room_backend_event.dart';
 import 'engine.dart';
 import 'participant_collection.dart';
 import 'pending_track_queue.dart';
@@ -134,6 +135,9 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
   /// Runs the session instead of [engine] when set, see [RoomBackend]. Null on
   /// native platforms, where the Dart engine is used.
   late final RoomBackend? _backend;
+
+  /// Orders what [_backend] reports and holds it while a join is applied.
+  late final _backendEvents = BackendEventQueue(_handleBackendEvent);
 
   @internal
   RoomBackend? get backend => _backend;
@@ -220,7 +224,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
              connectOptions: connectOptions,
              roomOptions: roomOptions,
            ) {
-    _backend = createPlatformRoomBackend(_RoomBackendSink(this));
+    _backend = createPlatformRoomBackend(_backendEvents.add);
 
     //
     dataStreams = createDataStreams(this);
@@ -499,7 +503,15 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     engine.connectOptions = connectOptions;
     engine.roomOptions = roomOptions;
 
-    final join = await backend.connect(url, token, connectOptions: connectOptions, roomOptions: roomOptions);
+    // Events reported while connecting wait until the join is applied.
+    _backendEvents.hold();
+    final RoomBackendJoin join;
+    try {
+      join = await backend.connect(url, token, connectOptions: connectOptions, roomOptions: roomOptions);
+    } catch (_) {
+      _backendEvents.reset();
+      rethrow;
+    }
     try {
       // The first room info is state, not a change, so no events for it.
       _roomInfo = join.room;
@@ -525,7 +537,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       events.emit(RoomConnectedEvent(room: this, metadata: _metadata));
     } finally {
       // Deliver what happened since the join, now that the snapshot is applied.
-      backend.releaseEvents();
+      _backendEvents.release();
     }
 
     if (fastConnectOptions != null) {
@@ -973,6 +985,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       _disconnecting = true;
       try {
         await backend.disconnect();
+        _backendEvents.reset();
         await _cleanUp();
       } finally {
         _disconnecting = false;
@@ -1797,102 +1810,81 @@ extension DataStreamRoomMethods on Room {
 
 /// Applies what a [RoomBackend] reports through the same paths the Dart
 /// engine's events take.
-class _RoomBackendSink implements RoomBackendDelegate {
-  _RoomBackendSink(this.room);
-
-  final Room room;
-
-  @override
-  Future<void> onParticipantUpdates(List<lk_models.ParticipantInfo> infos) async {
-    // Late events for a session that already ended.
-    if (room._localParticipant == null) return;
-    await room._onParticipantUpdateEvent(infos);
-  }
-
-  @override
-  Future<void> onParticipantDisconnected(String identity) async {
-    if (await room._participantUpdateLock.synchronized(() => room._handleParticipantDisconnect(identity))) {
-      room.notifyListeners();
+extension _RoomBackendEvents on Room {
+  Future<void> _handleBackendEvent(RoomBackendEvent event) async {
+    switch (event) {
+      case ParticipantInfoChanged(:final info):
+        // Late events for a session that already ended.
+        if (_localParticipant == null) return;
+        await _onParticipantUpdateEvent([info]);
+      case ParticipantLeft(:final identity):
+        if (await _participantUpdateLock.synchronized(() => _handleParticipantDisconnect(identity))) {
+          notifyListeners();
+        }
+      case RemoteTrackSubscribed():
+        await _onBackendTrackSubscribed(event);
+      case RemoteTrackUnsubscribed(:final participantIdentity, :final trackSid):
+        final participant = _remoteParticipants.byIdentity[participantIdentity];
+        final publication = participant?.getTrackPublicationBySid(trackSid);
+        final track = publication?.track;
+        if (participant == null || publication == null || track == null) return;
+        [participant.events, events].emit(
+          TrackUnsubscribedEvent(participant: participant, track: track, publication: publication),
+        );
+        await publication.updateTrack(null);
+      case ActiveSpeakersChanged(:final speakers):
+        final activeSids = {for (final speaker in speakers) speaker.sid};
+        _onSignalSpeakersChangedEvent([
+          for (final speaker in speakers) lk_models.SpeakerInfo(sid: speaker.sid, level: speaker.level, active: true),
+          // The backend reports the full list, the Dart path expects changes.
+          for (final previous in _activeSpeakers)
+            if (!activeSids.contains(previous.sid)) lk_models.SpeakerInfo(sid: previous.sid, level: 0, active: false),
+        ]);
+      case RoomInfoChanged(:final info):
+        _applyRoomUpdate(info);
+      case DataPacketReceived(:final participantIdentity, :final payload, :final topic):
+        final sender = participantIdentity.isEmpty ? null : _remoteParticipants.byIdentity[participantIdentity];
+        final received = DataReceivedEvent(
+          participant: sender,
+          participantIdentity: participantIdentity,
+          data: payload,
+          topic: topic,
+        );
+        sender?.events.emit(received);
+        events.emit(received);
+      case SessionResuming():
+        events.emit(const RoomResumingEvent());
+      case SessionReconnecting():
+        events.emit(const RoomReconnectingEvent());
+      case SessionReconnected():
+        events.emit(const RoomReconnectedEvent());
+      case SessionEnded(:final reason):
+        if (_disconnecting) return;
+        // Nothing queued after the end belongs to a live session.
+        _backendEvents.reset();
+        await _cleanUp();
+        events.emit(RoomDisconnectedEvent(reason: reason));
+        notifyListeners();
     }
   }
 
-  @override
-  Future<void> onTrackSubscribed(
-    String participantIdentity,
-    String trackSid,
-    rtc.MediaStreamTrack track,
-    rtc.MediaStream stream,
-  ) async {
-    final participant = room._remoteParticipants.byIdentity[participantIdentity];
+  Future<void> _onBackendTrackSubscribed(RemoteTrackSubscribed event) async {
+    final participant = _remoteParticipants.byIdentity[event.participantIdentity];
     if (participant == null) {
-      logger.warning('[RoomBackend] track $trackSid subscribed for unknown participant $participantIdentity');
+      logger.warning(
+        '[RoomBackend] track ${event.trackSid} subscribed for unknown participant ${event.participantIdentity}',
+      );
       return;
     }
     try {
       await participant.addSubscribedMediaTrack(
-        track,
-        stream,
-        trackSid,
-        audioOutputOptions: room.roomOptions.defaultAudioOutputOptions,
+        event.track,
+        event.stream,
+        event.trackSid,
+        audioOutputOptions: roomOptions.defaultAudioOutputOptions,
       );
-    } on TrackSubscriptionExceptionEvent catch (event) {
-      room.events.emit(event);
+    } on TrackSubscriptionExceptionEvent catch (exception) {
+      events.emit(exception);
     }
-  }
-
-  @override
-  Future<void> onTrackUnsubscribed(String participantIdentity, String trackSid) async {
-    final participant = room._remoteParticipants.byIdentity[participantIdentity];
-    final publication = participant?.getTrackPublicationBySid(trackSid);
-    final track = publication?.track;
-    if (participant == null || publication == null || track == null) return;
-    [participant.events, room.events].emit(
-      TrackUnsubscribedEvent(participant: participant, track: track, publication: publication),
-    );
-    await publication.updateTrack(null);
-  }
-
-  @override
-  void onActiveSpeakers(List<RoomBackendSpeaker> speakers) {
-    final activeSids = {for (final speaker in speakers) speaker.sid};
-    room._onSignalSpeakersChangedEvent([
-      for (final speaker in speakers) lk_models.SpeakerInfo(sid: speaker.sid, level: speaker.level, active: true),
-      // The backend reports the full list, the Dart path expects changes.
-      for (final previous in room._activeSpeakers)
-        if (!activeSids.contains(previous.sid)) lk_models.SpeakerInfo(sid: previous.sid, level: 0, active: false),
-    ]);
-  }
-
-  @override
-  void onRoomUpdate(lk_models.Room info) => room._applyRoomUpdate(info);
-
-  @override
-  void onDataReceived(String participantIdentity, List<int> payload, String? topic) {
-    final sender = participantIdentity.isEmpty ? null : room._remoteParticipants.byIdentity[participantIdentity];
-    final event = DataReceivedEvent(
-      participant: sender,
-      participantIdentity: participantIdentity,
-      data: payload,
-      topic: topic,
-    );
-    sender?.events.emit(event);
-    room.events.emit(event);
-  }
-
-  @override
-  void onResuming() => room.events.emit(const RoomResumingEvent());
-
-  @override
-  void onReconnecting() => room.events.emit(const RoomReconnectingEvent());
-
-  @override
-  void onReconnected() => room.events.emit(const RoomReconnectedEvent());
-
-  @override
-  Future<void> onDisconnected(DisconnectReason reason) async {
-    if (room._disconnecting) return;
-    await room._cleanUp();
-    room.events.emit(RoomDisconnectedEvent(reason: reason));
-    room.notifyListeners();
   }
 }

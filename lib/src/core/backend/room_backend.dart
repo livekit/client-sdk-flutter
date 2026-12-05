@@ -20,6 +20,7 @@ import '../../proto/livekit_models.pb.dart' as lk_models;
 import '../../proto/livekit_rtc.pb.dart' as lk_rtc;
 import '../../track/local/local.dart';
 import '../../types/other.dart';
+import 'room_backend_event.dart';
 
 /// A transport that runs a room session for [Room] instead of the Dart
 /// engine.
@@ -27,7 +28,7 @@ import '../../types/other.dart';
 /// The Dart engine (signal client, peer connections, negotiation) is the
 /// default on every platform. A backend replaces it with an implementation
 /// that owns the session itself and reports state back through
-/// [RoomBackendDelegate]. Room, participants and publications keep their
+/// [RoomBackendEvent]s. Room, participants and publications keep their
 /// existing logic and public API and only hand the wire level work to the
 /// backend.
 ///
@@ -46,17 +47,15 @@ abstract class RoomBackend {
 
   /// Connects and returns the join snapshot.
   ///
-  /// Events that happen after the join are held until [releaseEvents] is
-  /// called, so the caller can apply the snapshot first.
+  /// The backend may report events while this runs. [Room] holds them until
+  /// the snapshot is applied. A failed connect throws and reports no
+  /// [SessionEnded].
   Future<RoomBackendJoin> connect(
     String url,
     String token, {
     required ConnectOptions connectOptions,
     required RoomOptions roomOptions,
   });
-
-  /// Starts delivering the events held since [connect] resolved.
-  void releaseEvents();
 
   /// The server assigned room sid, once there is one.
   Future<String> getSid();
@@ -127,50 +126,4 @@ class RoomBackendJoin {
     this.serverVersion,
     this.serverRegion,
   });
-}
-
-/// The speaker state a backend reports, one entry per active speaker.
-@internal
-class RoomBackendSpeaker {
-  final String sid;
-  final double level;
-
-  const RoomBackendSpeaker({required this.sid, required this.level});
-}
-
-/// How a backend reports to [Room]. The backend calls these one at a time and
-/// awaits each, in the order the events happened.
-@internal
-abstract class RoomBackendDelegate {
-  /// Participant snapshots, local or remote. Unknown remote identities are
-  /// created.
-  Future<void> onParticipantUpdates(List<lk_models.ParticipantInfo> infos);
-
-  Future<void> onParticipantDisconnected(String identity);
-
-  Future<void> onTrackSubscribed(
-    String participantIdentity,
-    String trackSid,
-    rtc.MediaStreamTrack track,
-    rtc.MediaStream stream,
-  );
-
-  Future<void> onTrackUnsubscribed(String participantIdentity, String trackSid);
-
-  /// The full list of active speakers. Anyone missing stopped speaking.
-  void onActiveSpeakers(List<RoomBackendSpeaker> speakers);
-
-  void onRoomUpdate(lk_models.Room room);
-
-  void onDataReceived(String participantIdentity, List<int> payload, String? topic);
-
-  /// A signal only reconnect started, media keeps flowing.
-  void onResuming();
-
-  void onReconnecting();
-
-  void onReconnected();
-
-  /// The session ended without [RoomBackend.disconnect] being called.
-  Future<void> onDisconnected(DisconnectReason reason);
 }

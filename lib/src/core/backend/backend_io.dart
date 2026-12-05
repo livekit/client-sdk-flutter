@@ -13,5 +13,6 @@
 // limitations under the License.
 
 import 'room_backend.dart';
+import 'room_backend_event.dart';
 
-RoomBackend? createPlatformRoomBackend(RoomBackendDelegate delegate) => null;
+RoomBackend? createPlatformRoomBackend(RoomBackendSink sink) => null;
