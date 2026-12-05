@@ -142,12 +142,16 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
   @internal
   RoomBackend? get backend => _backend;
 
-  /// Throws when this room runs on a [RoomBackend] that does not support
-  /// [feature] yet.
+  /// Whether this room can use [feature]. Always true on the Dart engine.
   @internal
-  void requireDartEngine(String feature) {
-    if (_backend != null) {
-      throw UnsupportedError('$feature is not supported yet on the livekit-client web backend');
+  bool supportsFeature(RoomBackendFeature feature) => _backend?.supportedFeatures.contains(feature) ?? true;
+
+  /// Throws [UnsupportedError] when this room runs on a [RoomBackend] without
+  /// [feature].
+  @internal
+  void requireFeature(RoomBackendFeature feature) {
+    if (!supportsFeature(feature)) {
+      throw UnsupportedError('${feature.label} is not supported yet on ${_backend!.name}');
     }
   }
 
@@ -498,7 +502,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
   }) async {
     // ignore: deprecated_member_use_from_same_package
     if (roomOptions.encryption != null || roomOptions.e2eeOptions != null) {
-      requireDartEngine('End-to-end encryption');
+      requireFeature(RoomBackendFeature.e2ee);
     }
     engine.connectOptions = connectOptions;
     engine.roomOptions = roomOptions;
@@ -1518,8 +1522,8 @@ extension RoomDebugMethods on Room {
         (_, _, _, _, true) => 'full-reconnect',
         _ => null,
       };
-      if (scenario == null) requireDartEngine('This simulated scenario');
-      return backend.simulateScenario(scenario!);
+      if (scenario == null) throw UnsupportedError('This simulated scenario is not supported yet on ${backend.name}');
+      return backend.simulateScenario(scenario);
     }
     if (failOnV1Path ?? false) {
       engine.failNextV1Path();
@@ -1719,7 +1723,7 @@ extension RoomRPCMethods on Room {
   /// The handler should return a string payload to send back to the caller.
   /// If the handler returns null, an error will be sent back to the caller.
   void registerRpcMethod(String method, RpcRequestHandler handler) {
-    requireDartEngine('RPC');
+    requireFeature(RoomBackendFeature.rpc);
     _rpcServerManager.registerMethod(method, handler);
   }
 
@@ -1736,7 +1740,7 @@ extension RPCMethods on LocalParticipant {
   /// @returns A future that resolves with the response payload or rejects with [RpcError].
   /// @throws [RpcError] on failure. Details in `message`.
   Future<String> performRpc(PerformRpcParams params) {
-    room.requireDartEngine('RPC');
+    room.requireFeature(RoomBackendFeature.rpc);
     return room._rpcClientManager.performRpc(params);
   }
 }
@@ -1762,8 +1766,8 @@ extension DataStreamRoomMethods on Room {
         reason: DataStreamErrorReason.HandlerAlreadyRegistered,
       );
     }
-    if (_backend != null) {
-      logger.warning('Incoming data streams are not delivered yet on the livekit-client web backend ("$topic")');
+    if (!supportsFeature(RoomBackendFeature.dataStreams)) {
+      logger.warning('Incoming data streams are not delivered yet on ${_backend?.name} ("$topic")');
     }
     dataStreams.registerTextStreamHandler(topic, callback);
   }
@@ -1781,8 +1785,8 @@ extension DataStreamRoomMethods on Room {
         reason: DataStreamErrorReason.HandlerAlreadyRegistered,
       );
     }
-    if (_backend != null) {
-      logger.warning('Incoming data streams are not delivered yet on the livekit-client web backend ("$topic")');
+    if (!supportsFeature(RoomBackendFeature.dataStreams)) {
+      logger.warning('Incoming data streams are not delivered yet on ${_backend?.name} ("$topic")');
     }
     dataStreams.registerByteStreamHandler(topic, callback);
   }

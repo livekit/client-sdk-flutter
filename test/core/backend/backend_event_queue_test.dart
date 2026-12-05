@@ -15,6 +15,7 @@
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:livekit_client/src/core/backend/backend_event_queue.dart';
+import 'package:livekit_client/src/core/backend/room_backend.dart';
 import 'package:livekit_client/src/core/backend/room_backend_event.dart';
 
 void main() {
@@ -38,7 +39,7 @@ void main() {
 
   test('handles events one at a time, in order', () async {
     for (final identity in ['a', 'b', 'c']) {
-      queue.add(ParticipantLeft(identity));
+      queue.add(ParticipantLeft(ParticipantIdentity(identity)));
     }
     await queue.idle;
     expect(handled, ['a', 'b', 'c']);
@@ -46,7 +47,7 @@ void main() {
 
   test('holds events until released', () async {
     queue.hold();
-    queue.add(const ParticipantLeft('a'));
+    queue.add(const ParticipantLeft(ParticipantIdentity('a')));
     await pumpEventQueue();
     expect(handled, isEmpty);
 
@@ -56,26 +57,26 @@ void main() {
   });
 
   test('a throwing handler does not stop the queue', () async {
-    queue.add(const ParticipantLeft('throws'));
-    queue.add(const ParticipantLeft('after'));
+    queue.add(const ParticipantLeft(ParticipantIdentity('throws')));
+    queue.add(const ParticipantLeft(ParticipantIdentity('after')));
     await queue.idle;
     expect(handled, ['after']);
   });
 
   test('reset drops queued events, later ones still run', () async {
     queue.hold();
-    queue.add(const ParticipantLeft('dropped'));
+    queue.add(const ParticipantLeft(ParticipantIdentity('dropped')));
     queue.reset();
-    queue.add(const ParticipantLeft('kept'));
+    queue.add(const ParticipantLeft(ParticipantIdentity('kept')));
     await queue.idle;
     expect(handled, ['kept']);
   });
 
   test('hold drops the events of the previous session', () async {
     queue.hold();
-    queue.add(const ParticipantLeft('old'));
+    queue.add(const ParticipantLeft(ParticipantIdentity('old')));
     queue.hold();
-    queue.add(const ParticipantLeft('new'));
+    queue.add(const ParticipantLeft(ParticipantIdentity('new')));
     queue.release();
     await queue.idle;
     expect(handled, ['new']);

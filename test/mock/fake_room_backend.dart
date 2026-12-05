@@ -47,6 +47,12 @@ class FakeRoomBackend implements RoomBackend {
   void emit(RoomBackendEvent event) => _sink(event);
 
   @override
+  String get name => 'the fake backend';
+
+  @override
+  Set<RoomBackendFeature> supportedFeatures = {};
+
+  @override
   ConnectionState connectionState = ConnectionState.disconnected;
 
   @override
@@ -97,13 +103,13 @@ class FakeRoomBackend implements RoomBackend {
   }
 
   @override
-  Future<void> replaceTrack(String trackSid, rtc.MediaStreamTrack track) async => calls.add('replaceTrack $trackSid');
+  Future<void> replaceTrack(TrackSid trackSid, rtc.MediaStreamTrack track) async => calls.add('replaceTrack $trackSid');
 
   @override
-  Future<void> unpublishTrack(String trackSid) async => calls.add('unpublishTrack $trackSid');
+  Future<void> unpublishTrack(TrackSid trackSid) async => calls.add('unpublishTrack $trackSid');
 
   @override
-  Future<void> setTrackMuted(String trackSid, bool muted) async => calls.add('setTrackMuted $trackSid $muted');
+  Future<void> setTrackMuted(TrackSid trackSid, bool muted) async => calls.add('setTrackMuted $trackSid $muted');
 
   @override
   Future<void> publishData(
@@ -123,10 +129,10 @@ class FakeRoomBackend implements RoomBackend {
   Future<void> setAttributes(Map<String, String> attributes) async => calls.add('setAttributes $attributes');
 
   @override
-  void setSubscribed(String participantIdentity, String trackSid, bool subscribed) =>
+  void setSubscribed(ParticipantIdentity participantIdentity, TrackSid trackSid, bool subscribed) =>
       calls.add('setSubscribed $participantIdentity $trackSid $subscribed');
 
   @override
-  void updateTrackSettings(String participantIdentity, lk_rtc.UpdateTrackSettings settings) =>
+  void updateTrackSettings(ParticipantIdentity participantIdentity, lk_rtc.UpdateTrackSettings settings) =>
       calls.add('updateTrackSettings $participantIdentity ${settings.trackSids}');
 }

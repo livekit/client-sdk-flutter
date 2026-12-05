@@ -17,6 +17,7 @@ import 'dart:async';
 import 'package:meta/meta.dart';
 
 import '../../livekit_client.dart';
+import '../core/backend/room_backend.dart';
 import '../core/signal_client.dart';
 import '../extensions.dart';
 import '../internal/events.dart';
@@ -138,7 +139,7 @@ abstract class TrackPublication<T extends Track> extends Disposable {
       final backend = participant.room.backend;
       if (backend != null) {
         unawaited(
-          backend.setTrackMuted(sid, event.muted).catchError((Object e) {
+          backend.setTrackMuted(TrackSid(sid), event.muted).catchError((Object e) {
             logger.warning('${this} backend setTrackMuted() did throw $e');
           }),
         );

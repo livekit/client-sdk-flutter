@@ -52,7 +52,13 @@ class JsRoomBackend implements RoomBackend {
   /// Where this backend is in its own connect and disconnect calls.
   _Phase _phase = _Phase.idle;
 
-  final Map<String, JsLocalTrackPublication> _localPublications = {};
+  final Map<TrackSid, JsLocalTrackPublication> _localPublications = {};
+
+  @override
+  String get name => 'the livekit-client web backend';
+
+  @override
+  Set<RoomBackendFeature> get supportedFeatures => const {};
 
   @override
   ConnectionState get connectionState => _state;
@@ -158,19 +164,19 @@ class JsRoomBackend implements RoomBackend {
     );
     final publication = await room.localParticipant.publishTrack(_browserTrack(track.mediaStreamTrack), options).toDart;
     final info = trackInfoOf(publication);
-    _localPublications[info.sid] = publication;
+    _localPublications[TrackSid(info.sid)] = publication;
     return info;
   }
 
   @override
-  Future<void> replaceTrack(String trackSid, rtc.MediaStreamTrack track) async {
+  Future<void> replaceTrack(TrackSid trackSid, rtc.MediaStreamTrack track) async {
     final jsTrack = _localPublications[trackSid]?.track;
     if (jsTrack == null) return;
     await jsTrack.replaceTrack(_browserTrack(track), true).toDart;
   }
 
   @override
-  Future<void> unpublishTrack(String trackSid) async {
+  Future<void> unpublishTrack(TrackSid trackSid) async {
     final jsTrack = _localPublications.remove(trackSid)?.track;
     final room = _room;
     if (jsTrack == null || room == null) return;
@@ -179,7 +185,7 @@ class JsRoomBackend implements RoomBackend {
   }
 
   @override
-  Future<void> setTrackMuted(String trackSid, bool muted) async {
+  Future<void> setTrackMuted(TrackSid trackSid, bool muted) async {
     final publication = _localPublications[trackSid];
     if (publication == null) return;
     await (muted ? publication.mute() : publication.unmute()).toDart;
@@ -213,14 +219,14 @@ class JsRoomBackend implements RoomBackend {
   // Remote participants
 
   @override
-  void setSubscribed(String participantIdentity, String trackSid, bool subscribed) {
+  void setSubscribed(ParticipantIdentity participantIdentity, TrackSid trackSid, bool subscribed) {
     _remotePublication(participantIdentity, trackSid)?.setSubscribed(subscribed);
   }
 
   @override
-  void updateTrackSettings(String participantIdentity, lk_rtc.UpdateTrackSettings settings) {
+  void updateTrackSettings(ParticipantIdentity participantIdentity, lk_rtc.UpdateTrackSettings settings) {
     for (final trackSid in settings.trackSids) {
-      final publication = _remotePublication(participantIdentity, trackSid);
+      final publication = _remotePublication(participantIdentity, TrackSid(trackSid));
       if (publication == null) continue;
       // livekit-client runs with its own adaptive stream off, so these
       // requests are what the server gets.
@@ -236,7 +242,7 @@ class JsRoomBackend implements RoomBackend {
     }
   }
 
-  JsRemoteTrackPublication? _remotePublication(String participantIdentity, String trackSid) =>
+  JsRemoteTrackPublication? _remotePublication(ParticipantIdentity participantIdentity, TrackSid trackSid) =>
       _room?.getParticipantByIdentity(participantIdentity)?.trackPublications.get(trackSid.toJS);
 
   JsRoom _requireRoom() {

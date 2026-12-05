@@ -39,6 +39,14 @@ import 'room_backend_event.dart';
 /// core's own models.
 @internal
 abstract class RoomBackend {
+  /// How messages refer to this backend, for example
+  /// 'the livekit-client web backend'.
+  String get name;
+
+  /// The optional features this backend implements. [Room.requireFeature]
+  /// throws for the others.
+  Set<RoomBackendFeature> get supportedFeatures;
+
   /// Current state of the session.
   ConnectionState get connectionState;
 
@@ -83,11 +91,11 @@ abstract class RoomBackend {
 
   /// Swaps the media track sent for [trackSid], after a restart or a camera
   /// switch replaced it.
-  Future<void> replaceTrack(String trackSid, rtc.MediaStreamTrack track);
+  Future<void> replaceTrack(TrackSid trackSid, rtc.MediaStreamTrack track);
 
-  Future<void> unpublishTrack(String trackSid);
+  Future<void> unpublishTrack(TrackSid trackSid);
 
-  Future<void> setTrackMuted(String trackSid, bool muted);
+  Future<void> setTrackMuted(TrackSid trackSid, bool muted);
 
   Future<void> publishData(
     List<int> data, {
@@ -104,9 +112,9 @@ abstract class RoomBackend {
 
   // Remote participants
 
-  void setSubscribed(String participantIdentity, String trackSid, bool subscribed);
+  void setSubscribed(ParticipantIdentity participantIdentity, TrackSid trackSid, bool subscribed);
 
-  void updateTrackSettings(String participantIdentity, lk_rtc.UpdateTrackSettings settings);
+  void updateTrackSettings(ParticipantIdentity participantIdentity, lk_rtc.UpdateTrackSettings settings);
 }
 
 /// What [RoomBackend.connect] returns, the backend's counterpart of the join
@@ -127,3 +135,27 @@ class RoomBackendJoin {
     this.serverRegion,
   });
 }
+
+/// Optional features a [RoomBackend] may not implement yet.
+@internal
+enum RoomBackendFeature {
+  e2ee('End-to-end encryption'),
+  rpc('RPC'),
+  dataStreams('Data streams'),
+  trackSubscriptionPermissions('Track subscription permissions');
+
+  const RoomBackendFeature(this.label);
+
+  /// The feature's name in messages.
+  final String label;
+}
+
+/// A participant identity. A separate type, so it cannot be passed where a
+/// sid is expected.
+@internal
+extension type const ParticipantIdentity(String value) implements String {}
+
+/// A track sid. A separate type, so it cannot be passed where an identity is
+/// expected.
+@internal
+extension type const TrackSid(String value) implements String {}

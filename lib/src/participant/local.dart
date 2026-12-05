@@ -22,6 +22,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:meta/meta.dart';
 
+import '../core/backend/room_backend.dart';
 import '../core/engine.dart';
 import '../core/room.dart';
 import '../core/signal_client.dart';
@@ -609,7 +610,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
   Future<LocalTrackPublication<T>> _didPublishViaBackend<T extends LocalTrack>(LocalTrackPublication<T> pub) async {
     final track = pub.track!;
     final backend = room.backend!;
-    track.backendReplaceTrack = (mediaStreamTrack) => backend.replaceTrack(pub.sid, mediaStreamTrack);
+    track.backendReplaceTrack = (mediaStreamTrack) => backend.replaceTrack(TrackSid(pub.sid), mediaStreamTrack);
     addTrackPublication(pub);
 
     await track.onPublish();
@@ -641,7 +642,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     if (track != null && room.backend != null) {
       track.backendReplaceTrack = null;
       try {
-        await room.backend!.unpublishTrack(trackSid);
+        await room.backend!.unpublishTrack(TrackSid(trackSid));
       } catch (e) {
         logger.warning('[$objectId] backend unpublishTrack() did throw $e');
       }
@@ -1021,7 +1022,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     required bool allParticipantsAllowed,
     List<ParticipantTrackPermission> trackPermissions = const [],
   }) {
-    room.requireDartEngine('Track subscription permissions');
+    room.requireFeature(RoomBackendFeature.trackSubscriptionPermissions);
     _allParticipantsAllowed = allParticipantsAllowed;
     _participantTrackPermissions = trackPermissions;
     sendTrackSubscriptionPermissions();
@@ -1031,8 +1032,9 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     if (room.connectionState != ConnectionState.connected) {
       return;
     }
-    if (room.backend != null) {
-      logger.warning('Track subscription permissions are not supported yet on the livekit-client web backend');
+    if (room.backend case final backend?) {
+      // No backend supports them yet, setTrackSubscriptionPermissions throws.
+      logger.warning('Track subscription permissions are not supported yet on ${backend.name}');
       return;
     }
     room.engine.signalClient.sendUpdateSubscriptionPermissions(
@@ -1152,7 +1154,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
 extension DataStreamParticipantMethods on LocalParticipant {
   /// Sends a complete text payload as a data stream.
   Future<TextStreamInfo> sendText(String text, {SendTextOptions? options}) {
-    room.requireDartEngine('Data streams');
+    room.requireFeature(RoomBackendFeature.dataStreams);
     return room.dataStreams.sendText(text, options);
   }
 
@@ -1162,19 +1164,19 @@ extension DataStreamParticipantMethods on LocalParticipant {
 
   /// Sends a file as a byte data stream, returning `{'id': streamId}`.
   Future<Map<String, String>> sendFile(File file, {required SendFileOptions options}) {
-    room.requireDartEngine('Data streams');
+    room.requireFeature(RoomBackendFeature.dataStreams);
     return room.dataStreams.sendFile(file, options);
   }
 
   /// Opens an incremental text stream. Incremental writers are never compressed or inlined.
   Future<TextStreamWriter> streamText(StreamTextOptions? options) {
-    room.requireDartEngine('Data streams');
+    room.requireFeature(RoomBackendFeature.dataStreams);
     return room.dataStreams.streamText(options);
   }
 
   /// Opens an incremental byte stream. Incremental writers are never compressed or inlined.
   Future<ByteStreamWriter> streamBytes(StreamBytesOptions? options) {
-    room.requireDartEngine('Data streams');
+    room.requireFeature(RoomBackendFeature.dataStreams);
     return room.dataStreams.streamBytes(options);
   }
 }

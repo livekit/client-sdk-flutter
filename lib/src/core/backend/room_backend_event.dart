@@ -17,6 +17,7 @@ import 'package:meta/meta.dart';
 
 import '../../proto/livekit_models.pb.dart' as lk_models;
 import '../../types/other.dart';
+import 'room_backend.dart';
 
 /// Receives what a [RoomBackend] reports. Called synchronously, in the order
 /// things happened. [Room] queues the events and applies them one at a time.
@@ -38,14 +39,14 @@ final class ParticipantInfoChanged extends RoomBackendEvent {
 
 @internal
 final class ParticipantLeft extends RoomBackendEvent {
-  final String identity;
+  final ParticipantIdentity identity;
   const ParticipantLeft(this.identity);
 }
 
 @internal
 final class RemoteTrackSubscribed extends RoomBackendEvent {
-  final String participantIdentity;
-  final String trackSid;
+  final ParticipantIdentity participantIdentity;
+  final TrackSid trackSid;
   final rtc.MediaStreamTrack track;
   final rtc.MediaStream stream;
   const RemoteTrackSubscribed({
@@ -58,8 +59,8 @@ final class RemoteTrackSubscribed extends RoomBackendEvent {
 
 @internal
 final class RemoteTrackUnsubscribed extends RoomBackendEvent {
-  final String participantIdentity;
-  final String trackSid;
+  final ParticipantIdentity participantIdentity;
+  final TrackSid trackSid;
   const RemoteTrackUnsubscribed({required this.participantIdentity, required this.trackSid});
 }
 
@@ -79,7 +80,7 @@ final class RoomInfoChanged extends RoomBackendEvent {
 @internal
 final class DataPacketReceived extends RoomBackendEvent {
   /// Empty when the server sent it.
-  final String participantIdentity;
+  final ParticipantIdentity participantIdentity;
   final List<int> payload;
   final String? topic;
   const DataPacketReceived({required this.participantIdentity, required this.payload, this.topic});

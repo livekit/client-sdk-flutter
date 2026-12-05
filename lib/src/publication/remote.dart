@@ -19,6 +19,7 @@ import 'package:flutter/widgets.dart';
 
 import 'package:meta/meta.dart';
 
+import '../core/backend/room_backend.dart';
 import '../core/signal_client.dart';
 import '../events.dart';
 import '../extensions.dart';
@@ -226,7 +227,7 @@ class RemoteTrackPublication<T extends RemoteTrack> extends TrackPublication<T> 
   void _sendTrackSettings(lk_rtc.UpdateTrackSettings settings) {
     final backend = participant.room.backend;
     if (backend != null) {
-      backend.updateTrackSettings(participant.identity, settings);
+      backend.updateTrackSettings(ParticipantIdentity(participant.identity), settings);
     } else {
       participant.room.engine.signalClient.sendUpdateTrackSettings(settings);
     }
@@ -396,7 +397,7 @@ class RemoteTrackPublication<T extends RemoteTrack> extends TrackPublication<T> 
     );
     final backend = participant.room.backend;
     if (backend != null) {
-      backend.setSubscribed(participant.identity, sid, subscribed);
+      backend.setSubscribed(ParticipantIdentity(participant.identity), TrackSid(sid), subscribed);
     } else {
       participant.room.engine.signalClient.sendUpdateSubscription(subscription);
     }

@@ -20,6 +20,7 @@ import 'package:web/web.dart' as web;
 
 import '../../../logger.dart';
 import '../../../types/other.dart';
+import '../room_backend.dart';
 import '../room_backend_event.dart';
 import 'convert.dart';
 import 'livekit_js.dart';
@@ -91,15 +92,15 @@ class JsEventBridge {
       ..onParticipantConnected(_participantChanged)
       ..onParticipantActive(_participantChanged)
       ..onParticipantDisconnected((participant) {
-        final identity = participant.identity;
+        final identity = ParticipantIdentity(participant.identity);
         _emitLater('participant left', () => ParticipantLeft(identity));
       })
       ..onTrackSubscribed((track, publication, participant) {
         _participantChanged(participant);
         final jsTrack = track.mediaStreamTrack;
         final event = RemoteTrackSubscribed(
-          participantIdentity: participant.identity,
-          trackSid: publication.trackSid,
+          participantIdentity: ParticipantIdentity(participant.identity),
+          trackSid: TrackSid(publication.trackSid),
           track: MediaStreamTrackWeb(jsTrack),
           stream: MediaStreamWeb(web.MediaStream([jsTrack].toJS), 'livekit-js'),
         );
@@ -107,8 +108,8 @@ class JsEventBridge {
       })
       ..onTrackUnsubscribed((track, publication, participant) {
         final event = RemoteTrackUnsubscribed(
-          participantIdentity: participant.identity,
-          trackSid: publication.trackSid,
+          participantIdentity: ParticipantIdentity(participant.identity),
+          trackSid: TrackSid(publication.trackSid),
         );
         _emitLater('track unsubscribed', () => event);
       })
@@ -122,7 +123,7 @@ class JsEventBridge {
       ..onRecordingStatusChanged(_roomChanged)
       ..onDataReceived((payload, participant, topic) {
         final event = DataPacketReceived(
-          participantIdentity: participant?.identity ?? '',
+          participantIdentity: ParticipantIdentity(participant?.identity ?? ''),
           payload: payload,
           topic: topic,
         );

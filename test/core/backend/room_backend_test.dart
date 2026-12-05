@@ -95,7 +95,7 @@ void main() {
       await settle();
       expect(seen.whereType<ParticipantConnectedEvent>().single.participant.identity, remoteParticipantData.identity);
 
-      backend.emit(ParticipantLeft(remoteParticipantData.identity));
+      backend.emit(ParticipantLeft(ParticipantIdentity(remoteParticipantData.identity)));
       await settle();
       expect(seen.whereType<ParticipantDisconnectedEvent>(), hasLength(1));
       expect(room.remoteParticipants, isEmpty);
@@ -111,7 +111,11 @@ void main() {
     test('data packets', () async {
       backend.emit(ParticipantInfoChanged(remoteParticipantData));
       backend.emit(
-        DataPacketReceived(participantIdentity: remoteParticipantData.identity, payload: [1, 2, 3], topic: 'chat'),
+        DataPacketReceived(
+          participantIdentity: ParticipantIdentity(remoteParticipantData.identity),
+          payload: [1, 2, 3],
+          topic: 'chat',
+        ),
       );
       await settle();
       final event = seen.whereType<DataReceivedEvent>().single;
@@ -172,6 +176,13 @@ void main() {
 
     test('features the backend lacks throw UnsupportedError', () {
       expect(() => room.registerRpcMethod('m', (_) async => ''), throwsUnsupportedError);
+      expect(() => room.localParticipant!.sendText('hi'), throwsUnsupportedError);
+    });
+
+    test('features the backend supports do not throw', () {
+      backend.supportedFeatures = {RoomBackendFeature.rpc};
+      room.registerRpcMethod('m', (_) async => '');
+      expect(room.supportsFeature(RoomBackendFeature.dataStreams), isFalse);
     });
   });
 }
