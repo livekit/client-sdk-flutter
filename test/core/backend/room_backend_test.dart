@@ -182,6 +182,16 @@ void main() {
       expect(seen.whereType<RoomDisconnectedEvent>().map((e) => e.reason), [DisconnectReason.serverShutdown]);
     });
 
+    test('events that arrive while the room is disposed are dropped', () async {
+      final disposed = room.dispose();
+      backend.emit(ParticipantInfoChanged(remoteParticipantData));
+      await disposed;
+      await settle();
+
+      expect(room.remoteParticipants, isEmpty);
+      expect(seen.whereType<ParticipantConnectedEvent>(), isEmpty);
+    });
+
     test('events after disconnect() are dropped', () async {
       await room.disconnect();
       backend.emit(ParticipantInfoChanged(remoteParticipantData));

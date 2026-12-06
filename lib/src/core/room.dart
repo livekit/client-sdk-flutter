@@ -269,6 +269,8 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
         }
       }
       _pendingSidCompleters.clear();
+      // backend events must not reach the room while it is torn down
+      _backendEvents.reset();
       // clean up routine
       await _cleanUp();
       // reject any in-flight RPC calls
@@ -987,9 +989,10 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
         return;
       }
       _disconnecting = true;
+      // What the backend reports while it leaves belongs to the ended session.
+      _backendEvents.reset();
       try {
         await backend.disconnect();
-        _backendEvents.reset();
         await _cleanUp();
       } finally {
         _disconnecting = false;

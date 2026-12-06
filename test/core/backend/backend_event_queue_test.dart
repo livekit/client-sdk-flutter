@@ -35,6 +35,9 @@ void main() {
       if (event case ParticipantLeft(identity: 'throws')) throw StateError('handler failed');
       handled.add(name(event));
     });
+    queue
+      ..hold()
+      ..release();
   });
 
   test('handles events one at a time, in order', () async {
@@ -63,13 +66,23 @@ void main() {
     expect(handled, ['after']);
   });
 
-  test('reset drops queued events, later ones still run', () async {
+  test('reset drops queued events and later ones until the next hold', () async {
     queue.hold();
-    queue.add(const ParticipantLeft(ParticipantIdentity('dropped')));
+    queue.add(const ParticipantLeft(ParticipantIdentity('queued')));
     queue.reset();
-    queue.add(const ParticipantLeft(ParticipantIdentity('kept')));
+    queue.add(const ParticipantLeft(ParticipantIdentity('late')));
+    queue.hold();
+    queue.add(const ParticipantLeft(ParticipantIdentity('next')));
+    queue.release();
     await queue.idle;
-    expect(handled, ['kept']);
+    expect(handled, ['next']);
+  });
+
+  test('drops events before the first hold', () async {
+    final fresh = BackendEventQueue((event) async => handled.add(name(event)));
+    fresh.add(const ParticipantLeft(ParticipantIdentity('early')));
+    await fresh.idle;
+    expect(handled, isEmpty);
   });
 
   test('hold drops the events of the previous session', () async {
