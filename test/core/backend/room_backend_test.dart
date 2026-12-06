@@ -103,6 +103,22 @@ void main() {
       expect(room.remoteParticipants, isEmpty);
     });
 
+    test('participants that leave during a reconnect are reported', () async {
+      backend.emit(ParticipantInfoChanged(remoteParticipantData));
+      // livekit-client reports remote participants as gone when a full
+      // reconnect starts, after the room is already reconnecting.
+      backend.connectionState = ConnectionState.reconnecting;
+      backend.emit(const SessionReconnecting());
+      backend.emit(ParticipantLeft(ParticipantIdentity(remoteParticipantData.identity)));
+      await settle();
+
+      expect(
+        seen.whereType<ParticipantDisconnectedEvent>().single.participant.identity,
+        remoteParticipantData.identity,
+      );
+      expect(room.remoteParticipants, isEmpty);
+    });
+
     test('room info changes', () async {
       backend.emit(RoomInfoChanged(lk_models.Room(name: 'room_name', sid: 'RM_fake', metadata: 'changed')));
       await settle();

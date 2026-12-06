@@ -1299,7 +1299,10 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     events.emit(event);
   }
 
-  Future<bool> _handleParticipantDisconnect(String identity) async {
+  /// [whileReconnecting] also reports the departure while the room is
+  /// reconnecting. A backend reports the participants a full reconnect drops
+  /// that way, where the Dart engine reports them on EngineFullRestartingEvent.
+  Future<bool> _handleParticipantDisconnect(String identity, {bool whileReconnecting = false}) async {
     final participant = _remoteParticipants.removeByIdentity(identity);
     if (participant == null) return false;
 
@@ -1309,7 +1312,12 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
 
     await participant.removeAllPublishedTracks(notify: true);
 
-    emitWhenConnected(ParticipantDisconnectedEvent(participant: participant));
+    final event = ParticipantDisconnectedEvent(participant: participant);
+    if (whileReconnecting && connectionState == ConnectionState.reconnecting) {
+      events.emit(event);
+    } else {
+      emitWhenConnected(event);
+    }
     return true;
   }
 
@@ -1822,7 +1830,9 @@ extension _RoomBackendEvents on Room {
         if (_localParticipant == null) return;
         await _onParticipantUpdateEvent([info]);
       case ParticipantLeft(:final identity):
-        if (await _participantUpdateLock.synchronized(() => _handleParticipantDisconnect(identity))) {
+        if (await _participantUpdateLock.synchronized(
+          () => _handleParticipantDisconnect(identity, whileReconnecting: true),
+        )) {
           notifyListeners();
         }
       case RemoteTrackSubscribed():
