@@ -119,6 +119,14 @@ void main() {
       expect(room.remoteParticipants, isEmpty);
     });
 
+    test('the local participant follows the info of a new session', () async {
+      backend.emit(ParticipantInfoChanged(localParticipantData.deepCopy()..sid = 'PA_new_session'));
+      await settle();
+
+      expect(room.localParticipant!.sid, 'PA_new_session');
+      expect(room.remoteParticipants, isEmpty);
+    });
+
     test('room info changes', () async {
       backend.emit(RoomInfoChanged(lk_models.Room(name: 'room_name', sid: 'RM_fake', metadata: 'changed')));
       await settle();

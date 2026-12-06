@@ -88,7 +88,12 @@ class JsEventBridge {
       ..onConnectionStateChanged((state) => _onConnectionState(connectionStateOf(state)))
       ..onSignalReconnecting(() => emitLater('resuming', () => const SessionResuming()))
       ..onReconnecting(() => emitLater('reconnecting', () => const SessionReconnecting()))
-      ..onReconnected(() => emitLater('reconnected', () => const SessionReconnected()))
+      ..onReconnected(() {
+        // A full reconnect joins as a new participant session with a new sid,
+        // and livekit-client updates its local participant without an event.
+        _participantChanged(_room.localParticipant);
+        emitLater('reconnected', () => const SessionReconnected());
+      })
       ..onDisconnected((reason) {
         _onConnectionState(ConnectionState.disconnected);
         if (!_reportsDisconnect()) return;
