@@ -16,6 +16,7 @@ import 'dart:async';
 import 'dart:js_interop';
 import 'dart:typed_data';
 
+import 'package:collection/collection.dart';
 import 'package:dart_webrtc/dart_webrtc.dart' show MediaStreamTrackWeb;
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:web/web.dart' as web;
@@ -52,7 +53,10 @@ class JsRoomBackend implements RoomBackend {
   /// Where this backend is in its own connect and disconnect calls.
   _Phase _phase = _Phase.idle;
 
-  final Map<TrackSid, JsLocalTrackPublication> _localPublications = {};
+  /// What this backend published, by sid. The track is kept beside its
+  /// publication because livekit-client clears a publication's track when it
+  /// unpublishes it.
+  final Map<TrackSid, _LocalPublication> _localPublications = {};
 
   @override
   String get name => 'the livekit-client web backend';
@@ -85,6 +89,7 @@ class JsRoomBackend implements RoomBackend {
       _sink,
       onConnectionState: (state) => _state = state,
       reportsDisconnect: () => _phase == _Phase.connected,
+      onLocalTrackPublished: _onLocalTrackPublished,
     );
     _state = ConnectionState.connecting;
     _phase = _Phase.connecting;
@@ -164,7 +169,9 @@ class JsRoomBackend implements RoomBackend {
     );
     final publication = await room.localParticipant.publishTrack(_browserTrack(track.mediaStreamTrack), options).toDart;
     final info = trackInfoOf(publication);
-    _localPublications[TrackSid(info.sid)] = publication;
+    if (publication.track case final jsTrack?) {
+      _localPublications[TrackSid(info.sid)] = (publication: publication, track: jsTrack);
+    }
     return info;
   }
 
@@ -186,7 +193,7 @@ class JsRoomBackend implements RoomBackend {
 
   @override
   Future<void> setTrackMuted(TrackSid trackSid, bool muted) async {
-    final publication = _localPublications[trackSid];
+    final publication = _localPublications[trackSid]?.publication;
     if (publication == null) return;
     await (muted ? publication.mute() : publication.unmute()).toDart;
   }
@@ -215,6 +222,28 @@ class JsRoomBackend implements RoomBackend {
   @override
   Future<void> setAttributes(Map<String, String> attributes) =>
       _requireRoom().localParticipant.setAttributes(attributes.jsify() as JSObject).toDart;
+
+  /// livekit-client republishes every local track after a full reconnect: it
+  /// unpublishes the same track object and publishes it again, under a new
+  /// sid. A publish of a track this backend already knows under another sid is
+  /// that, and the publication is moved to the new sid. A publish started by
+  /// [publishTrack] is not known yet and is left to it.
+  void _onLocalTrackPublished(JsLocalTrackPublication publication) {
+    final jsTrack = publication.track;
+    final sid = TrackSid(publication.trackSid);
+    if (jsTrack == null || _localPublications.containsKey(sid)) return;
+    final previousSid = _localPublications.entries
+        .firstWhereOrNull((entry) => entry.value.track.strictEquals(jsTrack).toDart)
+        ?.key;
+    if (previousSid == null) return;
+    _localPublications
+      ..remove(previousSid)
+      ..[sid] = (publication: publication, track: jsTrack);
+    _events?.emitLater(
+      'republished track',
+      () => LocalTrackRepublished(previousSid: previousSid, info: trackInfoOf(publication)),
+    );
+  }
 
   // Remote participants
 
@@ -255,6 +284,8 @@ class JsRoomBackend implements RoomBackend {
 }
 
 enum _Phase { idle, connecting, connected, leaving }
+
+typedef _LocalPublication = ({JsLocalTrackPublication publication, JsLocalTrack track});
 
 /// The browser track behind [track]. Only tracks captured in the browser can
 /// be published on web.

@@ -134,6 +134,11 @@ extension JsRoomEvents on JsRoom {
     )).toJS,
   );
 
+  void onLocalTrackPublished(void Function(JsLocalTrackPublication publication) listener) => on(
+    'localTrackPublished',
+    ((JsLocalTrackPublication publication) => _guard('localTrackPublished', () => listener(publication))).toJS,
+  );
+
   void onActiveSpeakersChanged(void Function(List<JsParticipant> speakers) listener) => on(
     'activeSpeakersChanged',
     ((JSArray<JsParticipant> speakers) => _guard('activeSpeakersChanged', () => listener(speakers.toDart))).toJS,

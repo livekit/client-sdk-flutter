@@ -23,6 +23,7 @@ import 'package:livekit_client/src/core/backend/room_backend.dart';
 import 'package:livekit_client/src/core/backend/room_backend_event.dart';
 import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
 import '../../mock/fake_room_backend.dart';
+import '../../mock/mediastream_mock.dart';
 import '../../mock/test_data.dart';
 
 void main() {
@@ -167,6 +168,33 @@ void main() {
 
       expect(backend.calls, containsAllInOrder(['setMetadata meta', 'setName name', 'setAttributes {k: v}']));
       expect(backend.calls, contains('publishData 2 reliable=false topic=t'));
+    });
+
+    test('a track republished under a new sid gets a new publication', () async {
+      final participant = room.localParticipant!;
+      final track = LocalAudioTrack(
+        TrackSource.microphone,
+        FakeMediaStream('stream-1'),
+        FakeMediaStreamTrack(id: 'audio-1', kind: 'audio'),
+        const AudioCaptureOptions(),
+      );
+      await participant.publishAudioTrack(track);
+      expect(participant.trackPublications.keys, [localAudioTrack.sid]);
+
+      final republished = lk_models.TrackInfo(sid: 'TR_republished', type: lk_models.TrackType.AUDIO);
+      backend.emit(LocalTrackRepublished(previousSid: TrackSid(localAudioTrack.sid), info: republished));
+      await settle();
+
+      expect(participant.trackPublications.keys, ['TR_republished']);
+      expect(participant.trackPublications['TR_republished']!.track, same(track));
+      expect(seen.whereType<LocalTrackPublishedEvent>().map((e) => e.publication.sid), [
+        localAudioTrack.sid,
+        'TR_republished',
+      ]);
+
+      // A restarted media track is sent for the new sid.
+      await track.backendReplaceTrack!(FakeMediaStreamTrack(id: 'audio-2', kind: 'audio'));
+      expect(backend.calls, contains('replaceTrack TR_republished'));
     });
 
     test('simulated scenarios map to livekit-client names', () async {

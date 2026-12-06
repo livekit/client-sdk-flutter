@@ -1856,6 +1856,8 @@ extension _RoomBackendEvents on Room {
         );
         sender?.events.emit(received);
         events.emit(received);
+      case LocalTrackRepublished(:final previousSid, :final info):
+        await _localParticipant?.didRepublishViaBackend(previousSid, info);
       case SessionResuming():
         events.emit(const RoomResumingEvent());
       case SessionReconnecting():

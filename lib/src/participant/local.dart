@@ -631,6 +631,26 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     return pub;
   }
 
+  /// The backend published [previousSid]'s track again under the sid in
+  /// [info], after a full reconnect. Swaps in a new publication, as
+  /// [rePublishAllTracks] does on the Dart engine.
+  @internal
+  Future<void> didRepublishViaBackend(String previousSid, lk_models.TrackInfo info) async {
+    final track = trackPublications.remove(previousSid)?.track;
+    switch (track) {
+      case final LocalAudioTrack audio:
+        await _didPublishViaBackend(
+          LocalTrackPublication<LocalAudioTrack>(participant: this, info: info, track: audio),
+        );
+      case final LocalVideoTrack video:
+        await _didPublishViaBackend(
+          LocalTrackPublication<LocalVideoTrack>(participant: this, info: info, track: video),
+        );
+      case _:
+        logger.warning('[$objectId] republished track $previousSid is not published here');
+    }
+  }
+
   Future<void> removePublishedTrack(String trackSid, {bool notify = true}) async {
     logger.finer('Unpublish track sid: $trackSid, notify: $notify');
     final pub = trackPublications.remove(trackSid);

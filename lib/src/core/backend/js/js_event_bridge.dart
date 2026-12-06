@@ -32,8 +32,10 @@ class JsEventBridge {
     this._sink, {
     required void Function(ConnectionState state) onConnectionState,
     required bool Function() reportsDisconnect,
+    required void Function(JsLocalTrackPublication publication) onLocalTrackPublished,
   }) : _onConnectionState = onConnectionState,
-       _reportsDisconnect = reportsDisconnect {
+       _reportsDisconnect = reportsDisconnect,
+       _onLocalTrackPublished = onLocalTrackPublished {
     _listen();
   }
 
@@ -44,6 +46,10 @@ class JsEventBridge {
   /// Asked when livekit-client disconnects. False while the backend connects
   /// or leaves, those outcomes are reported by the call that caused them.
   final bool Function() _reportsDisconnect;
+
+  /// Local publications belong to the backend, which knows which ones it
+  /// published itself.
+  final void Function(JsLocalTrackPublication publication) _onLocalTrackPublished;
 
   bool _closed = false;
 
@@ -58,7 +64,7 @@ class JsEventBridge {
   /// participant's info, within the same synchronous handler, so the info is
   /// read once that handler is done. Every event takes this path, which keeps
   /// them in order.
-  void _emitLater(String label, RoomBackendEvent Function() build) {
+  void emitLater(String label, RoomBackendEvent Function() build) {
     scheduleMicrotask(() {
       if (_closed) return;
       final RoomBackendEvent event;
@@ -73,27 +79,27 @@ class JsEventBridge {
   }
 
   void _participantChanged(JsParticipant participant) =>
-      _emitLater('participant', () => ParticipantInfoChanged(participantInfoOf(participant)));
+      emitLater('participant', () => ParticipantInfoChanged(participantInfoOf(participant)));
 
-  void _roomChanged() => _emitLater('room', () => RoomInfoChanged(roomInfoOf(_room)));
+  void _roomChanged() => emitLater('room', () => RoomInfoChanged(roomInfoOf(_room)));
 
   void _listen() {
     _room
       ..onConnectionStateChanged((state) => _onConnectionState(connectionStateOf(state)))
-      ..onSignalReconnecting(() => _emitLater('resuming', () => const SessionResuming()))
-      ..onReconnecting(() => _emitLater('reconnecting', () => const SessionReconnecting()))
-      ..onReconnected(() => _emitLater('reconnected', () => const SessionReconnected()))
+      ..onSignalReconnecting(() => emitLater('resuming', () => const SessionResuming()))
+      ..onReconnecting(() => emitLater('reconnecting', () => const SessionReconnecting()))
+      ..onReconnected(() => emitLater('reconnected', () => const SessionReconnected()))
       ..onDisconnected((reason) {
         _onConnectionState(ConnectionState.disconnected);
         if (!_reportsDisconnect()) return;
         final mapped = disconnectReasonOf(reason);
-        _emitLater('disconnect', () => SessionEnded(mapped));
+        emitLater('disconnect', () => SessionEnded(mapped));
       })
       ..onParticipantConnected(_participantChanged)
       ..onParticipantActive(_participantChanged)
       ..onParticipantDisconnected((participant) {
         final identity = ParticipantIdentity(participant.identity);
-        _emitLater('participant left', () => ParticipantLeft(identity));
+        emitLater('participant left', () => ParticipantLeft(identity));
       })
       ..onTrackSubscribed((track, publication, participant) {
         _participantChanged(participant);
@@ -104,20 +110,21 @@ class JsEventBridge {
           track: MediaStreamTrackWeb(jsTrack),
           stream: MediaStreamWeb(web.MediaStream([jsTrack].toJS), 'livekit-js'),
         );
-        _emitLater('track subscribed', () => event);
+        emitLater('track subscribed', () => event);
       })
       ..onTrackUnsubscribed((track, publication, participant) {
         final event = RemoteTrackUnsubscribed(
           participantIdentity: ParticipantIdentity(participant.identity),
           trackSid: TrackSid(publication.trackSid),
         );
-        _emitLater('track unsubscribed', () => event);
+        emitLater('track unsubscribed', () => event);
       })
+      ..onLocalTrackPublished(_onLocalTrackPublished)
       ..onActiveSpeakersChanged((speakers) {
         final event = ActiveSpeakersChanged([
           for (final speaker in speakers) RoomBackendSpeaker(sid: speaker.sid, level: speaker.audioLevel),
         ]);
-        _emitLater('active speakers', () => event);
+        emitLater('active speakers', () => event);
       })
       ..onRoomMetadataChanged(_roomChanged)
       ..onRecordingStatusChanged(_roomChanged)
@@ -127,7 +134,7 @@ class JsEventBridge {
           payload: payload,
           topic: topic,
         );
-        _emitLater('data', () => event);
+        emitLater('data', () => event);
       });
 
     // Reading the whole info again lets the existing Dart update path work

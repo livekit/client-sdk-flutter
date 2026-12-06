@@ -86,6 +86,15 @@ final class DataPacketReceived extends RoomBackendEvent {
   const DataPacketReceived({required this.participantIdentity, required this.payload, this.topic});
 }
 
+/// livekit-client published a local track again under a new sid, after a full
+/// reconnect.
+@internal
+final class LocalTrackRepublished extends RoomBackendEvent {
+  final TrackSid previousSid;
+  final lk_models.TrackInfo info;
+  const LocalTrackRepublished({required this.previousSid, required this.info});
+}
+
 /// A signal only reconnect started, media keeps flowing.
 @internal
 final class SessionResuming extends RoomBackendEvent {
