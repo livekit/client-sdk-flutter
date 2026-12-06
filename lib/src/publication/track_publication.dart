@@ -124,12 +124,24 @@ abstract class TrackPublication<T extends Track> extends Disposable {
     return true;
   }
 
+  EventsListener<TrackEvent>? _trackListener;
+
   void _attachTrackListener(T track) {
     // listen for Track's muted events
-    final listener = track.createListener()
+    final listener = _trackListener = track.createListener()
       ..on<InternalTrackMuteUpdatedEvent>((event) => _onTrackMuteUpdatedEvent(event));
-    // dispose listener when the track is disposed
-    track.onDispose(() => listener.dispose());
+    // dispose listener when the track is disposed, unless it was detached
+    track.onDispose(() async {
+      if (!listener.isDisposed) await listener.dispose();
+    });
+  }
+
+  /// Stops following the track's mute updates, for a publication that another
+  /// publication of the same track replaced.
+  @internal
+  Future<void> detachTrackListener() async {
+    await _trackListener?.dispose();
+    _trackListener = null;
   }
 
   void _onTrackMuteUpdatedEvent(InternalTrackMuteUpdatedEvent event) {

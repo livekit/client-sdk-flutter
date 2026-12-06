@@ -21,6 +21,7 @@ import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/core/backend/backend.dart';
 import 'package:livekit_client/src/core/backend/room_backend.dart';
 import 'package:livekit_client/src/core/backend/room_backend_event.dart';
+import 'package:livekit_client/src/internal/events.dart';
 import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
 import '../../mock/fake_room_backend.dart';
 import '../../mock/mediastream_mock.dart';
@@ -195,6 +196,18 @@ void main() {
       // A restarted media track is sent for the new sid.
       await track.backendReplaceTrack!(FakeMediaStreamTrack(id: 'audio-2', kind: 'audio'));
       expect(backend.calls, contains('replaceTrack TR_republished'));
+
+      // Only the new publication follows the track's mute updates.
+      await track.mute(stopOnMute: false);
+      await settle();
+      expect(seen.whereType<TrackMutedEvent>().map((e) => e.publication.sid), ['TR_republished']);
+      expect(backend.calls.where((c) => c.startsWith('setTrackMuted')), ['setTrackMuted TR_republished true']);
+
+      // An ended track removes the publication that holds it now.
+      track.events.emit(TrackEndedEvent(track: track));
+      await settle();
+      expect(participant.trackPublications, isEmpty);
+      expect(backend.calls, contains('unpublishTrack TR_republished'));
     });
 
     test('simulated scenarios map to livekit-client names', () async {

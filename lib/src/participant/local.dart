@@ -607,7 +607,10 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
   }
 
   /// The part of publishing that is the same for every [RoomBackend] track.
-  Future<LocalTrackPublication<T>> _didPublishViaBackend<T extends LocalTrack>(LocalTrackPublication<T> pub) async {
+  Future<LocalTrackPublication<T>> _didPublishViaBackend<T extends LocalTrack>(
+    LocalTrackPublication<T> pub, {
+    bool republished = false,
+  }) async {
     final track = pub.track!;
     final backend = room.backend!;
     track.backendReplaceTrack = (mediaStreamTrack) => backend.replaceTrack(TrackSid(pub.sid), mediaStreamTrack);
@@ -616,11 +619,16 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     await track.onPublish();
     await track.processor?.onPublish(room);
 
-    final listener = track.createListener();
-    listener.on((TrackEndedEvent event) async {
-      logger.fine('TrackEndedEvent: ${event.track}');
-      await removePublishedTrack(pub.sid);
-    });
+    // The track keeps the listener from its first publish, which removes
+    // whichever publication holds the track when it ends.
+    if (!republished) {
+      final listener = track.createListener();
+      listener.on((TrackEndedEvent event) async {
+        logger.fine('TrackEndedEvent: ${event.track}');
+        final current = trackPublications.values.where((p) => p.track == track).firstOrNull;
+        if (current != null) await removePublishedTrack(current.sid);
+      });
+    }
 
     [events, room.events].emit(
       LocalTrackPublishedEvent(
@@ -636,15 +644,20 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
   /// [rePublishAllTracks] does on the Dart engine.
   @internal
   Future<void> didRepublishViaBackend(String previousSid, lk_models.TrackInfo info) async {
-    final track = trackPublications.remove(previousSid)?.track;
-    switch (track) {
+    final previous = trackPublications.remove(previousSid);
+    // The old publication must stop sending and emitting mute updates.
+    await previous?.detachTrackListener();
+    switch (previous?.track) {
       case final LocalAudioTrack audio:
         await _didPublishViaBackend(
           LocalTrackPublication<LocalAudioTrack>(participant: this, info: info, track: audio),
+          republished: true,
         );
       case final LocalVideoTrack video:
         await _didPublishViaBackend(
-          LocalTrackPublication<LocalVideoTrack>(participant: this, info: info, track: video),
+          LocalTrackPublication<LocalVideoTrack>(participant: this, info: info, track: video)
+            ..backupVideoCodec = previous!.backupVideoCodec,
+          republished: true,
         );
       case _:
         logger.warning('[$objectId] republished track $previousSid is not published here');
