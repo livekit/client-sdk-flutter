@@ -162,6 +162,26 @@ void main() {
       expect(room.localParticipant, isNull);
     });
 
+    test('a disconnect() while a server-ended session is cleaned up adds no second event', () async {
+      final participant = room.localParticipant!;
+      await participant.publishAudioTrack(
+        LocalAudioTrack(
+          TrackSource.microphone,
+          FakeMediaStream('stream-1'),
+          FakeMediaStreamTrack(id: 'audio-1', kind: 'audio'),
+          const AudioCaptureOptions(),
+        ),
+      );
+      // The cleanup unpublishes the track, and the app leaves from that event.
+      room.events.on<LocalTrackUnpublishedEvent>((_) => room.disconnect());
+
+      backend.connectionState = ConnectionState.disconnected;
+      backend.emit(const SessionEnded(DisconnectReason.serverShutdown));
+      await settle();
+
+      expect(seen.whereType<RoomDisconnectedEvent>().map((e) => e.reason), [DisconnectReason.serverShutdown]);
+    });
+
     test('events after disconnect() are dropped', () async {
       await room.disconnect();
       backend.emit(ParticipantInfoChanged(remoteParticipantData));

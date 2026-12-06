@@ -1878,7 +1878,14 @@ extension _RoomBackendEvents on Room {
         if (_disconnecting) return;
         // Nothing queued after the end belongs to a live session.
         _backendEvents.reset();
-        await _cleanUp();
+        // A disconnect() from a callback the cleanup runs has nothing left to
+        // do and must not report a second disconnect.
+        _disconnecting = true;
+        try {
+          await _cleanUp();
+        } finally {
+          _disconnecting = false;
+        }
         events.emit(RoomDisconnectedEvent(reason: reason));
         notifyListeners();
     }
