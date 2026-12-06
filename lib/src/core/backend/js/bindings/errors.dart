@@ -19,6 +19,27 @@ extension type JsConnectionError._(JSObject _) implements JSObject {
   external String? get message;
   external int? get status;
 
-  /// The ConnectionErrorReason name, for example 'NotAllowed'.
-  external String? get reasonName;
+  /// A ConnectionErrorReason value. livekit-client copies it from the error
+  /// that ended a connect attempt, while reasonName keeps the name of the
+  /// reason it was created with, so only this one is current.
+  @JS('reason')
+  external int? get _reason;
+
+  JsConnectionErrorReason? get reason {
+    final value = _reason;
+    if (value == null || value < 0 || value >= JsConnectionErrorReason.values.length) return null;
+    return JsConnectionErrorReason.values[value];
+  }
+}
+
+/// livekit-client's ConnectionErrorReason, a numeric enum, in value order.
+enum JsConnectionErrorReason {
+  notAllowed,
+  serverUnreachable,
+  internalError,
+  cancelled,
+  leaveRequest,
+  timeout,
+  webSocket,
+  serviceNotFound,
 }

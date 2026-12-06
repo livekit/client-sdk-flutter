@@ -87,6 +87,20 @@ void main() {
       expect(fields, contains('name: "${_snakeCase(field)}"'), reason: 'ServerInfo has no $field');
     }
   });
+
+  test('JsConnectionErrorReason has the values of ConnectionErrorReason', () {
+    final values = {
+      for (final match in RegExp(r'ConnectionErrorReason\["(\w+)"\] = (\d+)').allMatches(bundle))
+        match.group(1)!: int.parse(match.group(2)!),
+    };
+    final body = RegExp(r'enum JsConnectionErrorReason \{([^}]*)\}').firstMatch(binding('errors'))!.group(1)!;
+    final declared = body.split(',').map((v) => v.trim()).where((v) => v.isNotEmpty).toList();
+    expect(values, hasLength(declared.length));
+    for (final (index, name) in declared.indexed) {
+      final jsName = name[0].toUpperCase() + name.substring(1);
+      expect(values[jsName], index, reason: 'ConnectionErrorReason.$jsName');
+    }
+  });
 }
 
 /// The names in the module's export list, aliases resolved.

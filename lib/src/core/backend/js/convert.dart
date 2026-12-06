@@ -132,10 +132,11 @@ ConnectException toConnectException(Object error, JsLiveKitModule module) {
   // ignore: invalid_runtime_check_with_js_interop_types
   if (error is JSObject && error.instanceof(module.connectionErrorClass)) {
     final connectionError = error as JsConnectionError;
-    final reason = switch (connectionError.reasonName) {
-      'NotAllowed' => ConnectionErrorReason.NotAllowed,
-      'ServerUnreachable' || 'ServiceNotFound' => ConnectionErrorReason.ServiceNotFound,
-      'Timeout' => ConnectionErrorReason.Timeout,
+    final reason = switch (connectionError.reason) {
+      JsConnectionErrorReason.notAllowed => ConnectionErrorReason.NotAllowed,
+      JsConnectionErrorReason.serverUnreachable ||
+      JsConnectionErrorReason.serviceNotFound => ConnectionErrorReason.ServiceNotFound,
+      JsConnectionErrorReason.timeout => ConnectionErrorReason.Timeout,
       _ => ConnectionErrorReason.InternalError,
     };
     return ConnectException(
