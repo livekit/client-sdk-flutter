@@ -237,7 +237,7 @@ abstract class Participant<T extends TrackPublication> extends DisposableChangeN
   }
 
   @internal
-  Future<bool> updateFromInfo(lk_models.ParticipantInfo info) async {
+  Future<bool> updateFromInfo(lk_models.ParticipantInfo info, {bool notify = true}) async {
     logger.fine('${runtimeType}.updateFromInfo(info: $info)');
     if (_participantInfo != null && _participantInfo!.sid == info.sid && _participantInfo!.version > info.version) {
       // Ignore out-of-order updates.
@@ -255,7 +255,7 @@ abstract class Participant<T extends TrackPublication> extends DisposableChangeN
 
     _setAttributes(info.attributes);
     _participantInfo = info;
-    setPermissions(info.permission.toLKType());
+    setPermissions(info.permission.toLKType(), notify: notify);
     _setParticipantState(info.state.toLKType());
 
     return true;
@@ -263,17 +263,19 @@ abstract class Participant<T extends TrackPublication> extends DisposableChangeN
 
   @internal
   // returns oldValue (if updated)
-  ParticipantPermissions? setPermissions(ParticipantPermissions newValue) {
+  ParticipantPermissions? setPermissions(ParticipantPermissions newValue, {bool notify = true}) {
     if (_permissions == newValue) return null;
     final oldValue = _permissions;
     _permissions = newValue;
-    [events, room.events].emit(
-      ParticipantPermissionsUpdatedEvent(
-        participant: this,
-        permissions: newValue,
-        oldPermissions: oldValue,
-      ),
-    );
+    if (notify) {
+      [events, room.events].emit(
+        ParticipantPermissionsUpdatedEvent(
+          participant: this,
+          permissions: newValue,
+          oldPermissions: oldValue,
+        ),
+      );
+    }
     return oldValue;
   }
 

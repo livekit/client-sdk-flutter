@@ -165,14 +165,36 @@ void main() {
 
     container.wsConnector.onData(_update([_info(version: 1, canPublish: true)]));
     await _settle();
-    final emittedOnJoin = events.length;
+    expect(events, isEmpty, reason: 'initial permissions are not a change');
 
     // Same values, newer version, so the update is applied but nothing changed.
     container.wsConnector.onData(_update([_info(version: 2, canPublish: true)]));
     await _settle();
 
-    expect(events, hasLength(emittedOnJoin));
+    expect(events, isEmpty);
     expect(room.remoteParticipants['remote']!.permissions.canPublish, isTrue);
+  });
+
+  test('a remote participant joining with permissions emits nothing', () async {
+    await container.connectRoom();
+    final events = <ParticipantPermissionsUpdatedEvent>[];
+    room.events.on<ParticipantPermissionsUpdatedEvent>(events.add);
+
+    final connected = room.events.waitFor<ParticipantConnectedEvent>(
+      duration: const Duration(seconds: 1),
+    );
+    container.wsConnector.onData(
+      _update([_info(version: 1, canSubscribe: true, canPublish: true)]),
+    );
+    await connected;
+    await _settle();
+
+    // The grant arrives with the join, before the room registers the
+    // participant, so it must not be reported as a permission change.
+    expect(events, isEmpty);
+    final participant = room.remoteParticipants['remote']!;
+    expect(participant.permissions.canSubscribe, isTrue);
+    expect(participant.permissions.canPublish, isTrue);
   });
 
   test('the local participant emits only when the permission values change', () async {

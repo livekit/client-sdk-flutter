@@ -101,8 +101,10 @@ class RemoteParticipant extends Participant<RemoteTrackPublication> {
   }
 
   Future<void> _updateBasicInfo(lk_models.ParticipantInfo info) async {
-    // Only call superclass updateFromInfo to update basic participant state
-    await super.updateFromInfo(info);
+    // Only call superclass updateFromInfo to update basic participant state.
+    // Initial permissions are not a change: the participant is not in the room
+    // yet, so nothing may be notified until the room registers it.
+    await super.updateFromInfo(info, notify: false);
   }
 
   Future<List<RemoteTrackPublication>> _addTracks(List<lk_models.TrackInfo> tracks) async {
@@ -258,9 +260,9 @@ class RemoteParticipant extends Participant<RemoteTrackPublication> {
 
   @override
   @internal
-  Future<bool> updateFromInfo(lk_models.ParticipantInfo info) async {
+  Future<bool> updateFromInfo(lk_models.ParticipantInfo info, {bool notify = true}) async {
     logger.fine('RemoteParticipant.updateFromInfo(info: $info)');
-    if (!await super.updateFromInfo(info)) {
+    if (!await super.updateFromInfo(info, notify: notify)) {
       return false;
     }
 

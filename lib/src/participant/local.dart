@@ -85,7 +85,9 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
       name: info.name,
     );
 
-    await participant.updateFromInfo(info);
+    // The room has not assigned localParticipant yet, so the initial
+    // permissions are not a change to notify.
+    await participant.updateFromInfo(info, notify: false);
 
     if (lkPlatformIs(PlatformType.iOS)) {
       BroadcastManager().addListener(participant._broadcastStateChanged);
@@ -110,8 +112,8 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
 
   @override
   @internal
-  Future<bool> updateFromInfo(lk_models.ParticipantInfo info) async {
-    final didUpdate = await super.updateFromInfo(info);
+  Future<bool> updateFromInfo(lk_models.ParticipantInfo info, {bool notify = true}) async {
+    final didUpdate = await super.updateFromInfo(info, notify: notify);
     if (!didUpdate) return false;
 
     // Reconcile local mute state with the server's copy.
