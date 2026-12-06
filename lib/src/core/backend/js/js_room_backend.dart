@@ -58,6 +58,19 @@ class JsRoomBackend implements RoomBackend {
   /// unpublishes it.
   final Map<TrackSid, _LocalPublication> _localPublications = {};
 
+  /// The sid a republished track had before to the sid it has now. Dart keeps
+  /// using the old sid until it has handled LocalTrackRepublished.
+  final Map<TrackSid, TrackSid> _republishedSids = {};
+
+  /// The current sid of a track Dart knows as [trackSid].
+  TrackSid _currentSid(TrackSid trackSid) {
+    var sid = trackSid;
+    for (var next = _republishedSids[sid]; next != null; next = _republishedSids[sid]) {
+      sid = next;
+    }
+    return sid;
+  }
+
   @override
   String get name => 'the livekit-client web backend';
 
@@ -149,6 +162,7 @@ class JsRoomBackend implements RoomBackend {
     _events = null;
     _room = null;
     _localPublications.clear();
+    _republishedSids.clear();
   }
 
   // Local participant
@@ -169,6 +183,8 @@ class JsRoomBackend implements RoomBackend {
     );
     final publication = await room.localParticipant.publishTrack(_browserTrack(track.mediaStreamTrack), options).toDart;
     final info = trackInfoOf(publication);
+    // A disconnect while publishing replaced or dropped the room.
+    if (!identical(_room, room)) return info;
     if (publication.track case final jsTrack?) {
       _localPublications[TrackSid(info.sid)] = (publication: publication, track: jsTrack);
     }
@@ -177,14 +193,14 @@ class JsRoomBackend implements RoomBackend {
 
   @override
   Future<void> replaceTrack(TrackSid trackSid, rtc.MediaStreamTrack track) async {
-    final jsTrack = _localPublications[trackSid]?.track;
+    final jsTrack = _localPublications[_currentSid(trackSid)]?.track;
     if (jsTrack == null) return;
     await jsTrack.replaceTrack(_browserTrack(track), true).toDart;
   }
 
   @override
   Future<void> unpublishTrack(TrackSid trackSid) async {
-    final jsTrack = _localPublications.remove(trackSid)?.track;
+    final jsTrack = _localPublications.remove(_currentSid(trackSid))?.track;
     final room = _room;
     if (jsTrack == null || room == null) return;
     // Dart owns capture and decides whether the track stops.
@@ -193,7 +209,7 @@ class JsRoomBackend implements RoomBackend {
 
   @override
   Future<void> setTrackMuted(TrackSid trackSid, bool muted) async {
-    final publication = _localPublications[trackSid]?.publication;
+    final publication = _localPublications[_currentSid(trackSid)]?.publication;
     if (publication == null) return;
     await (muted ? publication.mute() : publication.unmute()).toDart;
   }
@@ -239,6 +255,7 @@ class JsRoomBackend implements RoomBackend {
     _localPublications
       ..remove(previousSid)
       ..[sid] = (publication: publication, track: jsTrack);
+    _republishedSids[previousSid] = sid;
     _events?.emitLater(
       'republished track',
       () => LocalTrackRepublished(previousSid: previousSid, info: trackInfoOf(publication)),
