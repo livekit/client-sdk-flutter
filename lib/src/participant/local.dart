@@ -1192,8 +1192,10 @@ extension DataStreamParticipantMethods on LocalParticipant {
   }
 
   /// Sends a complete in-memory byte payload as a data stream.
-  Future<ByteStreamInfo> sendBytes(List<int> bytes, {SendBytesOptions? options}) =>
-      room.dataStreams.sendBytes(bytes, options);
+  Future<ByteStreamInfo> sendBytes(List<int> bytes, {SendBytesOptions? options}) {
+    room.requireFeature(RoomBackendFeature.dataStreams);
+    return room.dataStreams.sendBytes(bytes, options);
+  }
 
   /// Sends a file as a byte data stream, returning `{'id': streamId}`.
   Future<Map<String, String>> sendFile(File file, {required SendFileOptions options}) {

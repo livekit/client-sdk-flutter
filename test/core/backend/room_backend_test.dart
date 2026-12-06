@@ -218,6 +218,7 @@ void main() {
     test('features the backend lacks throw UnsupportedError', () {
       expect(() => room.registerRpcMethod('m', (_) async => ''), throwsUnsupportedError);
       expect(() => room.localParticipant!.sendText('hi'), throwsUnsupportedError);
+      expect(() => room.localParticipant!.sendBytes([1]), throwsUnsupportedError);
     });
 
     test('features the backend supports do not throw', () {
