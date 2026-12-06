@@ -267,6 +267,13 @@ abstract class Participant<T extends TrackPublication> extends DisposableChangeN
     if (_permissions == newValue) return null;
     final oldValue = _permissions;
     _permissions = newValue;
+    [events, room.events].emit(
+      ParticipantPermissionsUpdatedEvent(
+        participant: this,
+        permissions: newValue,
+        oldPermissions: oldValue,
+      ),
+    );
     return oldValue;
   }
 

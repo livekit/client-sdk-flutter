@@ -46,7 +46,6 @@ import '../track/options.dart';
 import '../types/audio_encoding.dart';
 import '../types/data_stream.dart';
 import '../types/other.dart';
-import '../types/participant_permissions.dart';
 import '../types/video_dimensions.dart';
 import 'participant.dart';
 
@@ -944,23 +943,6 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
   @internal
   Iterable<lk_rtc.TrackPublishedResponse> publishedTracksInfo() =>
       trackPublications.values.map((e) => e.toPBTrackPublishedResponse());
-
-  @internal
-  @override
-  ParticipantPermissions? setPermissions(ParticipantPermissions newValue) {
-    final oldValue = super.setPermissions(newValue);
-    if (oldValue != null) {
-      // notify
-      [events, room.events].emit(
-        ParticipantPermissionsUpdatedEvent(
-          participant: this,
-          permissions: newValue,
-          oldPermissions: oldValue,
-        ),
-      );
-    }
-    return oldValue;
-  }
 
   Future<void> publishAdditionalCodecForPublication(
     LocalTrackPublication publication,
