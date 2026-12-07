@@ -31,26 +31,21 @@ class AudioProcessors(
    */
   fun cleanup() {
     var failure: Exception? = null
-    try {
-      renderers.values.forEach { it.detach() }
-    } catch (error: Exception) {
-      failure = error
-    } finally {
-      renderers.clear()
+    renderers.toMap().forEach { (id, renderer) ->
+      try {
+        renderer.detach()
+        if (renderers[id] === renderer) renderers.remove(id)
+      } catch (error: Exception) {
+        if (failure == null) failure = error else if (failure !== error) failure?.addSuppressed(error)
+      }
+    }
 
-      val activeVisualizers = visualizers.values.toList()
-      visualizers.clear()
-      activeVisualizers.forEach { visualizer ->
-        try {
-          visualizer.stop()
-        } catch (error: Exception) {
-          val previousFailure = failure
-          if (previousFailure == null) {
-            failure = error
-          } else if (previousFailure !== error) {
-            previousFailure.addSuppressed(error)
-          }
-        }
+    visualizers.toMap().forEach { (id, visualizer) ->
+      try {
+        visualizer.stop()
+        if (visualizers[id] === visualizer) visualizers.remove(id)
+      } catch (error: Exception) {
+        if (failure == null) failure = error else if (failure !== error) failure?.addSuppressed(error)
       }
     }
     failure?.let { throw it }

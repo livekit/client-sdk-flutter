@@ -100,7 +100,7 @@ void main() {
     return visualizer;
   }
 
-  test('Android startup failure never subscribes or sends a stop', () async {
+  test('Android startup failure cleans up without subscribing', () async {
     messenger.setMockMethodCallHandler(methodChannel, (call) async {
       calls.add(call);
       return call.method == 'startVisualizer' ? false : null;
@@ -111,7 +111,7 @@ void main() {
     await visualizer.stop();
 
     expect(streamHandler.listens, 0);
-    expect(calls.map((call) => call.method), ['startVisualizer']);
+    expect(calls.map((call) => call.method), ['startVisualizer', 'stopVisualizer']);
     await visualizer.dispose();
   });
 
@@ -187,8 +187,7 @@ void main() {
     await visualizer.start();
     await Future<void>.delayed(Duration.zero);
     await visualizer.stop();
-    await visualizer.stop();
-    await visualizer.start();
+    currentTrackId = 'android-track';
     await visualizer.start();
     await Future<void>.delayed(Duration.zero);
     await visualizer.stop();
@@ -205,22 +204,36 @@ void main() {
     await visualizer.dispose();
   });
 
-  test('a failed stop is followed by a successful restart', () async {
+  test('a failed stop retains ownership and retry stops the original track', () async {
     // This models Dart method-channel calls only, not native visualizer registry state.
     final visualizer = createVisualizer();
     var stopFailed = false;
+    var nativeVisualizerRunning = false;
     messenger.setMockMethodCallHandler(methodChannel, (call) async {
       calls.add(call);
-      if (call.method == 'stopVisualizer' && !stopFailed) {
-        stopFailed = true;
-        throw PlatformException(code: 'VISUALIZER_ERROR');
+      switch (call.method) {
+        case 'startVisualizer':
+          if (nativeVisualizerRunning) return false;
+          nativeVisualizerRunning = true;
+          return true;
+        case 'stopVisualizer':
+          if (!stopFailed) {
+            stopFailed = true;
+            throw PlatformException(code: 'VISUALIZER_ERROR');
+          }
+          nativeVisualizerRunning = false;
+          return null;
       }
-      return call.method == 'startVisualizer' ? true : null;
+      return null;
     });
 
     await visualizer.start();
     await Future<void>.delayed(Duration.zero);
     await visualizer.stop();
+    currentTrackId = 'replacement-track';
+    await visualizer.start();
+    await visualizer.stop();
+    currentTrackId = 'android-track';
     await visualizer.start();
     await Future<void>.delayed(Duration.zero);
     await visualizer.stop();
@@ -228,11 +241,68 @@ void main() {
     expect(calls.map((call) => call.method), [
       'startVisualizer',
       'stopVisualizer',
+      'stopVisualizer',
       'startVisualizer',
       'stopVisualizer',
     ]);
+    expect(calls.where((call) => call.method == 'stopVisualizer').map((call) => call.arguments['trackId']), [
+      'android-track',
+      'android-track',
+      'android-track',
+    ]);
     expect(streamHandler.listens, 2);
     expect(streamHandler.cancels, 2);
+    expect(nativeVisualizerRunning, isFalse);
+    await visualizer.dispose();
+  });
+
+  test('failed Android startup retries cleanup before allowing another start', () async {
+    final visualizer = createVisualizer();
+    var startFailed = false;
+    var cleanupFailed = false;
+    var nativeVisualizerRunning = false;
+    messenger.setMockMethodCallHandler(methodChannel, (call) async {
+      calls.add(call);
+      switch (call.method) {
+        case 'startVisualizer':
+          if (!startFailed) {
+            startFailed = true;
+            nativeVisualizerRunning = true;
+            throw PlatformException(code: 'VISUALIZER_ERROR');
+          }
+          nativeVisualizerRunning = true;
+          return true;
+        case 'stopVisualizer':
+          if (!cleanupFailed) {
+            cleanupFailed = true;
+            throw PlatformException(code: 'VISUALIZER_ERROR');
+          }
+          nativeVisualizerRunning = false;
+          return null;
+      }
+      return null;
+    });
+
+    await visualizer.start();
+    await visualizer.start();
+    await visualizer.stop();
+    expect(streamHandler.listens, 0);
+    expect(nativeVisualizerRunning, isFalse);
+
+    await visualizer.start();
+    await Future<void>.delayed(Duration.zero);
+    await visualizer.stop();
+
+    expect(calls.map((call) => call.method), [
+      'startVisualizer',
+      'stopVisualizer',
+      'stopVisualizer',
+      'startVisualizer',
+      'stopVisualizer',
+    ]);
+    expect(streamHandler.listens, 1);
+    expect(streamHandler.cancels, 1);
+    expect(nativeVisualizerRunning, isFalse);
     await visualizer.dispose();
   });
 

@@ -30,8 +30,8 @@ class Visualizer(
     private var isCentered: Boolean,
     private var smoothTransition: Boolean,
     audioTrack: LKAudioTrack,
-    binaryMessenger: BinaryMessenger,
-    visualizerId: String
+    private val binaryMessenger: BinaryMessenger,
+    private val visualizerId: String
 ) : EventChannel.StreamHandler, AudioTrackSink {
     private var eventChannel: EventChannel? = null
     private var eventSink: EventChannel.EventSink? = null
@@ -47,36 +47,82 @@ class Visualizer(
     private var audioFormat = AudioFormat(16, 48000, 1)
 
     private var stopped = false
+    private var startAttempted = false
+    internal val isStopping: Boolean
+        get() = synchronized(callbackLock) { stopped }
+    internal val isCleanedUp: Boolean
+        get() = !sinkAttached && eventChannel == null && !analyzerConfigured
+
+    private var sinkAttached = false
+    private var analyzerConfigured = false
+
+    internal fun start() {
+        synchronized(callbackLock) {
+            check(!stopped) { "Visualizer has already been stopped" }
+            if (startAttempted) return
+            startAttempted = true
+        }
+
+        try {
+            eventChannel = EventChannel(
+                binaryMessenger,
+                "io.livekit.audio.visualizer/eventChannel-${audioTrack?.id()}-$visualizerId"
+            )
+            eventChannel?.setStreamHandler(this)
+            analyzerConfigured = true
+            analyzer.configure(audioFormat)
+            sinkAttached = true
+            audioTrack?.addSink(this)
+        } catch (error: Exception) {
+            try {
+                stop()
+            } catch (cleanupError: Exception) {
+                if (cleanupError !== error) error.addSuppressed(cleanupError)
+            }
+            throw error
+        }
+    }
 
     fun stop() {
-        val track = synchronized(callbackLock) {
-            if (stopped) return
+        synchronized(callbackLock) {
             stopped = true
             eventSink = null
-            audioTrack.also { audioTrack = null }
         }
+
         var failure: Exception? = null
-        try {
-            track?.removeSink(this)
-        } catch (error: Exception) {
-            failure = error
-        } finally {
-            synchronized(callbackLock) {
-                val channel = eventChannel
-                eventChannel = null
-                try {
-                    channel?.setStreamHandler(null)
-                } catch (error: Exception) {
-                    failure = failure?.apply { addSuppressed(error) } ?: error
-                } finally {
-                    try {
-                        analyzer.release()
-                    } catch (error: Exception) {
-                        failure = failure?.apply { addSuppressed(error) } ?: error
-                    }
-                }
+        fun attempt(cleanup: () -> Unit) {
+            try {
+                cleanup()
+            } catch (error: Exception) {
+                val previousFailure = failure
+                if (previousFailure == null) failure = error else if (previousFailure !== error) previousFailure.addSuppressed(error)
             }
         }
+
+        val track = audioTrack
+        if (sinkAttached && track != null) {
+            attempt {
+                track.removeSink(this)
+                sinkAttached = false
+                audioTrack = null
+            }
+        }
+
+        val channel = eventChannel
+        if (channel != null) {
+            attempt {
+                channel.setStreamHandler(null)
+                eventChannel = null
+            }
+        }
+
+        if (analyzerConfigured) {
+            attempt {
+                analyzer.release()
+                analyzerConfigured = false
+            }
+        }
+
         failure?.let { throw it }
     }
 
@@ -147,19 +193,6 @@ class Visualizer(
 
     init {
         bands = FloatArray(barCount)
-        try {
-            eventChannel = EventChannel(binaryMessenger, "io.livekit.audio.visualizer/eventChannel-${audioTrack.id()}-$visualizerId")
-            eventChannel?.setStreamHandler(this)
-            analyzer.configure(audioFormat)
-            audioTrack.addSink(this)
-        } catch (error: Exception) {
-            try {
-                stop()
-            } catch (cleanupError: Exception) {
-                error.addSuppressed(cleanupError)
-            }
-            throw error
-        }
     }
 }
 

@@ -52,7 +52,11 @@ class AudioVisualizerNative extends AudioVisualizer {
       smoothTransition: visualizerOptions.smoothTransition,
     );
 
-    if ((_isAndroid ?? lkPlatformIs(PlatformType.android)) && !started) return;
+    if ((_isAndroid ?? lkPlatformIs(PlatformType.android)) && !started) {
+      final stopped = await Native.stopVisualizer(trackId, visualizerId: visualizerId);
+      if (!stopped) _trackId = trackId;
+      return;
+    }
     _trackId = trackId;
     if (isDisposed) return;
     final eventChannel = EventChannel('io.livekit.audio.visualizer/eventChannel-$trackId-$visualizerId');
@@ -70,8 +74,10 @@ class AudioVisualizerNative extends AudioVisualizer {
       await _streamSubscription?.cancel();
     } finally {
       _streamSubscription = null;
-      _trackId = null;
-      await Native.stopVisualizer(trackId, visualizerId: visualizerId);
+      final stopped = await Native.stopVisualizer(trackId, visualizerId: visualizerId);
+      if (stopped || !(_isAndroid ?? lkPlatformIs(PlatformType.android))) {
+        _trackId = null;
+      }
     }
   });
 
