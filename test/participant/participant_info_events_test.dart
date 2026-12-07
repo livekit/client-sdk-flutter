@@ -20,7 +20,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
 import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
-import 'package:livekit_client/src/utils.dart' show diffAttributes;
+import 'package:livekit_client/src/types/attribute_change.dart';
 import '../mock/e2e_container.dart';
 
 lk_models.ParticipantInfo _info({
@@ -68,16 +68,24 @@ void main() {
   });
 
   group('diffAttributes', () {
-    test('reports added and changed keys with their new value', () {
-      expect(diffAttributes({'a': '1', 'b': '2'}, {'a': '1', 'b': '3', 'c': '4'}), {'b': '3', 'c': '4'});
-    });
-
-    test('reports a removed key as an empty string', () {
-      expect(diffAttributes({'a': '1', 'b': '2'}, {'a': '1'}), {'b': ''});
+    test('types each added, updated and removed key', () {
+      expect(
+        diffAttributes({'a': '1', 'b': '2', 'c': '3'}, {'a': '1', 'b': '20', 'd': '4'}),
+        {
+          'b': const AttributeUpdated(oldValue: '2', newValue: '20'),
+          'c': const AttributeRemoved('3'),
+          'd': const AttributeAdded('4'),
+        },
+      );
     });
 
     test('is empty when nothing changed', () {
       expect(diffAttributes({'a': '1'}, {'a': '1'}), isEmpty);
+    });
+
+    test('maps to new values with a removed key as an empty string', () {
+      final changes = diffAttributes({'a': '1', 'b': '2'}, {'a': '10', 'c': '3'});
+      expect(changes.toAttributeValues(), {'a': '10', 'b': '', 'c': '3'});
     });
   });
 
@@ -211,6 +219,7 @@ void main() {
 
     expect(events, hasLength(1));
     expect(events.single.attributes, {'b': ''});
+    expect(events.single.changes, {'b': const AttributeRemoved('2')});
     expect(room.remoteParticipants['remote']!.attributes, {'a': '1'});
   });
 

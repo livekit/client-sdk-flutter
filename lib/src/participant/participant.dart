@@ -24,11 +24,11 @@ import '../managers/event.dart';
 import '../proto/livekit_models.pb.dart' as lk_models;
 import '../publication/track_publication.dart';
 import '../support/disposable.dart';
+import '../types/attribute_change.dart';
 import '../types/client_capability.dart';
 import '../types/other.dart';
 import '../types/participant_permissions.dart';
 import '../types/participant_state.dart';
-import '../utils.dart' show diffAttributes;
 
 /// Represents a Participant in the room, notifies changes via delegates as
 /// well as ChangeNotifier/providers.
@@ -219,10 +219,16 @@ abstract class Participant<T extends TrackPublication> extends DisposableChangeN
   }
 
   void _setAttributes(Map<String, String> attrs, {required bool notify}) {
-    final diff = diffAttributes(_attributes, attrs);
+    final changes = diffAttributes(_attributes, attrs);
     _attributes = attrs;
-    if (diff.isNotEmpty && notify) {
-      [events, room.events].emit(ParticipantAttributesChanged(participant: this, attributes: diff));
+    if (changes.isNotEmpty && notify) {
+      [events, room.events].emit(
+        ParticipantAttributesChanged(
+          participant: this,
+          attributes: changes.toAttributeValues(),
+          changes: changes,
+        ),
+      );
     }
   }
 

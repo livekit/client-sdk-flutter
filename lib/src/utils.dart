@@ -846,21 +846,6 @@ String? buildStreamId(PublishOptions options, TrackSource source) {
   return streamId;
 }
 
-/// Returns the attributes that differ between [oldValues] and [newValues].
-///
-/// A key that was removed maps to an empty string, so a listener can tell a
-/// removal apart from an unchanged key.
-Map<String, String> diffAttributes(Map<String, String> oldValues, Map<String, String> newValues) {
-  final diff = <String, String>{};
-  for (final key in {...oldValues.keys, ...newValues.keys}) {
-    final newValue = newValues[key];
-    if (oldValues[key] != newValue) {
-      diff[key] = newValue ?? '';
-    }
-  }
-  return diff;
-}
-
 int compareVersions(String v1, String v2) {
   final parts1 = v1.split('.');
   final parts2 = v2.split('.');

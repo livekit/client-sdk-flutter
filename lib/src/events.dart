@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import 'package:meta/meta.dart';
+
 import 'core/engine.dart';
 import 'core/room.dart';
 import 'core/signal_client.dart';
@@ -24,6 +26,7 @@ import 'publication/track_publication.dart';
 import 'stats/stats.dart';
 import 'track/processor.dart';
 import 'track/track.dart';
+import 'types/attribute_change.dart';
 import 'types/other.dart';
 import 'types/participant_permissions.dart';
 import 'types/participant_state.dart' show ParticipantState;
@@ -151,9 +154,15 @@ class ParticipantAttributesChanged with RoomEvent, ParticipantEvent {
   final Participant participant;
   final Map<String, String> attributes;
 
+  /// The same changes as [attributes], typed, with the old value of updated
+  /// and removed keys. Internal until the API is settled.
+  @internal
+  final Map<String, AttributeChange> changes;
+
   const ParticipantAttributesChanged({
     required this.participant,
     required this.attributes,
+    this.changes = const {},
   });
 
   @override
