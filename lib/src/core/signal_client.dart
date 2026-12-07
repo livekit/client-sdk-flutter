@@ -17,6 +17,7 @@ import 'dart:collection';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 
+import 'package:collection/collection.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:fixnum/fixnum.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
@@ -127,7 +128,7 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
       _connectivityResult = await Connectivity().checkConnectivity();
       await _connectivitySubscription?.cancel();
       _connectivitySubscription = Connectivity().onConnectivityChanged.listen((List<ConnectivityResult> result) {
-        if (_connectivityResult != result) {
+        if (!connectivityResultsEqual(_connectivityResult, result)) {
           if (result.contains(ConnectivityResult.none)) {
             logger.warning('lost connectivity');
           } else {
@@ -771,3 +772,11 @@ extension SignalClientInternalMethods on SignalClient {
   @internal
   void clearQueue() => _queue.clear();
 }
+
+/// Whether two connectivity results name the same network types.
+///
+/// The plugin returns a new list on each call, so comparing the lists with
+/// `==` never finds two results equal.
+@internal
+bool connectivityResultsEqual(List<ConnectivityResult> a, List<ConnectivityResult> b) =>
+    const SetEquality<ConnectivityResult>().equals(a.toSet(), b.toSet());

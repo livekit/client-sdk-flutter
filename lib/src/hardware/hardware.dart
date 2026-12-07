@@ -32,10 +32,14 @@ class MediaDevice {
   final String? groupId;
 
   @override
-  bool operator ==(covariant MediaDevice other) {
+  bool operator ==(Object other) {
     if (identical(this, other)) return true;
 
-    return other.deviceId == deviceId && other.kind == kind && other.label == label && other.groupId == groupId;
+    return other is MediaDevice &&
+        other.deviceId == deviceId &&
+        other.kind == kind &&
+        other.label == label &&
+        other.groupId == groupId;
   }
 
   @override
