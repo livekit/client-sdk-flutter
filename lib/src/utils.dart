@@ -171,7 +171,7 @@ class Utils {
         return lk_models.ClientInfo(
           os: 'linux',
           osVersion: info.versionId,
-          deviceModel: info.machineId,
+          // machineId is a unique id of the installation, not a model, so it is not sent
         );
 
       default:
