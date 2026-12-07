@@ -16,8 +16,12 @@
 
 package io.livekit.plugin
 
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 
 class FFTAudioAnalyzerTest {
     @Test
@@ -33,5 +37,90 @@ class FFTAudioAnalyzerTest {
                 analyzer.configure(format)
             }
         }
+    }
+
+    @Test
+    fun accumulatesNormalizedMonoSamplesFromHeapAndDirectBuffers() {
+        val samples = shortArrayOf(Short.MIN_VALUE, 0, Short.MAX_VALUE)
+
+        for (buffer in listOf(bufferOf(samples), bufferOf(samples, direct = true))) {
+            val windows = mutableListOf<FloatArray>()
+            PcmAccumulator(samples.size).queueInput(buffer, channels = 1) { windows += it.copyOf() }
+
+            assertEquals(1, windows.size)
+            assertEquals(Short.MIN_VALUE.toFloat() / Short.MAX_VALUE, windows.single()[0])
+            assertEquals(0f, windows.single()[1])
+            assertTrue(windows.single()[2] in 0.9999f..1f)
+            assertEquals(0, buffer.position())
+            assertEquals(buffer.limit(), buffer.capacity())
+        }
+    }
+
+    @Test
+    fun respectsOffsetAndLimitAndUsesFirstStereoChannel() {
+        val buffer = bufferOf(shortArrayOf(111, 1000, -222, -2000, 333, 3000))
+        buffer.position(2)
+        buffer.limit(10)
+        val windows = mutableListOf<FloatArray>()
+
+        PcmAccumulator(2).queueInput(buffer, channels = 2) { windows += it.copyOf() }
+
+        assertEquals(listOf(1000 / 32767f, -2000 / 32767f), windows.single().toList())
+        assertEquals(2, buffer.position())
+        assertEquals(10, buffer.limit())
+    }
+
+    @Test
+    fun carriesPartialWindowsAndEmitsMultipleWindows() {
+        val accumulator = PcmAccumulator(3)
+        val windows = mutableListOf<FloatArray>()
+        accumulator.queueInput(bufferOf(shortArrayOf(1, 2)), 1) { windows += it.copyOf() }
+        assertTrue(windows.isEmpty())
+        accumulator.queueInput(bufferOf(shortArrayOf(3, 4, 5, 6, 7)), 1) { windows += it.copyOf() }
+
+        assertEquals(listOf(listOf(1, 2, 3), listOf(4, 5, 6)), windows.map { window ->
+            window.map { (it * 32767).toInt() }
+        })
+    }
+
+    @Test
+    fun discardsIncompleteFrames() {
+        val accumulator = PcmAccumulator(2)
+        val windows = mutableListOf<FloatArray>()
+        accumulator.queueInput(bufferOf(shortArrayOf(10, 20, 30)), 2) { windows += it.copyOf() }
+        accumulator.queueInput(bufferOf(shortArrayOf(40, 50)), 2) { windows += it.copyOf() }
+
+        assertEquals(listOf(10, 40), windows.single().map { (it * 32767).toInt() })
+    }
+
+    @Test
+    fun resetDiscardsPartialWindow() {
+        val accumulator = PcmAccumulator(2)
+        val windows = mutableListOf<FloatArray>()
+        accumulator.queueInput(bufferOf(shortArrayOf(10)), 1) { windows += it.copyOf() }
+        accumulator.reset()
+        accumulator.queueInput(bufferOf(shortArrayOf(20, 30)), 1) { windows += it.copyOf() }
+
+        assertEquals(listOf(20, 30), windows.single().map { (it * 32767).toInt() })
+    }
+
+    @Test
+    fun throwingWindowCallbackDoesNotRetainEmittedWindow() {
+        val accumulator = PcmAccumulator(2)
+        assertFailsWith<IllegalStateException> {
+            accumulator.queueInput(bufferOf(shortArrayOf(1, 2)), 1) { throw IllegalStateException() }
+        }
+        val windows = mutableListOf<FloatArray>()
+        accumulator.queueInput(bufferOf(shortArrayOf(3, 4)), 1) { windows += it.copyOf() }
+
+        assertEquals(listOf(3, 4), windows.single().map { (it * 32767).toInt() })
+    }
+
+    private fun bufferOf(samples: ShortArray, direct: Boolean = false): ByteBuffer {
+        val buffer = (if (direct) ByteBuffer.allocateDirect(samples.size * 2) else ByteBuffer.allocate(samples.size * 2))
+            .order(ByteOrder.nativeOrder())
+        samples.forEach(buffer::putShort)
+        buffer.flip()
+        return buffer
     }
 }

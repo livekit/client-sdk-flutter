@@ -47,23 +47,20 @@ import java.nio.ByteOrder
 /**
  * A Fast Fourier Transform analyzer for audio bytes.
  *
- * Use [queueInput] to add audio bytes, and collect on [fftFlow]
- * to receive the analyzed frequencies.
+ * Use [queueInput] to add audio bytes and [fft] to read the analyzed frequencies.
  */
 class FFTAudioAnalyzer {
 
     companion object {
         const val SAMPLE_SIZE = 512
-        private const val SHORT_SIZE = 2
     }
 
     private var noise: Noise? = null
     private var inputAudioFormat: AudioFormat? = null
-    private var sampleCount = 0
-    private val src = FloatArray(SAMPLE_SIZE)
+    private val accumulator = PcmAccumulator(SAMPLE_SIZE)
 
     /**
-     * A flow of frequencies for the audio bytes given through [queueInput].
+     * The latest frequencies for the audio bytes given through [queueInput].
      */
     @Volatile
     var fft: FloatArray? = null
@@ -79,7 +76,7 @@ class FFTAudioAnalyzer {
         noise?.close()
         noise = newNoise
         this.inputAudioFormat = inputAudioFormat
-        sampleCount = 0
+        accumulator.reset()
         fft = null
     }
 
@@ -88,7 +85,7 @@ class FFTAudioAnalyzer {
         noise?.close()
         noise = null
         inputAudioFormat = null
-        sampleCount = 0
+        accumulator.reset()
         fft = null
     }
 
@@ -99,19 +96,31 @@ class FFTAudioAnalyzer {
     fun queueInput(inputBuffer: ByteBuffer) {
         val format = inputAudioFormat ?: return
         val analyzer = noise ?: return
-        val frameSize = SHORT_SIZE * format.numberOfChannels
-        val frameCount = (inputBuffer.limit() - inputBuffer.position()) / frameSize
-        val inputSamples = inputBuffer.duplicate().order(ByteOrder.nativeOrder())
-        var position = inputBuffer.position()
+        accumulator.queueInput(inputBuffer, format.numberOfChannels) { samples ->
+            fft = analyzer.fft(samples, FloatArray(SAMPLE_SIZE + 2))
+        }
+    }
+}
 
+internal class PcmAccumulator(size: Int) {
+    private val samples = FloatArray(size)
+    private var sampleCount = 0
+
+    fun reset() {
+        sampleCount = 0
+    }
+
+    fun queueInput(input: ByteBuffer, channels: Int, onWindow: (FloatArray) -> Unit) {
+        val frameSize = 2 * channels
+        val frameCount = input.remaining() / frameSize
+        val buffer = input.duplicate().order(ByteOrder.nativeOrder())
+        var position = input.position()
         repeat(frameCount) {
-            val sample = inputSamples.getShort(position)
-            src[sampleCount++] = sample.toFloat() / Short.MAX_VALUE
+            samples[sampleCount++] = buffer.getShort(position).toFloat() / Short.MAX_VALUE
             position += frameSize
-
-            if (sampleCount == SAMPLE_SIZE) {
-                fft = analyzer.fft(src, FloatArray(SAMPLE_SIZE + 2))
+            if (sampleCount == samples.size) {
                 sampleCount = 0
+                onWindow(samples)
             }
         }
     }
