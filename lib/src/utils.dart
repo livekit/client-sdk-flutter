@@ -41,6 +41,17 @@ import 'types/video_dimensions.dart';
 import 'types/video_encoding.dart';
 import 'types/video_parameters.dart';
 
+extension IterableSameElements<T> on Iterable<T> {
+  /// Whether this and [other] hold the same elements, ignoring order and
+  /// repeats. Elements are compared with their own ==, so two separate lists
+  /// with equal elements match, which == on the lists does not do.
+  bool hasSameElements(Iterable<T> other) {
+    final mine = toSet();
+    final theirs = other.toSet();
+    return mine.length == theirs.length && mine.containsAll(theirs);
+  }
+}
+
 extension UriExt on Uri {
   @internal
   bool get isSecureScheme => ['https', 'wss'].contains(scheme);
