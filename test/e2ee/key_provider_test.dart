@@ -21,8 +21,8 @@ import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:livekit_client/livekit_client.dart';
 import '../mock/e2ee_fake_manager.dart';
 
-BaseKeyProvider _keyProvider({required bool sharedKey, int keyRingSize = 16}) => BaseKeyProvider(
-  TestKeyProvider(),
+BaseKeyProvider _keyProvider({required bool sharedKey, int keyRingSize = 16, rtc.KeyProvider? ring}) => BaseKeyProvider(
+  ring ?? TestKeyProvider(),
   rtc.KeyProviderOptions(
     sharedKey: sharedKey,
     ratchetSalt: Uint8List(16),
@@ -107,7 +107,7 @@ void main() {
 
     test('run only after the key ring holds the key', () async {
       final ring = _SlowKeyProvider();
-      final keyProvider = BaseKeyProvider(ring, _options(sharedKey: true));
+      final keyProvider = _keyProvider(sharedKey: true, ring: ring);
       var calls = 0;
       _listen(keyProvider, (_) async => calls++);
       final pending = keyProvider.setSharedKey('key', keyIndex: 5);
@@ -143,7 +143,7 @@ void main() {
   group('overlapping index changes', () {
     test('an older setSharedKey that finishes last does not undo a newer one', () async {
       final ring = _SlowKeyProvider();
-      final keyProvider = BaseKeyProvider(ring, _options(sharedKey: true));
+      final keyProvider = _keyProvider(sharedKey: true, ring: ring);
       final older = keyProvider.setSharedKey('k1', keyIndex: 1);
       final newer = keyProvider.setSharedKey('k2', keyIndex: 2);
       ring.finish(1); // the newer write lands first
@@ -155,7 +155,7 @@ void main() {
 
     test('a setSharedKey still in flight does not undo a later setCurrentKeyIndex', () async {
       final ring = _SlowKeyProvider();
-      final keyProvider = BaseKeyProvider(ring, _options(sharedKey: true));
+      final keyProvider = _keyProvider(sharedKey: true, ring: ring);
       final pending = keyProvider.setSharedKey('k1', keyIndex: 1);
       await keyProvider.setCurrentKeyIndex(2, participantId: 'alice');
       ring.finish(0);
@@ -227,15 +227,6 @@ void main() {
   });
 }
 
-rtc.KeyProviderOptions _options({required bool sharedKey}) => rtc.KeyProviderOptions(
-  sharedKey: sharedKey,
-  ratchetSalt: Uint8List(16),
-  ratchetWindowSize: 16,
-  keyRingSize: 16,
-  failureTolerance: -1,
-  discardFrameWhenCryptorNotReady: false,
-);
-
 /// A key ring whose shared key writes finish only when the test says so.
 class _SlowKeyProvider extends TestKeyProvider {
   final List<Completer<void>> _writes = [];
@@ -250,10 +241,8 @@ class _SlowKeyProvider extends TestKeyProvider {
   }
 }
 
-// The key provider holds listeners weakly, so the tests keep them alive.
-final _heldListeners = <Object>[];
-
+// The tear-down keeps the weakly held listener alive for the test.
 void _listen(BaseKeyProvider keyProvider, Future<void> Function(String? participantId) listener) {
-  _heldListeners.add(listener);
   keyProvider.addKeyIndexListener(listener);
+  addTearDown(() => keyProvider.removeKeyIndexListener(listener));
 }
