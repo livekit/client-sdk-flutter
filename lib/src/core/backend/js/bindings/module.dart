@@ -19,6 +19,7 @@ import 'dart:ui_web' as ui_web;
 import 'package:web/web.dart' as web;
 
 import '../../../../livekit.dart' show LiveKitClient;
+import 'data_stream.dart';
 import 'e2ee.dart';
 import 'options.dart';
 import 'room.dart';
@@ -68,6 +69,10 @@ extension type JsLiveKitModule._(JSObject _) implements JSObject {
   JsBaseKeyProvider createKeyProvider(JsKeyProviderOptions options) =>
       baseKeyProviderClass.callAsConstructor<JsBaseKeyProvider>(options);
 }
+
+/// Starts iterating [reader], as for await does.
+JsAsyncIterator asyncIteratorOf(JsStreamReader reader) =>
+    reader.callMethod<JsAsyncIterator>(((globalContext['Symbol'] as JSObject)['asyncIterator'])!);
 
 /// Loads livekit-client once per page.
 abstract final class LiveKitJs {

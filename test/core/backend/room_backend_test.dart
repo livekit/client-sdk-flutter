@@ -24,6 +24,7 @@ import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/core/backend/backend.dart';
 import 'package:livekit_client/src/core/backend/room_backend.dart';
 import 'package:livekit_client/src/core/backend/room_backend_event.dart';
+import 'package:livekit_client/src/data_stream/data_streams.dart';
 import 'package:livekit_client/src/internal/events.dart';
 import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
 import '../../mock/fake_room_backend.dart';
@@ -385,4 +386,59 @@ void main() {
       );
     });
   });
+
+  test('a backend with data streams replaces the room\'s own', () async {
+    final streams = _RecordingDataStreams();
+    debugRoomBackendFactory = (sink) => backend = FakeRoomBackend(sink)
+      ..supportedFeatures = {RoomBackendFeature.rpc, RoomBackendFeature.dataStreams}
+      ..dataStreams = streams;
+    final streamsRoom = Room();
+    addTearDown(streamsRoom.dispose);
+    expect(streamsRoom.dataStreams, same(streams));
+
+    streamsRoom.registerTextStreamHandler('chat', (_, _) {});
+    await streamsRoom.connect('ws://example', 'token');
+    await streamsRoom.localParticipant!.sendText('hi', options: SendTextOptions(topic: 'chat'));
+    expect(streams.calls, ['registerTextStreamHandler chat', 'sendText chat']);
+  });
+}
+
+/// Records the calls Room makes, only the ones the test needs.
+class _RecordingDataStreams implements DataStreams {
+  final List<String> calls = [];
+  final Map<String, TextStreamHandler> _textStreamHandlers = {};
+
+  @override
+  Map<String, TextStreamHandler> get textStreamHandlers => _textStreamHandlers;
+
+  @override
+  void registerTextStreamHandler(String topic, TextStreamHandler callback) {
+    calls.add('registerTextStreamHandler $topic');
+    _textStreamHandlers[topic] = callback;
+  }
+
+  @override
+  Future<TextStreamInfo> sendText(String text, SendTextOptions? options) async {
+    calls.add('sendText ${options?.topic}');
+    return TextStreamInfo(
+      id: 'id',
+      mimeType: 'text/plain',
+      topic: options?.topic ?? '',
+      timestamp: 0,
+      size: text.length,
+      sendingParticipantIdentity: '',
+    );
+  }
+
+  @override
+  Future<void> reset() async {}
+
+  @override
+  Future<void> dispose() async {}
+
+  @override
+  Future<void> closeStreamsFrom(String identity) async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

@@ -15,6 +15,7 @@
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:meta/meta.dart';
 
+import '../../data_stream/data_streams.dart';
 import '../../options.dart';
 import '../../proto/livekit_models.pb.dart' as lk_models;
 import '../../proto/livekit_rtc.pb.dart' as lk_rtc;
@@ -47,6 +48,10 @@ abstract class RoomBackend {
   /// The optional features this backend implements. [Room.requireFeature]
   /// throws for the others.
   Set<RoomBackendFeature> get supportedFeatures;
+
+  /// The data streams [Room] uses for its lifetime instead of its own. Set
+  /// when [supportedFeatures] has [RoomBackendFeature.dataStreams].
+  DataStreams? get dataStreams;
 
   /// Current state of the session.
   ConnectionState get connectionState;

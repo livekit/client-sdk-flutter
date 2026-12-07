@@ -14,6 +14,7 @@
 
 // Typed bindings for the parts of livekit-client the web backend uses.
 
+export 'bindings/data_stream.dart';
 export 'bindings/e2ee.dart';
 export 'bindings/errors.dart';
 export 'bindings/js_map.dart';

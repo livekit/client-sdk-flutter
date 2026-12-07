@@ -16,6 +16,7 @@ import 'dart:js_interop';
 
 import 'package:web/web.dart' as web;
 
+import 'data_stream.dart';
 import 'js_map.dart';
 import 'options.dart';
 import 'proto.dart';
@@ -50,4 +51,9 @@ extension type JsLocalParticipant._(JSObject _) implements JsParticipant {
 
   /// Rejects with a JsRpcError.
   external JSPromise<JSString> performRpc(JsPerformRpcParams params);
+
+  external JSPromise<JsTextStreamInfo> sendText(String text, JsSendTextOptions options);
+  external JSPromise<JsByteStreamInfo> sendBytes(JSUint8Array bytes, JsSendBytesOptions options);
+  external JSPromise<JsStreamWriter> streamText(JsStreamTextOptions options);
+  external JSPromise<JsStreamWriter> streamBytes(JsStreamBytesOptions options);
 }

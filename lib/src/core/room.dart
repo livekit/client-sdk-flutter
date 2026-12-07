@@ -232,7 +232,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     _backend = createPlatformRoomBackend(_backendEvents.add);
 
     //
-    dataStreams = createDataStreams(this);
+    dataStreams = _backend?.dataStreams ?? createDataStreams(this);
 
     _engineListener = this.engine.createListener();
     _setUpEngineListeners();

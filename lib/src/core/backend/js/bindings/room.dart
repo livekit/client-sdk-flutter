@@ -50,6 +50,13 @@ extension type JsRoom._(JSObject _) implements JSObject {
   external void registerRpcMethod(String method, JSFunction handler);
   external void unregisterRpcMethod(String method);
 
+  /// Throw if [topic] already has a handler. [handler] takes a
+  /// JsStreamReader and a JsStreamSender.
+  external void registerTextStreamHandler(String topic, JSFunction handler);
+  external void unregisterTextStreamHandler(String topic);
+  external void registerByteStreamHandler(String topic, JSFunction handler);
+  external void unregisterByteStreamHandler(String topic);
+
   /// Disconnects if needed and releases what the room's extensions hold, the
   /// E2EE worker among them.
   external JSPromise<JSAny?> dispose();

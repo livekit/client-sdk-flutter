@@ -33,6 +33,7 @@ import '../../../types/rpc.dart';
 import '../room_backend.dart';
 import '../room_backend_event.dart';
 import 'convert.dart';
+import 'js_data_streams.dart';
 import 'js_event_bridge.dart';
 import 'js_key_provider.dart';
 import 'livekit_js.dart';
@@ -56,6 +57,9 @@ class JsRoomBackend implements RoomBackend {
 
   /// The app's RPC handlers. They outlive a room, each new room gets them.
   final Map<String, RpcRequestHandler> _rpcHandlers = {};
+
+  @override
+  late final JsDataStreams dataStreams = JsDataStreams(_requireRoom);
 
   /// The app's key provider and where it sends its keys, while a room with
   /// encryption exists.
@@ -89,7 +93,11 @@ class JsRoomBackend implements RoomBackend {
   String get name => 'the livekit-client web backend';
 
   @override
-  Set<RoomBackendFeature> get supportedFeatures => const {RoomBackendFeature.e2ee, RoomBackendFeature.rpc};
+  Set<RoomBackendFeature> get supportedFeatures => const {
+    RoomBackendFeature.e2ee,
+    RoomBackendFeature.rpc,
+    RoomBackendFeature.dataStreams,
+  };
 
   @override
   ConnectionState get connectionState => _state;
@@ -135,6 +143,7 @@ class JsRoomBackend implements RoomBackend {
     for (final MapEntry(key: method, value: handler) in _rpcHandlers.entries) {
       room.registerRpcMethod(method, _jsRpcHandler(module, method, handler));
     }
+    dataStreams.attach(room);
     _events = JsEventBridge(
       room,
       _sink,
@@ -205,6 +214,7 @@ class JsRoomBackend implements RoomBackend {
     if (_encryption case (:final provider, :final keys)?) provider.detachBackend(keys);
     _encryption = null;
     if (_room case final room?) {
+      dataStreams.detach(room);
       // Releases the extensions, the E2EE worker among them.
       unawaited(
         room.dispose().toDart.catchError((Object error) {

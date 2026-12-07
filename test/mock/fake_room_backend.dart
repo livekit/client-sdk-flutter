@@ -17,6 +17,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/core/backend/room_backend.dart';
 import 'package:livekit_client/src/core/backend/room_backend_event.dart';
+import 'package:livekit_client/src/data_stream/data_streams.dart';
 import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
 import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
 import 'test_data.dart';
@@ -58,6 +59,9 @@ class FakeRoomBackend implements RoomBackend {
 
   @override
   String get name => 'the fake backend';
+
+  @override
+  DataStreams? dataStreams;
 
   @override
   Set<RoomBackendFeature> supportedFeatures = {};

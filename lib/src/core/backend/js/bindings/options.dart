@@ -73,6 +73,56 @@ extension type JsTrackPublishOptions._(JSObject _) implements JSObject {
   external set backupCodec(bool value);
 }
 
+extension type JsSendTextOptions._(JSObject _) implements JSObject {
+  external factory JsSendTextOptions({required bool compress});
+
+  external set topic(String value);
+  external set destinationIdentities(JSArray<JSString> value);
+  external set attributes(JSObject value);
+
+  /// Called with the progress, from 0 to 1.
+  external set onProgress(JSFunction value);
+}
+
+extension type JsSendBytesOptions._(JSObject _) implements JSObject {
+  external factory JsSendBytesOptions({required bool compress});
+
+  external set topic(String value);
+  external set name(String value);
+  external set mimeType(String value);
+  external set destinationIdentities(JSArray<JSString> value);
+  external set attributes(JSObject value);
+}
+
+extension type JsStreamTextOptions._(JSObject _) implements JSObject {
+  // An external factory without parameters would call a constructor.
+  factory JsStreamTextOptions() => JsStreamTextOptions._(JSObject());
+
+  external set topic(String value);
+  external set destinationIdentities(JSArray<JSString> value);
+  external set streamId(String value);
+  external set version(int value);
+  external set attachedStreamIds(JSArray<JSString> value);
+  external set replyToStreamId(String value);
+  external set totalSize(int value);
+
+  /// 'create', 'update', 'delete' or 'reaction'.
+  external set type(String value);
+  external set attributes(JSObject value);
+}
+
+extension type JsStreamBytesOptions._(JSObject _) implements JSObject {
+  factory JsStreamBytesOptions() => JsStreamBytesOptions._(JSObject());
+
+  external set name(String value);
+  external set mimeType(String value);
+  external set topic(String value);
+  external set destinationIdentities(JSArray<JSString> value);
+  external set attributes(JSObject value);
+  external set streamId(String value);
+  external set totalSize(int value);
+}
+
 extension type JsDataPublishOptions._(JSObject _) implements JSObject {
   external factory JsDataPublishOptions({required bool reliable});
 

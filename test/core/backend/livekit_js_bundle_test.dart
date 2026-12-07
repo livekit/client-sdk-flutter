@@ -79,7 +79,7 @@ void main() {
     final serverInfo = _externalNames(RegExp(r'extension type JsServerInfo[^}]*\}').firstMatch(room)!.group(0)!);
     final members =
         {
-            for (final file in ['participant', 'track', 'proto', 'errors', 'e2ee', 'rpc'])
+            for (final file in ['participant', 'track', 'proto', 'errors', 'e2ee', 'rpc', 'data_stream'])
               ..._externalNames(binding(file)),
             ..._externalNames(room),
           }
