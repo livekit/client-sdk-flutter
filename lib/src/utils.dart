@@ -846,41 +846,19 @@ String? buildStreamId(PublishOptions options, TrackSource source) {
   return streamId;
 }
 
-/// Compares two maps and returns the differences between them.
-/// [left] a map to compare.
-/// [right] a map to compare.
-Map mapDiff(Map left, Map right) {
-  final rightCopy = Map.of(right);
-  final diff = {};
-
-  left.forEach((leftKey, leftValue) {
-    if (!right.containsKey(leftKey)) {
-      diff[leftKey] = leftValue;
-      return;
+/// Returns the attributes that differ between [oldValues] and [newValues].
+///
+/// A key that was removed maps to an empty string, so a listener can tell a
+/// removal apart from an unchanged key.
+Map<String, String> diffAttributes(Map<String, String> oldValues, Map<String, String> newValues) {
+  final diff = <String, String>{};
+  for (final key in {...oldValues.keys, ...newValues.keys}) {
+    final newValue = newValues[key];
+    if (oldValues[key] != newValue) {
+      diff[key] = newValue ?? '';
     }
-
-    final rightValue = right[leftKey];
-
-    switch ((leftValue, rightValue)) {
-      case (Map(), Map()):
-        diff[leftKey] = mapDiff(leftValue, rightValue);
-        break;
-      case (List(), List()):
-        if (!const DeepCollectionEquality().equals(leftValue, rightValue)) {
-          diff[leftKey] = rightValue;
-        }
-        break;
-      case (_, _):
-        if (leftValue != rightValue) {
-          diff[leftKey] = rightValue;
-        }
-        break;
-    }
-
-    rightCopy.remove(leftKey);
-  });
-
-  return {...diff, ...rightCopy}..removeWhere((key, value) => (value is Map && value.isEmpty));
+  }
+  return diff;
 }
 
 int compareVersions(String v1, String v2) {

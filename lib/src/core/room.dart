@@ -543,10 +543,13 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
         'serverVersion: ${event.response.serverVersion}',
       );
 
-      _localParticipant ??= await LocalParticipant.createFromInfo(
-        room: this,
-        info: event.response.participant,
-      );
+      if (_localParticipant == null) {
+        _localParticipant = await LocalParticipant.createFromInfo(
+          room: this,
+          info: event.response.participant,
+        );
+        _localParticipant!.emitInitialState();
+      }
 
       if (engine.isFullReconnectInProgress) {
         await _localParticipant!.updateFromInfo(event.response.participant);
@@ -906,6 +909,9 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     );
 
     _remoteParticipants.set(result.participant);
+    // Emitted after registration, so a listener can find the participant in
+    // the room. The pre-connect audio buffer and the agent session rely on it.
+    result.participant.emitInitialState();
     return result;
   }
 
