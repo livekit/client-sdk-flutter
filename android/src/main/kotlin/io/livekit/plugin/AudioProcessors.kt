@@ -26,14 +26,35 @@ class AudioProcessors(
   val renderers = mutableMapOf<String, AudioRenderer>()
   val visualizers = mutableMapOf<String, Visualizer>()
 
+  internal val hasActiveProcessors: Boolean
+    get() = renderers.isNotEmpty() || visualizers.isNotEmpty()
+
+  internal fun canUseTrack(candidate: LKAudioTrack): Boolean =
+    track.isSameTrack(candidate) || !hasActiveProcessors
+
   /**
    * Clean up all processors and release resources
    */
   fun cleanup() {
-    renderers.values.forEach { it.detach() }
+    val activeRenderers = renderers.values.toList()
+    val activeVisualizers = visualizers.values.toList()
     renderers.clear()
-
-    visualizers.values.forEach { it.stop() }
     visualizers.clear()
+    var failure: Throwable? = null
+    activeRenderers.forEach { renderer ->
+      try {
+        renderer.detach()
+      } catch (error: Throwable) {
+        if (failure == null) failure = error
+      }
+    }
+    activeVisualizers.forEach { visualizer ->
+      try {
+        visualizer.stop()
+      } catch (error: Throwable) {
+        if (failure == null) failure = error
+      }
+    }
+    failure?.let { throw it }
   }
 }

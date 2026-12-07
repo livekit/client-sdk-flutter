@@ -25,4 +25,6 @@ interface LKAudioTrack {
     fun removeSink(sink: AudioTrackSink)
 
     fun id(): String
+
+    fun isSameTrack(other: LKAudioTrack): Boolean
 }
