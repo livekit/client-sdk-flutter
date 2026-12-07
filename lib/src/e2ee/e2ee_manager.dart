@@ -32,6 +32,12 @@ import 'options.dart';
 class E2EEManager {
   Room? _room;
   final Map<Map<String, String>, FrameCryptor> _frameCryptors = {};
+  // Cryptors of the tracks the local participant publishes. They follow the
+  // key provider's index for the local participant.
+  final Set<FrameCryptor> _localSenders = {};
+  // The key provider holds its listeners weakly, so this manager keeps the
+  // one it registers. A tear-off is a new object each time.
+  late final Future<void> Function(String? participantId) _keyIndexListener = _onKeyIndexChanged;
   final BaseKeyProvider _keyProvider;
   final Algorithm _algorithm = Algorithm.kAesGcm;
   DataPacketCryptor? _dataPacketCryptor;
@@ -47,6 +53,16 @@ class E2EEManager {
     if (_room != room) {
       await _cleanUp();
       _room = room;
+      _keyProvider.addKeyIndexListener(_keyIndexListener);
+      // Nothing else tears this manager down when the room goes away. A room
+      // that is only disconnected and dropped is covered by the key provider
+      // holding the listener weakly.
+      room.onDispose(() async {
+        if (_room == room) {
+          _keyProvider.removeKeyIndexListener(_keyIndexListener);
+          _localSenders.clear();
+        }
+      });
       _listener = _room!.createListener();
       _listener!
         ..on<LocalTrackPublishedEvent>((event) async {
@@ -81,6 +97,7 @@ class E2EEManager {
           for (var key in _frameCryptors.keys.toList()) {
             if (key.keys.first == event.participant.identity && key.values.first == event.publication.sid) {
               final frameCryptor = _frameCryptors.remove(key);
+              _localSenders.remove(frameCryptor);
               await frameCryptor?.setEnabled(false);
               await frameCryptor?.dispose();
             }
@@ -141,6 +158,7 @@ class E2EEManager {
   }
 
   Future<void> _cleanUp() async {
+    _keyProvider.removeKeyIndexListener(_keyIndexListener);
     await _listener?.cancelAll();
     await _listener?.dispose();
     _listener = null;
@@ -148,6 +166,7 @@ class E2EEManager {
       await frameCryptor.dispose();
     }
     _frameCryptors.clear();
+    _localSenders.clear();
 
     await _dataPacketCryptor?.dispose();
     _dataPacketCryptor = null;
@@ -165,6 +184,7 @@ class E2EEManager {
       keyProvider: _keyProvider.keyProvider,
     );
     _frameCryptors[{identity: sid}] = frameCryptor;
+    _localSenders.add(frameCryptor);
     await frameCryptor.setEnabled(_enabled);
     logger.info('_addRtpSender, setKeyIndex: ${_keyProvider.getLatestIndex(identity)}');
     await frameCryptor.setKeyIndex(_keyProvider.getLatestIndex(identity));
@@ -187,6 +207,30 @@ class E2EEManager {
     logger.info('_addRtpReceiver, setKeyIndex: ${_keyProvider.getLatestIndex(identity)}');
     await frameCryptor.setKeyIndex(_keyProvider.getLatestIndex(identity));
     return frameCryptor;
+  }
+
+  /// Moves the local participant's sender cryptors to the index the key
+  /// provider now holds for it. A key set for another participant does not
+  /// change what the local participant encrypts with.
+  Future<void> _onKeyIndexChanged(String? participantId) async {
+    final identity = _room?.localParticipant?.identity;
+    if (identity == null || (participantId != null && participantId != identity)) {
+      return;
+    }
+    for (final frameCryptor in _localSenders.toList()) {
+      // Skip a cryptor whose track was unpublished while this loop waited.
+      if (!_localSenders.contains(frameCryptor)) {
+        continue;
+      }
+      // Read the index for every cryptor, not once for the loop, so a
+      // rotation that lands while this one is still moving cryptors wins.
+      final keyIndex = _keyProvider.getLatestIndex(identity);
+      try {
+        await frameCryptor.setKeyIndex(keyIndex);
+      } catch (error) {
+        logger.warning('failed to move a sender frame cryptor to key index $keyIndex: $error');
+      }
+    }
   }
 
   /// Enable/Disable frame crypto for the sender and receiver.
