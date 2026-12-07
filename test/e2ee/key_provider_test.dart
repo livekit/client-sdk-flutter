@@ -161,12 +161,69 @@ void main() {
       expect(keyProvider.getLatestIndex('alice'), 2);
     });
 
+    test('a setSharedKey still in flight does not undo a later setCurrentKeyIndex', () async {
+      final ring = _SlowKeyProvider();
+      final keyProvider = BaseKeyProvider(ring, _options(sharedKey: true));
+      final pending = keyProvider.setSharedKey('k1', keyIndex: 1);
+      await keyProvider.setCurrentKeyIndex(2, participantId: 'alice');
+      ring.finish(0);
+      await pending;
+      expect(keyProvider.getLatestIndex('alice'), 2);
+    });
+
     test('a key the key ring did not take does not move the index', () async {
       final keyProvider = BaseKeyProvider(_RejectingKeyProvider(), _options(sharedKey: false));
       var calls = 0;
       _listen(keyProvider, (_) async => calls++);
       await keyProvider.setKey('key', participantId: 'alice', keyIndex: 3);
       expect(keyProvider.getLatestIndex('alice'), 0);
+      expect(calls, 0);
+    });
+  });
+
+  group('setCurrentKeyIndex', () {
+    test('moves the shared index for every participant and notifies', () async {
+      final keyProvider = _keyProvider(sharedKey: true);
+      final calls = <String?>[];
+      _listen(keyProvider, (participantId) async => calls.add(participantId));
+      await keyProvider.setCurrentKeyIndex(4, participantId: 'alice');
+      expect(keyProvider.getLatestIndex('alice'), 4);
+      expect(keyProvider.getLatestIndex('bob'), 4);
+      expect(calls, [null]);
+    });
+
+    test('moves only that participant in per-participant mode', () async {
+      final keyProvider = _keyProvider(sharedKey: false);
+      final calls = <String?>[];
+      _listen(keyProvider, (participantId) async => calls.add(participantId));
+      await keyProvider.setCurrentKeyIndex(4, participantId: 'alice');
+      expect(keyProvider.getLatestIndex('alice'), 4);
+      expect(keyProvider.getLatestIndex('bob'), 0);
+      expect(calls, ['alice']);
+    });
+
+    test('records the shared index without a participant', () async {
+      final keyProvider = _keyProvider(sharedKey: true);
+      await keyProvider.setCurrentKeyIndex(6);
+      expect(keyProvider.getLatestIndex('alice'), 6);
+    });
+
+    test('does nothing without a participant in per-participant mode', () async {
+      final keyProvider = _keyProvider(sharedKey: false);
+      var calls = 0;
+      _listen(keyProvider, (_) async => calls++);
+      await keyProvider.setCurrentKeyIndex(6);
+      expect(calls, 0);
+    });
+
+    test('wraps to the key ring and ignores a negative index', () async {
+      final keyProvider = _keyProvider(sharedKey: true);
+      await keyProvider.setCurrentKeyIndex(17, participantId: 'alice');
+      expect(keyProvider.getLatestIndex('alice'), 1);
+      var calls = 0;
+      _listen(keyProvider, (_) async => calls++);
+      await keyProvider.setCurrentKeyIndex(-1, participantId: 'alice');
+      expect(keyProvider.getLatestIndex('alice'), 1);
       expect(calls, 0);
     });
   });

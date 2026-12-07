@@ -248,8 +248,20 @@ class E2EEManager {
   /// @param keyIndex the key index to set
   /// @param participantIdentity the identity of the participant,
   /// if null, use local participant.
+  ///
+  /// For the local participant the index is recorded in the key provider, so
+  /// tracks published later and encrypted data packets use it too. It is
+  /// wrapped to the key ring size, and a negative index changes nothing.
   Future<void> setKeyIndex(int keyIndex, {String? participantIdentity}) async {
-    participantIdentity ??= _room?.localParticipant?.identity;
+    final localIdentity = _room?.localParticipant?.identity;
+    participantIdentity ??= localIdentity;
+    if (participantIdentity == localIdentity) {
+      // Both are null before the room joins or after it disconnects. The
+      // index is still recorded for the shared key then. The key provider's
+      // listener, _onKeyIndexChanged, moves the live sender cryptors.
+      await _keyProvider.setCurrentKeyIndex(keyIndex, participantId: participantIdentity);
+      return;
+    }
     for (var item in _frameCryptors.entries.toList()) {
       if (item.key.keys.first == participantIdentity) {
         await item.value.setKeyIndex(keyIndex);

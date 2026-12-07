@@ -167,6 +167,23 @@ class BaseKeyProvider implements KeyProvider {
     return keyIndex % ringSize;
   }
 
+  /// Moves the index [participantId] encrypts with, or the shared key index
+  /// in shared key mode, to the key ring slot [keyIndex] lands in, without
+  /// setting a key. A negative index changes nothing, and so does a null
+  /// [participantId] in per-participant mode.
+  @internal
+  Future<void> setCurrentKeyIndex(int keyIndex, {String? participantId}) async {
+    final slot = _ringIndex(keyIndex);
+    if (slot == null) {
+      return;
+    }
+    if (options.sharedKey) {
+      await _recordKeyIndex(null, slot, ++_keyIndexSequence);
+    } else if (participantId != null) {
+      await _recordKeyIndex(participantId, slot, ++_keyIndexSequence);
+    }
+  }
+
   @override
   Future<Uint8List> ratchetSharedKey({int? keyIndex}) async {
     if (_sharedKey == null) {
