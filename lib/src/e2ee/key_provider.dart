@@ -55,14 +55,7 @@ class BaseKeyProvider implements KeyProvider {
   final Map<String, int> _latestSetIndex = {};
   int _latestSharedIndex = 0;
   final Map<String, Map<int, Uint8List>> _keys = {};
-  // Held weakly: a room's E2EEManager registers here, and the key provider
-  // can outlive the room when an app reuses it across rooms.
   final List<WeakReference<Future<void> Function(String? participantId)>> _keyIndexListeners = [];
-  // Index changes apply in the order they were asked for, not the order
-  // their key ring writes finish, so an older call that finishes late does
-  // not undo a newer one. Keyed by participant, null for the shared key.
-  int _keyIndexSequence = 0;
-  final Map<String?, int> _appliedKeyIndexSequence = {};
 
   int getLatestIndex(String participantId) {
     if (options.sharedKey) {
@@ -79,13 +72,11 @@ class BaseKeyProvider implements KeyProvider {
 
   Uint8List? get sharedKey => _sharedKey;
 
-  /// Registers [listener] to run after the index a participant encrypts
-  /// with is set. It gets the participant, or null when the shared key index
-  /// changed, which applies to every participant. A listener registered
-  /// twice runs once.
+  /// Registers [listener] to run after the index a participant encrypts with
+  /// is set, with that participant or null for the shared key.
   ///
-  /// The key provider only holds [listener] weakly, so the caller must keep a
-  /// reference to it for as long as it should run.
+  /// Held weakly, since the key provider can outlive the room whose
+  /// E2EEManager registered it. The caller must keep a reference.
   @internal
   void addKeyIndexListener(Future<void> Function(String? participantId) listener) {
     _keyIndexListeners.removeWhere((ref) => ref.target == null);
@@ -99,16 +90,7 @@ class BaseKeyProvider implements KeyProvider {
     _keyIndexListeners.removeWhere((ref) => ref.target == null || ref.target == listener);
   }
 
-  Future<void> _recordKeyIndex(String? participantId, int slot, int sequence) async {
-    if (sequence < (_appliedKeyIndexSequence[participantId] ?? 0)) {
-      return;
-    }
-    _appliedKeyIndexSequence[participantId] = sequence;
-    if (participantId == null) {
-      _latestSharedIndex = slot;
-    } else {
-      _latestSetIndex[participantId] = slot;
-    }
+  Future<void> _notifyKeyIndexChanged(String? participantId) async {
     for (final ref in _keyIndexListeners.toList()) {
       await ref.target?.call(participantId);
     }
@@ -142,13 +124,11 @@ class BaseKeyProvider implements KeyProvider {
   Future<void> setSharedKey(String key, {int? keyIndex}) async {
     _sharedKey = Uint8List.fromList(key.codeUnits);
     final index = keyIndex ?? 0;
-    final sequence = ++_keyIndexSequence;
+    _latestSharedIndex = _ringIndex(index) ?? _latestSharedIndex;
     await _keyProvider.setSharedKey(key: _sharedKey!, index: index);
-    // Recorded once the key ring holds the key, so nothing encrypts at the
-    // new index before its key is there.
-    final slot = _ringIndex(index);
-    if (slot != null) {
-      await _recordKeyIndex(null, slot, sequence);
+    // Live senders move only once the key ring holds the key.
+    if (index >= 0) {
+      await _notifyKeyIndexChanged(null);
     }
   }
 
@@ -168,9 +148,8 @@ class BaseKeyProvider implements KeyProvider {
   }
 
   /// Moves the index [participantId] encrypts with, or the shared key index
-  /// in shared key mode, to the key ring slot [keyIndex] lands in, without
-  /// setting a key. A negative index changes nothing, and so does a null
-  /// [participantId] in per-participant mode.
+  /// in shared key mode, without setting a key. A negative index, or a null
+  /// [participantId] in per-participant mode, changes nothing.
   @internal
   Future<void> setCurrentKeyIndex(int keyIndex, {String? participantId}) async {
     final slot = _ringIndex(keyIndex);
@@ -178,9 +157,11 @@ class BaseKeyProvider implements KeyProvider {
       return;
     }
     if (options.sharedKey) {
-      await _recordKeyIndex(null, slot, ++_keyIndexSequence);
+      _latestSharedIndex = slot;
+      await _notifyKeyIndexChanged(null);
     } else if (participantId != null) {
-      await _recordKeyIndex(participantId, slot, ++_keyIndexSequence);
+      _latestSetIndex[participantId] = slot;
+      await _notifyKeyIndexChanged(participantId);
     }
   }
 
@@ -233,19 +214,17 @@ class BaseKeyProvider implements KeyProvider {
     }
     logger.info('_setKey for ${keyInfo.participantId}, idx: ${keyInfo.keyIndex}');
     _keys[keyInfo.participantId]![keyInfo.keyIndex] = keyInfo.key;
-    final sequence = ++_keyIndexSequence;
-    final installed = await _keyProvider.setKey(
+    final index = _ringIndex(keyInfo.keyIndex);
+    if (index != null) {
+      _latestSetIndex[keyInfo.participantId] = index;
+    }
+    await _keyProvider.setKey(
       participantId: keyInfo.participantId,
       index: keyInfo.keyIndex,
       key: keyInfo.key,
     );
-    if (!installed) {
-      logger.warning('the key ring did not take the key for ${keyInfo.participantId} at index ${keyInfo.keyIndex}');
-      return;
-    }
-    final slot = _ringIndex(keyInfo.keyIndex);
-    if (slot != null) {
-      await _recordKeyIndex(keyInfo.participantId, slot, sequence);
+    if (index != null) {
+      await _notifyKeyIndexChanged(keyInfo.participantId);
     }
   }
 

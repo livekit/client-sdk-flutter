@@ -106,24 +106,16 @@ void main() {
     });
 
     test('run only after the key ring holds the key', () async {
-      final ring = TestKeyProvider();
-      final keyProvider = BaseKeyProvider(
-        ring,
-        rtc.KeyProviderOptions(
-          sharedKey: true,
-          ratchetSalt: Uint8List(16),
-          ratchetWindowSize: 16,
-          keyRingSize: 16,
-          failureTolerance: -1,
-          discardFrameWhenCryptorNotReady: false,
-        ),
-      );
-      Uint8List? keyWhenNotified;
-      _listen(keyProvider, (_) async {
-        keyWhenNotified = await ring.exportSharedKey(index: 5);
-      });
-      await keyProvider.setSharedKey('key', keyIndex: 5);
-      expect(keyWhenNotified, Uint8List.fromList('key'.codeUnits));
+      final ring = _SlowKeyProvider();
+      final keyProvider = BaseKeyProvider(ring, _options(sharedKey: true));
+      var calls = 0;
+      _listen(keyProvider, (_) async => calls++);
+      final pending = keyProvider.setSharedKey('key', keyIndex: 5);
+      await Future<void>.delayed(Duration.zero);
+      expect(calls, 0);
+      ring.finish(0);
+      await pending;
+      expect(calls, 1);
     });
 
     test('do not run for a negative index', () async {
@@ -169,15 +161,6 @@ void main() {
       ring.finish(0);
       await pending;
       expect(keyProvider.getLatestIndex('alice'), 2);
-    });
-
-    test('a key the key ring did not take does not move the index', () async {
-      final keyProvider = BaseKeyProvider(_RejectingKeyProvider(), _options(sharedKey: false));
-      var calls = 0;
-      _listen(keyProvider, (_) async => calls++);
-      await keyProvider.setKey('key', participantId: 'alice', keyIndex: 3);
-      expect(keyProvider.getLatestIndex('alice'), 0);
-      expect(calls, 0);
     });
   });
 
@@ -265,12 +248,6 @@ class _SlowKeyProvider extends TestKeyProvider {
     _writes.add(write);
     return write.future;
   }
-}
-
-/// A key ring that refuses every per-participant key.
-class _RejectingKeyProvider extends TestKeyProvider {
-  @override
-  Future<bool> setKey({required String participantId, required int index, required Uint8List key}) async => false;
 }
 
 // The key provider holds listeners weakly, so the tests keep them alive.
