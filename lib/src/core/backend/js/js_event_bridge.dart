@@ -107,6 +107,7 @@ class JsEventBridge {
       ..onParticipantActive(_participantChanged)
       ..onParticipantDisconnected((participant) {
         final identity = ParticipantIdentity(participant.identity);
+        _encryptionStates.remove(identity);
         emitLater('participant left', () => ParticipantLeft(identity));
       })
       ..onTrackSubscribed((track, publication, participant) {

@@ -269,6 +269,30 @@ void main() {
       expect(reported.map((e) => e.state).toSet(), {E2EEState.kMissingKey});
     });
 
+    test('a publication added later gets the last reported state', () async {
+      backend.emit(
+        EncryptionStateChanged(
+          participantIdentity: ParticipantIdentity(room.localParticipant!.identity),
+          state: E2EEState.kOk,
+        ),
+      );
+      await settle();
+      expect(seen.whereType<TrackE2EEStateEvent>(), isEmpty);
+
+      await room.localParticipant!.publishAudioTrack(
+        LocalAudioTrack(
+          TrackSource.microphone,
+          FakeMediaStream('stream-1'),
+          FakeMediaStreamTrack(id: 'audio-1', kind: 'audio'),
+          const AudioCaptureOptions(),
+        ),
+      );
+      await settle();
+      final reported = seen.whereType<TrackE2EEStateEvent>().single;
+      expect(reported.publication.sid, localAudioTrack.sid);
+      expect(reported.state, E2EEState.kOk);
+    });
+
     test('a room without encryption has no E2EE manager', () async {
       await room.disconnect();
       await room.connect('ws://example', 'token', roomOptions: const RoomOptions());

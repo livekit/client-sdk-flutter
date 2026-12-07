@@ -39,6 +39,7 @@ import '../participant/remote.dart';
 import '../preconnect/pre_connect_audio_buffer.dart';
 import '../proto/livekit_models.pb.dart' as lk_models;
 import '../proto/livekit_rtc.pb.dart' as lk_rtc;
+import '../publication/track_publication.dart';
 import '../rpc/rpc_client_manager.dart';
 import '../rpc/rpc_server_manager.dart';
 import '../support/disposable.dart';
@@ -136,6 +137,10 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
   /// Runs the session instead of [engine] when set, see [RoomBackend]. Null on
   /// native platforms, where the Dart engine is used.
   late final RoomBackend? _backend;
+
+  /// The encryption state [_backend] last reported for each participant
+  /// identity.
+  final Map<String, E2EEState> _backendE2EEStates = {};
 
   /// Orders what [_backend] reports and holds it while a join is applied.
   late final _backendEvents = BackendEventQueue(_handleBackendEvent);
@@ -255,6 +260,14 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     });
     // Keep a connected flush as a fallback in case tracks arrive pre-connected but before metadata.
     events.on<RoomConnectedEvent>((event) => _flushPendingTracks());
+
+    if (_backend != null) {
+      // A backend reports encryption per participant, a publication added
+      // later gets the participant's last state.
+      events
+        ..on<LocalTrackPublishedEvent>((event) => _reportBackendE2EEState(event.participant, event.publication))
+        ..on<TrackSubscribedEvent>((event) => _reportBackendE2EEState(event.participant, event.publication));
+    }
 
     _setupRpcListeners();
 
@@ -503,6 +516,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     required RoomOptions roomOptions,
     FastConnectOptions? fastConnectOptions,
   }) async {
+    _backendE2EEStates.clear();
     // ignore: deprecated_member_use_from_same_package
     if (roomOptions.encryption ?? roomOptions.e2eeOptions case final e2eeOptions?) {
       requireFeature(RoomBackendFeature.e2ee);
@@ -1844,6 +1858,14 @@ extension DataStreamRoomMethods on Room {
 /// Applies what a [RoomBackend] reports through the same paths the Dart
 /// engine's events take.
 extension _RoomBackendEvents on Room {
+  void _reportBackendE2EEState(Participant participant, TrackPublication publication) {
+    final state = _backendE2EEStates[participant.identity];
+    if (state == null) return;
+    [participant.events, events].emit(
+      TrackE2EEStateEvent(participant: participant, publication: publication, state: state),
+    );
+  }
+
   Future<void> _handleBackendEvent(RoomBackendEvent event) async {
     switch (event) {
       case ParticipantInfoChanged(:final info):
@@ -1851,6 +1873,7 @@ extension _RoomBackendEvents on Room {
         if (_localParticipant == null) return;
         await _onParticipantUpdateEvent([info]);
       case ParticipantLeft(:final identity):
+        _backendE2EEStates.remove(identity);
         if (await _participantUpdateLock.synchronized(
           () => _handleParticipantDisconnect(identity, whileReconnecting: true),
         )) {
@@ -1890,6 +1913,7 @@ extension _RoomBackendEvents on Room {
       case LocalTrackRepublished(:final previousSid, :final info):
         await _localParticipant?.didRepublishViaBackend(previousSid, info);
       case EncryptionStateChanged(:final participantIdentity, :final state):
+        _backendE2EEStates[participantIdentity] = state;
         final Participant? participant = participantIdentity == _localParticipant?.identity
             ? _localParticipant
             : _remoteParticipants.byIdentity[participantIdentity];
