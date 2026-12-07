@@ -549,9 +549,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
           info: event.response.participant,
         );
         _localParticipant!.emitInitialState();
-      }
-
-      if (engine.isFullReconnectInProgress) {
+      } else if (engine.isFullReconnectInProgress) {
         await _localParticipant!.updateFromInfo(event.response.participant);
       }
 
