@@ -89,6 +89,8 @@ flutter:
     # 3.41+ leaves it out of native builds, older versions bundle it everywhere.
     - path: assets/js/livekit-client.esm.js
       platforms: [web]
+    - path: assets/js/livekit-client.e2ee.worker.js
+      platforms: [web]
   plugin:
     platforms:
       ios:
