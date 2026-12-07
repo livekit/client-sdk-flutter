@@ -36,14 +36,26 @@ class _MockAudioTrack extends Mock implements AudioTrack {
 }
 
 class _RecordingStreamHandler extends MockStreamHandler {
+  final List<String> sequence;
   int listens = 0;
   int cancels = 0;
+  MockStreamHandlerEventSink? eventSink;
+
+  _RecordingStreamHandler(this.sequence);
 
   @override
-  void onListen(Object? arguments, MockStreamHandlerEventSink events) => listens++;
+  void onListen(Object? arguments, MockStreamHandlerEventSink events) {
+    listens++;
+    eventSink = events;
+    sequence.add('listen');
+  }
 
   @override
-  void onCancel(Object? arguments) => cancels++;
+  void onCancel(Object? arguments) {
+    cancels++;
+    sequence.add('cancel');
+    eventSink = null;
+  }
 }
 
 void main() {
@@ -51,16 +63,21 @@ void main() {
   const methodChannel = MethodChannel('livekit_client');
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   final calls = <MethodCall>[];
+  final sequence = <String>[];
   late _MockAudioTrack track;
   late _RecordingStreamHandler streamHandler;
+  var currentTrackId = 'android-track';
 
   setUp(() {
     calls.clear();
+    sequence.clear();
+    currentTrackId = 'android-track';
     final mediaTrack = _MockMediaStreamTrack();
-    when(mediaTrack.id).thenReturn('android-track');
+    when(mediaTrack.id).thenAnswer((_) => currentTrackId);
     track = _MockAudioTrack(mediaTrack);
     messenger.setMockMethodCallHandler(methodChannel, (call) async {
       calls.add(call);
+      sequence.add(call.method);
       return call.method == 'startVisualizer' ? true : null;
     });
   });
@@ -75,7 +92,7 @@ void main() {
       visualizerOptions: const AudioVisualizerOptions(),
       isAndroid: isAndroid,
     );
-    streamHandler = _RecordingStreamHandler();
+    streamHandler = _RecordingStreamHandler(sequence);
     messenger.setMockStreamHandler(
       EventChannel('io.livekit.audio.visualizer/eventChannel-android-track-${visualizer.visualizerId}'),
       streamHandler,
@@ -125,6 +142,97 @@ void main() {
     expect(streamHandler.listens, 1);
     expect(streamHandler.cancels, 1);
     expect(calls.map((call) => call.method), ['startVisualizer', 'stopVisualizer']);
+    expect(sequence.indexOf('cancel'), lessThan(sequence.indexOf('stopVisualizer')));
+    await visualizer.dispose();
+  });
+
+  test('dispose during startup stops native visualizer without subscribing', () async {
+    final visualizer = createVisualizer();
+    final started = Completer<bool>();
+    messenger.setMockMethodCallHandler(methodChannel, (call) async {
+      calls.add(call);
+      sequence.add(call.method);
+      if (call.method == 'startVisualizer') return started.future;
+      return null;
+    });
+
+    final startFuture = visualizer.start();
+    await Future<void>.delayed(Duration.zero);
+    final disposeFuture = visualizer.dispose();
+    started.complete(true);
+    await Future.wait([startFuture, disposeFuture]);
+
+    expect(calls.map((call) => call.method), ['startVisualizer', 'stopVisualizer']);
+    expect(streamHandler.listens, 0);
+    expect(calls.last.arguments['trackId'], 'android-track');
+  });
+
+  test('changed track still stops using the startup track ID', () async {
+    final visualizer = createVisualizer();
+
+    await visualizer.start();
+    await Future<void>.delayed(Duration.zero);
+    currentTrackId = 'replacement-track';
+    await visualizer.stop();
+
+    expect(calls.last.method, 'stopVisualizer');
+    expect(calls.last.arguments['trackId'], 'android-track');
+    await visualizer.dispose();
+  });
+
+  test('successful stop allows a later start and repeated calls are idempotent', () async {
+    final visualizer = createVisualizer();
+
+    await visualizer.start();
+    await visualizer.start();
+    await Future<void>.delayed(Duration.zero);
+    await visualizer.stop();
+    await visualizer.stop();
+    await visualizer.start();
+    await visualizer.start();
+    await Future<void>.delayed(Duration.zero);
+    await visualizer.stop();
+    await visualizer.stop();
+
+    expect(calls.map((call) => call.method), [
+      'startVisualizer',
+      'stopVisualizer',
+      'startVisualizer',
+      'stopVisualizer',
+    ]);
+    expect(streamHandler.listens, 2);
+    expect(streamHandler.cancels, 2);
+    await visualizer.dispose();
+  });
+
+  test('a failed stop is followed by a successful restart', () async {
+    // This models Dart method-channel calls only, not native visualizer registry state.
+    final visualizer = createVisualizer();
+    var stopFailed = false;
+    messenger.setMockMethodCallHandler(methodChannel, (call) async {
+      calls.add(call);
+      if (call.method == 'stopVisualizer' && !stopFailed) {
+        stopFailed = true;
+        throw PlatformException(code: 'VISUALIZER_ERROR');
+      }
+      return call.method == 'startVisualizer' ? true : null;
+    });
+
+    await visualizer.start();
+    await Future<void>.delayed(Duration.zero);
+    await visualizer.stop();
+    await visualizer.start();
+    await Future<void>.delayed(Duration.zero);
+    await visualizer.stop();
+
+    expect(calls.map((call) => call.method), [
+      'startVisualizer',
+      'stopVisualizer',
+      'startVisualizer',
+      'stopVisualizer',
+    ]);
+    expect(streamHandler.listens, 2);
+    expect(streamHandler.cancels, 2);
     await visualizer.dispose();
   });
 

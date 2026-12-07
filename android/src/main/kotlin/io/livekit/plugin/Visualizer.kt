@@ -25,37 +25,19 @@ import org.webrtc.AudioTrackSink
 import java.nio.ByteBuffer
 import kotlin.math.*
 
-internal interface VisualizerAnalyzer {
-    val fft: FloatArray?
-    fun configure(format: AudioFormat)
-    fun queueInput(input: ByteBuffer)
-    fun release()
-}
-
-private class FFTVisualizerAnalyzer : VisualizerAnalyzer {
-    private val analyzer = FFTAudioAnalyzer()
-
-    override val fft: FloatArray?
-        get() = analyzer.fft
-
-    override fun configure(format: AudioFormat) = analyzer.configure(format)
-    override fun queueInput(input: ByteBuffer) = analyzer.queueInput(input)
-    override fun release() = analyzer.release()
-}
-
-class Visualizer internal constructor(
+class Visualizer(
     private var barCount: Int,
     private var isCentered: Boolean,
     private var smoothTransition: Boolean,
     audioTrack: LKAudioTrack,
     binaryMessenger: BinaryMessenger,
-    visualizerId: String,
-    private val analyzer: VisualizerAnalyzer = FFTVisualizerAnalyzer()
+    visualizerId: String
 ) : EventChannel.StreamHandler, AudioTrackSink {
     private var eventChannel: EventChannel? = null
     private var eventSink: EventChannel.EventSink? = null
     private val callbackLock = Any()
-    private val stopLock = Any()
+
+    private val analyzer = FFTAudioAnalyzer()
     private var audioTrack: LKAudioTrack? = audioTrack
     private var amplitudes: FloatArray = FloatArray(0)
     private var bands: FloatArray
@@ -65,51 +47,33 @@ class Visualizer internal constructor(
     private var audioFormat = AudioFormat(16, 48000, 1)
 
     private var stopped = false
-    private var sinkDetached = false
-    private var channelDetached = false
-    private var analyzerReleased = false
 
-    fun stop() = synchronized(stopLock) {
+    fun stop() {
         val track = synchronized(callbackLock) {
+            if (stopped) return
             stopped = true
             eventSink = null
-            if (sinkDetached) null else audioTrack
+            audioTrack.also { audioTrack = null }
         }
-        var failure: Throwable? = null
+        var failure: Exception? = null
         try {
             track?.removeSink(this)
-            synchronized(callbackLock) {
-                if (track != null) {
-                    sinkDetached = true
-                    audioTrack = null
-                }
-            }
-        } catch (error: Throwable) {
+        } catch (error: Exception) {
             failure = error
         } finally {
-            try {
-                val channel = synchronized(callbackLock) {
-                    if (channelDetached) null else eventChannel
-                }
-                channel?.setStreamHandler(null)
-                synchronized(callbackLock) {
-                    if (channel != null) {
-                        channelDetached = true
-                        eventChannel = null
-                    }
-                }
-            } catch (error: Throwable) {
-                if (failure == null) failure = error else failure.addSuppressed(error)
-            } finally {
+            synchronized(callbackLock) {
+                val channel = eventChannel
+                eventChannel = null
                 try {
-                    synchronized(callbackLock) {
-                        if (!analyzerReleased) {
-                            analyzer.release()
-                            analyzerReleased = true
-                        }
+                    channel?.setStreamHandler(null)
+                } catch (error: Exception) {
+                    failure = failure?.apply { addSuppressed(error) } ?: error
+                } finally {
+                    try {
+                        analyzer.release()
+                    } catch (error: Exception) {
+                        failure = failure?.apply { addSuppressed(error) } ?: error
                     }
-                } catch (error: Throwable) {
-                    if (failure == null) failure = error else failure.addSuppressed(error)
                 }
             }
         }
@@ -189,12 +153,11 @@ class Visualizer internal constructor(
             analyzer.configure(audioFormat)
             audioTrack.addSink(this)
         } catch (error: Exception) {
-            try { audioTrack.removeSink(this) } catch (_: Exception) {}
-            try { eventChannel?.setStreamHandler(null) } catch (_: Exception) {}
-            eventChannel = null
-            try { analyzer.release() } catch (_: Exception) {}
-            this.audioTrack = null
-            stopped = true
+            try {
+                stop()
+            } catch (cleanupError: Exception) {
+                error.addSuppressed(cleanupError)
+            }
             throw error
         }
     }

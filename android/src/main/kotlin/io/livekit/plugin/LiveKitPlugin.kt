@@ -107,7 +107,7 @@ class LiveKitPlugin : FlutterPlugin, MethodCallHandler {
       processors.visualizers[visualizerId] = visualizer
       result.success(true)
     } catch (error: Exception) {
-      removeEmptyAudioProcessors(processors)
+      removeEmptyAudioProcessors(trackId, processors)
       result.error("VISUALIZER_ERROR", "Failed to create visualizer: ${error.message}", null)
     }
   }
@@ -120,12 +120,31 @@ class LiveKitPlugin : FlutterPlugin, MethodCallHandler {
       return
     }
 
-    stopVisualizer(trackId, visualizerId, audioProcessors, result)
+    val processors = audioProcessors[trackId]
+    val visualizer = processors?.visualizers?.get(visualizerId)
+    var failure: Exception? = null
+    try {
+      visualizer?.stop()
+    } catch (error: Exception) {
+      failure = error
+    } finally {
+      processors?.visualizers?.remove(visualizerId)
+      if (processors != null && processors.renderers.isEmpty() && processors.visualizers.isEmpty()) {
+        audioProcessors.remove(trackId)
+      }
+    }
+
+    val error = failure
+    if (error == null) {
+      result.success(null)
+    } else {
+      result.error("VISUALIZER_ERROR", "Failed to stop visualizer: ${error.message}", null)
+    }
   }
 
-  private fun removeEmptyAudioProcessors(processors: AudioProcessors) {
+  private fun removeEmptyAudioProcessors(trackId: String, processors: AudioProcessors) {
     if (processors.renderers.isEmpty() && processors.visualizers.isEmpty()) {
-      audioProcessors.entries.removeAll { it.value === processors }
+      audioProcessors.remove(trackId)
     }
   }
 
@@ -133,28 +152,27 @@ class LiveKitPlugin : FlutterPlugin, MethodCallHandler {
    * Get or create AudioProcessors for a given trackId
    */
   private fun getAudioProcessors(trackId: String): AudioProcessors? {
+    // Return existing if found
+    audioProcessors[trackId]?.let { return it }
+
+    // Create new AudioProcessors for this track
+    var audioTrack: LKAudioTrack? = null
+
     val localTrack = flutterWebRTCPlugin.getLocalTrack(trackId)
-    val track = if (localTrack != null) {
-      LKLocalAudioTrack(localTrack as LocalAudioTrack)
+    if (localTrack != null) {
+      audioTrack = LKLocalAudioTrack(localTrack as LocalAudioTrack)
     } else {
-      flutterWebRTCPlugin.getRemoteTrack(trackId)?.let { LKRemoteAudioTrack(it as AudioTrack) }
-    }
-    val existing = audioProcessors[trackId]
-    if (track == null) {
-      if (existing?.hasActiveProcessors == true) return null
-      if (existing != null) {
-        audioProcessors.remove(trackId)
-        existing.cleanup()
+      val remoteTrack = flutterWebRTCPlugin.getRemoteTrack(trackId)
+      if (remoteTrack != null) {
+        audioTrack = LKRemoteAudioTrack(remoteTrack as AudioTrack)
       }
-      return null
     }
-    if (existing != null && !existing.canUseTrack(track)) return null
-    if (existing != null && existing.track.isSameTrack(track)) return existing
-    if (existing != null) {
-      audioProcessors.remove(trackId)
-      existing.cleanup()
+
+    return audioTrack?.let { track ->
+      val processors = AudioProcessors(track)
+      audioProcessors[trackId] = processors
+      processors
     }
-    return AudioProcessors(track).also { audioProcessors[trackId] = it }
   }
 
   /**
@@ -493,7 +511,7 @@ class LiveKitPlugin : FlutterPlugin, MethodCallHandler {
     processors.forEach { processor ->
       try {
         processor.cleanup()
-      } catch (error: Throwable) {
+      } catch (error: Exception) {
         Log.w(TAG, "Failed to clean up audio processors", error)
       }
     }
@@ -501,30 +519,5 @@ class LiveKitPlugin : FlutterPlugin, MethodCallHandler {
 
   companion object {
     private const val TAG = "LiveKitPlugin"
-
-    internal fun stopVisualizer(
-      trackId: String,
-      visualizerId: String,
-      audioProcessors: MutableMap<String, AudioProcessors>,
-      result: Result,
-    ) {
-      val processors = audioProcessors[trackId]
-      if (processors != null) {
-        val visualizer = processors.visualizers[visualizerId]
-        try {
-          visualizer?.stop()
-        } catch (error: Exception) {
-          result.error("VISUALIZER_ERROR", "Failed to stop visualizer: ${error.message}", null)
-          return
-        }
-        if (visualizer != null && processors.visualizers[visualizerId] === visualizer) {
-          processors.visualizers.remove(visualizerId)
-        }
-        if (processors.renderers.isEmpty() && processors.visualizers.isEmpty()) {
-          audioProcessors.entries.removeAll { it.value === processors }
-        }
-      }
-      result.success(null)
-    }
   }
 }

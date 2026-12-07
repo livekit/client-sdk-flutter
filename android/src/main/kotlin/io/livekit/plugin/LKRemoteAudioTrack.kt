@@ -33,7 +33,4 @@ class LKRemoteAudioTrack(audioTrack: AudioTrack) : LKAudioTrack {
     override fun id(): String {
         return audioTrack?.id() ?: ""
     }
-
-    override fun isSameTrack(other: LKAudioTrack): Boolean =
-        other is LKRemoteAudioTrack && audioTrack === other.audioTrack
 }

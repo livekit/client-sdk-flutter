@@ -54,9 +54,10 @@ class AudioVisualizerNative extends AudioVisualizer {
 
     if ((_isAndroid ?? lkPlatformIs(PlatformType.android)) && !started) return;
     _trackId = trackId;
+    if (isDisposed) return;
     final eventChannel = EventChannel('io.livekit.audio.visualizer/eventChannel-$trackId-$visualizerId');
     _streamSubscription = eventChannel.receiveBroadcastStream().listen((event) {
-      if (isDisposed || mediaStreamTrack.id != trackId) return;
+      if (isDisposed) return;
       events.emit(AudioVisualizerEvent(track: _audioTrack!, event: event));
     });
   });

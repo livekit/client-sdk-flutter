@@ -33,7 +33,4 @@ class LKLocalAudioTrack(localAudioTrack: LocalAudioTrack) : LKAudioTrack {
     override fun id(): String {
         return localAudioTrack?.id() ?: ""
     }
-
-    override fun isSameTrack(other: LKAudioTrack): Boolean =
-        other is LKLocalAudioTrack && localAudioTrack === other.localAudioTrack
 }
