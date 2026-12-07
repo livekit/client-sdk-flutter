@@ -24,11 +24,11 @@ import '../managers/event.dart';
 import '../proto/livekit_models.pb.dart' as lk_models;
 import '../publication/track_publication.dart';
 import '../support/disposable.dart';
+import '../types/attribute_change.dart';
 import '../types/client_capability.dart';
 import '../types/other.dart';
 import '../types/participant_permissions.dart';
 import '../types/participant_state.dart';
-import '../utils.dart' show mapDiff;
 
 /// Represents a Participant in the room, notifies changes via delegates as
 /// well as ChangeNotifier/providers.
@@ -190,10 +190,12 @@ abstract class Participant<T extends TrackPublication> extends DisposableChangeN
     );
   }
 
-  void _setMetadata(String md) {
-    final changed = _participantInfo?.metadata != md;
-    metadata = md;
-    if (changed) {
+  void _setMetadata(String md, {required bool notify}) {
+    // The server sends an empty string when there is no metadata, so clearing
+    // it is a change too. The getter keeps returning null for no metadata.
+    final changed = (_participantInfo?.metadata ?? '') != md;
+    metadata = md.isEmpty ? null : md;
+    if (changed && notify) {
       [events, room.events].emit(
         ParticipantMetadataUpdatedEvent(
           participant: this,
@@ -203,10 +205,10 @@ abstract class Participant<T extends TrackPublication> extends DisposableChangeN
     }
   }
 
-  void _setParticipantState(ParticipantState state) {
+  void _setParticipantState(ParticipantState state, {required bool notify}) {
     final didChange = _state != state;
     _state = state;
-    if (didChange) {
+    if (didChange && notify) {
       [events, room.events].emit(
         ParticipantStateUpdatedEvent(
           participant: this,
@@ -216,12 +218,31 @@ abstract class Participant<T extends TrackPublication> extends DisposableChangeN
     }
   }
 
-  void _setAttributes(Map<String, String> attrs) {
-    final diff = mapDiff(_attributes, attrs).map((k, v) => MapEntry(k as String, v as String));
+  void _setAttributes(Map<String, String> attrs, {required bool notify}) {
+    final changes = diffAttributes(_attributes, attrs);
     _attributes = attrs;
-    if (diff.isNotEmpty) {
-      [events, room.events].emit(ParticipantAttributesChanged(participant: this, attributes: diff));
+    if (changes.isNotEmpty && notify) {
+      [events, room.events].emit(
+        ParticipantAttributesChanged(
+          participant: this,
+          attributes: changes.toAttributeValues(),
+        ),
+      );
     }
+  }
+
+  /// Emits [ParticipantStateUpdatedEvent] for the state the participant was
+  /// built with. Listeners such as the pre-connect audio buffer wait for an
+  /// agent to become active, including one that joined already active.
+  @internal
+  void emitInitialState() {
+    if (_state == ParticipantState.unknown) return;
+    [events, room.events].emit(
+      ParticipantStateUpdatedEvent(
+        participant: this,
+        state: _state,
+      ),
+    );
   }
 
   @internal
@@ -236,6 +257,12 @@ abstract class Participant<T extends TrackPublication> extends DisposableChangeN
     );
   }
 
+  /// Applies [info] from the server.
+  ///
+  /// With [notify] false, the values are applied without change events. Use
+  /// it while building a participant, since its initial values are not
+  /// changes. The room reports the initial state with [emitInitialState] once
+  /// the participant is registered.
   @internal
   Future<bool> updateFromInfo(lk_models.ParticipantInfo info, {bool notify = true}) async {
     logger.fine('${runtimeType}.updateFromInfo(info: $info)');
@@ -249,14 +276,11 @@ abstract class Participant<T extends TrackPublication> extends DisposableChangeN
     _kind = info.kind.toLKType();
 
     updateName(info.name);
-    if (info.metadata.isNotEmpty) {
-      _setMetadata(info.metadata);
-    }
-
-    _setAttributes(info.attributes);
+    _setMetadata(info.metadata, notify: notify);
+    _setAttributes(info.attributes, notify: notify);
     _participantInfo = info;
     setPermissions(info.permission.toLKType(), notify: notify);
-    _setParticipantState(info.state.toLKType());
+    _setParticipantState(info.state.toLKType(), notify: notify);
 
     return true;
   }

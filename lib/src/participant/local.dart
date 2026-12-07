@@ -85,8 +85,9 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
       name: info.name,
     );
 
-    // The room has not assigned localParticipant yet, so the initial
-    // permissions are not a change to notify.
+    // The room has not assigned localParticipant yet, and the initial values
+    // are not changes, so no change events are emitted for them. The room
+    // emits the initial state once it has assigned the participant.
     await participant.updateFromInfo(info, notify: false);
 
     if (lkPlatformIs(PlatformType.iOS)) {

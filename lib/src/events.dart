@@ -143,7 +143,10 @@ class RoomMetadataChangedEvent with RoomEvent {
 }
 
 /// Participant's attributes have changed.
-/// Emitted by [Room].
+/// [attributes] holds only the keys that changed, with their new values. A
+/// removed key maps to an empty string. Read [Participant.attributes] for the
+/// full set.
+/// Emitted by [Room] and [Participant].
 class ParticipantAttributesChanged with RoomEvent, ParticipantEvent {
   final Participant participant;
   final Map<String, String> attributes;
