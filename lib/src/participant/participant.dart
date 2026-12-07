@@ -226,7 +226,6 @@ abstract class Participant<T extends TrackPublication> extends DisposableChangeN
         ParticipantAttributesChanged(
           participant: this,
           attributes: changes.toAttributeValues(),
-          changes: changes,
         ),
       );
     }

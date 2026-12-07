@@ -219,7 +219,6 @@ void main() {
 
     expect(events, hasLength(1));
     expect(events.single.attributes, {'b': ''});
-    expect(events.single.changes, {'b': const AttributeRemoved('2')});
     expect(room.remoteParticipants['remote']!.attributes, {'a': '1'});
   });
 
