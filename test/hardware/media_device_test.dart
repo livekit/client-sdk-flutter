@@ -17,15 +17,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:livekit_client/livekit_client.dart';
 
 void main() {
-  test('MediaDevice compares by value', () {
+  test('MediaDevice compares every field by value', () {
     // Not const: identical const instances would compare equal without ==.
     final a = MediaDevice('id', 'Mic', 'audioinput', 'group');
     final b = MediaDevice('id', 'Mic', 'audioinput', 'group');
-    final otherGroup = MediaDevice('id', 'Mic', 'audioinput', 'other');
 
     expect(a, b);
     expect(a.hashCode, b.hashCode);
-    expect(a, isNot(otherGroup));
+    expect(a, isNot(MediaDevice('other', 'Mic', 'audioinput', 'group')));
+    expect(a, isNot(MediaDevice('id', 'Speaker', 'audioinput', 'group')));
+    expect(a, isNot(MediaDevice('id', 'Mic', 'audiooutput', 'group')));
+    expect(a, isNot(MediaDevice('id', 'Mic', 'audioinput', 'other')));
+    expect(a, isNot(MediaDevice('id', 'Mic', 'audioinput', null)));
   });
 
   test('MediaDevice compared with another type is not equal and does not throw', () {
@@ -33,6 +36,8 @@ void main() {
     final Object other = 'id';
 
     expect(device == other, isFalse);
-    expect(<Object>[other].contains(device), isFalse);
+    // contains compares with the list element on the left, so this calls
+    // MediaDevice.== with a String.
+    expect(<Object>[device].contains(other), isFalse);
   });
 }

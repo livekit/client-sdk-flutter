@@ -40,4 +40,16 @@ void main() {
       isFalse,
     );
   });
+
+  test('empty lists are equal to each other and not to a network', () {
+    expect(connectivityResultsEqual([], []), isTrue);
+    expect(connectivityResultsEqual([], [ConnectivityResult.wifi]), isFalse);
+  });
+
+  test('a repeated network type is the same result', () {
+    expect(
+      connectivityResultsEqual([ConnectivityResult.wifi, ConnectivityResult.wifi], [ConnectivityResult.wifi]),
+      isTrue,
+    );
+  });
 }

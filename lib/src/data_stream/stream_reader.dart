@@ -68,7 +68,7 @@ class ByteStreamReader extends BaseStreamReader<ByteStreamInfo, List<Uint8List>>
     await for (final chunk in this) {
       chunks.add(Uint8List.fromList(chunk.content));
     }
-    return chunks.toList();
+    return chunks;
   }
 
   StreamSubscription<DataStream_Chunk>? _streamSubscription;
