@@ -113,7 +113,16 @@ class Utils {
   // DeviceInfoPlugin caches internally
   static final _deviceInfoPlugin = DeviceInfoPlugin();
 
+  static lk_models.ClientInfo? _cachedClientInfo;
+
+  /// The device and OS details do not change while the app runs, so they are read once. Callers get
+  /// their own copy, which they may modify.
   static Future<lk_models.ClientInfo?> _clientInfo() async {
+    final info = _cachedClientInfo ??= await _readClientInfo();
+    return info?.deepCopy();
+  }
+
+  static Future<lk_models.ClientInfo?> _readClientInfo() async {
     if (!kIsWeb && lkPlatformIsTest()) {
       return lk_models.ClientInfo(
         os: 'test',
@@ -204,7 +213,7 @@ class Utils {
         info?.deviceModel,
       ].whereType<String>().where((s) => s.isNotEmpty).join(' ');
     }
-    return 'flutter ${LiveKitClient.version}, $platform';
+    return ['flutter ${LiveKitClient.version}', if (platform.isNotEmpty) platform].join(', ');
   }
 
   @internal
