@@ -73,20 +73,28 @@ class FFTAudioAnalyzer {
         require(inputAudioFormat.numberOfChannels in 1..2) { "Only mono and stereo PCM are supported" }
 
         val newNoise = Noise.real(SAMPLE_SIZE)
-        noise?.close()
+        try {
+            release()
+        } catch (error: Throwable) {
+            try {
+                newNoise.close()
+            } catch (closeError: Throwable) {
+                error.addSuppressed(closeError)
+            }
+            throw error
+        }
         noise = newNoise
         this.inputAudioFormat = inputAudioFormat
-        accumulator.reset()
-        fft = null
     }
 
     @Synchronized
     fun release() {
-        noise?.close()
+        val oldNoise = noise
         noise = null
         inputAudioFormat = null
         accumulator.reset()
         fft = null
+        oldNoise?.close()
     }
 
     /**

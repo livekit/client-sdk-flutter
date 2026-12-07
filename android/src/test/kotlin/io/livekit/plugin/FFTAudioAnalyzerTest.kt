@@ -71,6 +71,23 @@ class FFTAudioAnalyzerTest {
     }
 
     @Test
+    fun readsReadOnlySlicedDirectBufferFromPositionToLimit() {
+        val source = bufferOf(shortArrayOf(111, 1000, -2000, 3000, 333), direct = true)
+        source.position(2)
+        source.limit(10)
+        val buffer = source.slice().asReadOnlyBuffer().order(ByteOrder.nativeOrder())
+        buffer.position(2)
+        buffer.limit(6)
+        val windows = mutableListOf<FloatArray>()
+
+        PcmAccumulator(2).queueInput(buffer, channels = 1) { windows += it.copyOf() }
+
+        assertEquals(listOf(-2000 / 32767f, 3000 / 32767f), windows.single().toList())
+        assertEquals(2, buffer.position())
+        assertEquals(6, buffer.limit())
+    }
+
+    @Test
     fun carriesPartialWindowsAndEmitsMultipleWindows() {
         val accumulator = PcmAccumulator(3)
         val windows = mutableListOf<FloatArray>()
