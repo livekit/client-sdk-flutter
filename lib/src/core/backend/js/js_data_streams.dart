@@ -238,7 +238,7 @@ class JsDataStreams implements DataStreams {
             // A trailer can add attributes.
             info.attributes = {...info.attributes, ..._attributesOf(reader.info.attributes)};
             _incoming.remove(stream);
-            await wrapper.close();
+            unawaited(wrapper.close());
             break;
           }
           if (result.value case final value?) {
@@ -250,7 +250,7 @@ class JsDataStreams implements DataStreams {
       } catch (error) {
         _incoming.remove(stream);
         if (!stream.cancelled) wrapper.error(_dataStreamErrorOf(error));
-        await wrapper.close();
+        unawaited(wrapper.close());
       } finally {
         running = false;
       }
@@ -303,7 +303,8 @@ class JsDataStreams implements DataStreams {
     for (final stream in streams) {
       _incoming.remove(stream);
       stream.controller.error(DataStreamError(reason: DataStreamErrorReason.AbnormalEnd, message: message));
-      await stream.controller.close();
+      // Not awaited, the close of a stream nobody listens to never completes.
+      unawaited(stream.controller.close());
     }
   }
 }
