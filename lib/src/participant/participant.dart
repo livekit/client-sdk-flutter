@@ -280,20 +280,18 @@ abstract class Participant<T extends TrackPublication> extends DisposableChangeN
     sid = info.sid;
     _kind = info.kind.toLKType();
 
-    updateName(info.name, notify: notify);
+    _setName(info.name, notify: notify);
     _setMetadata(info.metadata, notify: notify);
     _setAttributes(info.attributes, notify: notify);
     _participantInfo = info;
-    setPermissions(info.permission.toLKType(), notify: notify);
+    _setPermissions(info.permission.toLKType(), notify: notify);
     _setParticipantState(info.state.toLKType(), notify: notify);
 
     return true;
   }
 
-  @internal
-  // returns oldValue (if updated)
-  ParticipantPermissions? setPermissions(ParticipantPermissions newValue, {bool notify = true}) {
-    if (_permissions == newValue) return null;
+  void _setPermissions(ParticipantPermissions newValue, {required bool notify}) {
+    if (_permissions == newValue) return;
     final oldValue = _permissions;
     _permissions = newValue;
     if (notify) {
@@ -305,11 +303,9 @@ abstract class Participant<T extends TrackPublication> extends DisposableChangeN
         ),
       );
     }
-    return oldValue;
   }
 
-  @internal
-  void updateName(String name, {bool notify = true}) {
+  void _setName(String name, {required bool notify}) {
     if (_name == name) return;
     _name = name;
     if (!notify) return;
