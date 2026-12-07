@@ -1766,11 +1766,11 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         await ensurePublisherConnected();
       }
 
-      // Their handlers leave failures to this attempt, and a failed peer connection reports no
-      // further change. A disconnected one does, and is handled then like any other change.
+      // Their handlers leave failures to this attempt, and a failed or closed peer connection
+      // reports no further change. A disconnected one does, and is handled then like any other.
       for (final transport in [subscriber, publisher]) {
         final state = transport?.pc.connectionState;
-        if (state != null && state.isFailed()) {
+        if (state != null && (state.isFailed() || state == rtc.RTCPeerConnectionState.RTCPeerConnectionStateClosed)) {
           throw MediaConnectException('restartConnection: a peer connection is $state after the join');
         }
       }

@@ -142,8 +142,8 @@ void main() {
       );
       await reconnected();
 
-      expect(await newSocket(handlers, maxWaitMs: 1500), isNull, reason: 'the recovered disconnect was acted on');
-      expect(attempts(), [1]);
+      expect(await newSocket(handlers, maxWaitMs: 1500), isNull, reason: 'the recovered disconnect started a re-join');
+      expect(attempts(), [1], reason: 'the disconnect was requested again while the attempt ran');
     });
 
     test('a peer connection still failed when the re-join ends fails the attempt and counts it', () async {
@@ -165,6 +165,19 @@ void main() {
 
       expect(attempts(), [1, 2, 3], reason: 'retries must back off and count towards the limit');
       expect(events.whereType<RoomReconnectedEvent>(), hasLength(1), reason: 'a failed re-join was reported done');
+    });
+
+    test('a peer connection closed when the re-join ends fails the attempt', () async {
+      final handlers = await startFullReconnect();
+      await answerRejoin(
+        beforeOffer: () => publisherPc().connectionState = RTCPeerConnectionState.RTCPeerConnectionStateClosed,
+      );
+
+      final uri = await newSocket(handlers, maxWaitMs: 3000);
+      expect(uri, isNotNull, reason: 'the closed publisher was left alone');
+      expect(uri!.queryParameters['reconnect'], isNull);
+      expect(attempts().last, 2, reason: 'the failed attempt was not counted');
+      expect(events.whereType<RoomReconnectedEvent>(), isEmpty, reason: 'a failed re-join was reported done');
     });
 
     test('a RECONNECT leave during a full reconnect that flickers still re-joins after it', () async {
