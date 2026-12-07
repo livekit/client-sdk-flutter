@@ -231,7 +231,9 @@ class E2EEManager {
   /// if null, use local participant.
   ///
   /// For the local participant the index is also recorded in the key
-  /// provider, so later tracks and data packets use it too.
+  /// provider, so later tracks and data packets use it too. That applies to
+  /// every room using the same key provider. Give rooms with separate key
+  /// schedules separate key providers.
   Future<void> setKeyIndex(int keyIndex, {String? participantIdentity}) async {
     final localIdentity = _room?.localParticipant?.identity;
     participantIdentity ??= localIdentity;
