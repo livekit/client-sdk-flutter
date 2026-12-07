@@ -49,6 +49,12 @@ extension type JsLocalParticipant._(JSObject _) implements JsParticipant {
   external JSPromise<JSAny?> setName(String name);
   external JSPromise<JSAny?> setAttributes(JSObject attributes);
 
+  /// livekit-client sends them again after a reconnect.
+  external void setTrackSubscriptionPermissions(
+    bool allParticipantsAllowed,
+    JSArray<JsParticipantTrackPermission> permissions,
+  );
+
   /// Rejects with a JsRpcError.
   external JSPromise<JSString> performRpc(JsPerformRpcParams params);
 

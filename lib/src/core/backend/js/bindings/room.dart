@@ -152,6 +152,17 @@ extension JsRoomEvents on JsRoom {
     )).toJS,
   );
 
+  /// [status] is 'allowed' or 'not_allowed'.
+  void onTrackSubscriptionPermissionChanged(
+    void Function(JsRemoteTrackPublication publication, String status, JsRemoteParticipant participant) listener,
+  ) => on(
+    'trackSubscriptionPermissionChanged',
+    ((JsRemoteTrackPublication publication, String status, JsRemoteParticipant participant) => _guard(
+      'trackSubscriptionPermissionChanged',
+      () => listener(publication, status, participant),
+    )).toJS,
+  );
+
   void onLocalTrackPublished(void Function(JsLocalTrackPublication publication) listener) => on(
     'localTrackPublished',
     ((JsLocalTrackPublication publication) => _guard('localTrackPublished', () => listener(publication))).toJS,

@@ -1890,6 +1890,18 @@ extension _RoomBackendEvents on Room {
           TrackUnsubscribedEvent(participant: participant, track: track, publication: publication),
         );
         await publication.updateTrack(null);
+      case RemoteTrackSubscriptionAllowedChanged(:final participantIdentity, :final trackSid, :final allowed):
+        final participant = _remoteParticipants.byIdentity[participantIdentity];
+        final publication = participant?.getTrackPublicationBySid(trackSid);
+        if (participant == null || publication == null) return;
+        await publication.updateSubscriptionAllowed(allowed);
+        emitWhenConnected(
+          TrackSubscriptionPermissionChangedEvent(
+            participant: participant,
+            publication: publication,
+            state: publication.subscriptionState,
+          ),
+        );
       case ActiveSpeakersChanged(:final speakers):
         final activeSids = {for (final speaker in speakers) speaker.sid};
         _onSignalSpeakersChangedEvent([

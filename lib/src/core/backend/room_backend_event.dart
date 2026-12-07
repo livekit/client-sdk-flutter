@@ -65,6 +65,20 @@ final class RemoteTrackUnsubscribed extends RoomBackendEvent {
   const RemoteTrackUnsubscribed({required this.participantIdentity, required this.trackSid});
 }
 
+/// Whether the local participant may subscribe to a remote track changed,
+/// the publisher's subscription permissions decide.
+@internal
+final class RemoteTrackSubscriptionAllowedChanged extends RoomBackendEvent {
+  final ParticipantIdentity participantIdentity;
+  final TrackSid trackSid;
+  final bool allowed;
+  const RemoteTrackSubscriptionAllowedChanged({
+    required this.participantIdentity,
+    required this.trackSid,
+    required this.allowed,
+  });
+}
+
 /// The full list of active speakers. Anyone missing stopped speaking.
 @internal
 final class ActiveSpeakersChanged extends RoomBackendEvent {

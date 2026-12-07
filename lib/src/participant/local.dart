@@ -1066,8 +1066,13 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
       return;
     }
     if (room.backend case final backend?) {
-      // No backend supports them yet, setTrackSubscriptionPermissions throws.
-      logger.warning('Track subscription permissions are not supported yet on ${backend.name}');
+      // The backend sends them again after its reconnects.
+      if (room.supportsFeature(RoomBackendFeature.trackSubscriptionPermissions)) {
+        backend.setTrackSubscriptionPermissions(
+          allParticipantsAllowed: _allParticipantsAllowed,
+          trackPermissions: _participantTrackPermissions,
+        );
+      }
       return;
     }
     room.engine.signalClient.sendUpdateSubscriptionPermissions(

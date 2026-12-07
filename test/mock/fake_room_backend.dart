@@ -144,6 +144,14 @@ class FakeRoomBackend implements RoomBackend {
   Future<void> setAttributes(Map<String, String> attributes) async => calls.add('setAttributes $attributes');
 
   @override
+  void setTrackSubscriptionPermissions({
+    required bool allParticipantsAllowed,
+    required List<ParticipantTrackPermission> trackPermissions,
+  }) => calls.add(
+    'setTrackSubscriptionPermissions $allParticipantsAllowed ${trackPermissions.map((p) => p.participantIdentity)}',
+  );
+
+  @override
   void setSubscribed(ParticipantIdentity participantIdentity, TrackSid trackSid, bool subscribed) =>
       calls.add('setSubscribed $participantIdentity $trackSid $subscribed');
 

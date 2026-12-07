@@ -364,6 +364,34 @@ void main() {
       expect(() => room.localParticipant!.sendBytes([1]), throwsUnsupportedError);
     });
 
+    test('a publisher denying the subscription is reported', () async {
+      backend.emit(ParticipantInfoChanged(remoteParticipantData));
+      await settle();
+      final participant = room.remoteParticipants.values.single;
+      final publication = participant.trackPublications.values.first;
+
+      backend.emit(
+        RemoteTrackSubscriptionAllowedChanged(
+          participantIdentity: ParticipantIdentity(participant.identity),
+          trackSid: TrackSid(publication.sid),
+          allowed: false,
+        ),
+      );
+      await settle();
+      final event = seen.whereType<TrackSubscriptionPermissionChangedEvent>().single;
+      expect(event.publication, same(publication));
+      expect(event.state, TrackSubscriptionState.notAllowed);
+    });
+
+    test('track subscription permissions go to the backend', () {
+      backend.supportedFeatures = {RoomBackendFeature.trackSubscriptionPermissions};
+      room.localParticipant!.setTrackSubscriptionPermissions(
+        allParticipantsAllowed: false,
+        trackPermissions: [const ParticipantTrackPermission('bob', true, null)],
+      );
+      expect(backend.calls, contains('setTrackSubscriptionPermissions false (bob)'));
+    });
+
     test('features the backend supports do not throw', () {
       backend.supportedFeatures = {RoomBackendFeature.rpc};
       room.registerRpcMethod('m', (_) async => '');

@@ -116,6 +116,14 @@ abstract class RoomBackend {
 
   Future<void> setAttributes(Map<String, String> attributes);
 
+  /// Sets who may subscribe to the local participant's tracks and sends it
+  /// again after a reconnect. Only called when [supportedFeatures] has
+  /// [RoomBackendFeature.trackSubscriptionPermissions].
+  void setTrackSubscriptionPermissions({
+    required bool allParticipantsAllowed,
+    required List<ParticipantTrackPermission> trackPermissions,
+  });
+
   // Remote participants
 
   void setSubscribed(ParticipantIdentity participantIdentity, TrackSid trackSid, bool subscribed);

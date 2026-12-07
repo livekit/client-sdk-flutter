@@ -97,6 +97,7 @@ class JsRoomBackend implements RoomBackend {
     RoomBackendFeature.e2ee,
     RoomBackendFeature.rpc,
     RoomBackendFeature.dataStreams,
+    RoomBackendFeature.trackSubscriptionPermissions,
   };
 
   @override
@@ -381,6 +382,21 @@ class JsRoomBackend implements RoomBackend {
   @override
   Future<void> setAttributes(Map<String, String> attributes) =>
       _requireRoom().localParticipant.setAttributes(attributes.jsify() as JSObject).toDart;
+
+  @override
+  void setTrackSubscriptionPermissions({
+    required bool allParticipantsAllowed,
+    required List<ParticipantTrackPermission> trackPermissions,
+  }) {
+    final permissions = [
+      for (final permission in trackPermissions)
+        JsParticipantTrackPermission(
+          participantIdentity: permission.participantIdentity,
+          allowAll: permission.allTracksAllowed,
+        )..allowedTrackSids = [...?permission.allowedTrackSids?.map((sid) => sid.toJS)].toJS,
+    ];
+    _requireRoom().localParticipant.setTrackSubscriptionPermissions(allParticipantsAllowed, permissions.toJS);
+  }
 
   /// livekit-client republishes every local track after a full reconnect: it
   /// unpublishes the same track object and publishes it again, under a new

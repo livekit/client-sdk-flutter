@@ -123,6 +123,12 @@ extension type JsStreamBytesOptions._(JSObject _) implements JSObject {
   external set totalSize(int value);
 }
 
+extension type JsParticipantTrackPermission._(JSObject _) implements JSObject {
+  external factory JsParticipantTrackPermission({required String participantIdentity, required bool allowAll});
+
+  external set allowedTrackSids(JSArray<JSString> value);
+}
+
 extension type JsDataPublishOptions._(JSObject _) implements JSObject {
   external factory JsDataPublishOptions({required bool reliable});
 

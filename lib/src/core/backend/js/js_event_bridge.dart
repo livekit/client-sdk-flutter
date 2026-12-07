@@ -128,6 +128,14 @@ class JsEventBridge {
         );
         emitLater('track unsubscribed', () => event);
       })
+      ..onTrackSubscriptionPermissionChanged((publication, status, participant) {
+        final event = RemoteTrackSubscriptionAllowedChanged(
+          participantIdentity: ParticipantIdentity(participant.identity),
+          trackSid: TrackSid(publication.trackSid),
+          allowed: status != 'not_allowed',
+        );
+        emitLater('track subscription permission', () => event);
+      })
       ..onLocalTrackPublished(_onLocalTrackPublished)
       ..onActiveSpeakersChanged((speakers) {
         final event = ActiveSpeakersChanged([
