@@ -78,7 +78,7 @@ void main() {
 
       ws.gate = Completer<void>();
       ws.reached = Completer<void>();
-      container.engine.fullReconnectOnNext = true;
+      container.engine.setFullReconnectOnNext(true);
       ws.onDispose();
       await ws.reached!.future;
 

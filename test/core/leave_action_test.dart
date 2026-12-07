@@ -145,6 +145,10 @@ void main() {
     final subscriber = container.engine.subscriber?.pc as MockPeerConnection?;
     expect(publisher?.appliedConfiguration, isNotNull);
     expect(subscriber?.appliedConfiguration, isNotNull);
+    // libwebrtc rejects a gathering policy change once gathering started, so a
+    // resume must re-apply the same policy the transports were created with.
+    expect(publisher?.appliedConfiguration?['continualGatheringPolicy'], 'gather_continually');
+    expect(subscriber?.appliedConfiguration?['continualGatheringPolicy'], 'gather_continually');
   });
 
   test('Leave{RECONNECT} performs a full reconnect', () async {
@@ -172,7 +176,7 @@ void main() {
 
     // An earlier failure already decided the next attempt must be a full
     // reconnect. The server asking for a resume must not undo that.
-    container.engine.fullReconnectOnNext = true;
+    container.engine.setFullReconnectOnNext(true);
     sendLeave(lk_rtc.LeaveRequest_Action.RESUME, lk_models.DisconnectReason.MIGRATION);
 
     await answerFullReconnect(previousHandlers);

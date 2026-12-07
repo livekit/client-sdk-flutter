@@ -84,6 +84,84 @@ void main() {
       connector.handlers?.onData!(joinResponse.writeToBuffer());
     });
   });
+
+  group('ping', () {
+    bool sentPing(List<int> data) {
+      final req = lk_rtc.SignalRequest.fromBuffer(data);
+      return req.hasPing() || req.hasPingReq();
+    }
+
+    test('restarts on the new socket after a resume and times out without a pong', () async {
+      await client.connect(exampleUri, token, connectOptions: connectOptions, roomOptions: roomOptions);
+      final join = joinResponse.deepCopy()
+        ..join.pingInterval = 1
+        ..join.pingTimeout = 2;
+      connector.onData(join.writeToBuffer());
+
+      await client.connect(
+        exampleUri,
+        token,
+        connectOptions: connectOptions,
+        roomOptions: roomOptions,
+        reconnect: true,
+      );
+      final resumed = connector.sockets.last;
+      final disconnected = client.events.streamCtrl.stream.firstWhere((e) => e is SignalDisconnectedEvent);
+      connector.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
+
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      expect(resumed.sent.where(sentPing), isNotEmpty, reason: 'pings are sent on the resumed socket');
+
+      // No pong comes back, so the ping timeout reports the socket as lost.
+      await disconnected.timeout(const Duration(seconds: 2));
+    });
+
+    testWidgets('resume keeps pings disabled when the latest join omits ping settings', (tester) async {
+      addTearDown(client.dispose);
+      Future<void> connect({bool reconnect = false}) => client.connect(
+        exampleUri,
+        token,
+        connectOptions: connectOptions,
+        roomOptions: roomOptions,
+        reconnect: reconnect,
+      );
+
+      await connect();
+      final firstJoin = joinResponse.deepCopy()
+        ..join.pingInterval = 1
+        ..join.pingTimeout = 2;
+      connector.onData(firstJoin.writeToBuffer());
+
+      await connect();
+      connector.onData(joinResponse.writeToBuffer());
+      await connect(reconnect: true);
+      connector.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
+
+      await tester.pump(const Duration(seconds: 3));
+      expect(connector.sockets.last.sent.where(sentPing), isEmpty);
+      expect(client.connectionState, ConnectionState.connected);
+    });
+
+    test('a join with a zero ping interval keeps pings disabled, also after a resume', () async {
+      await client.connect(exampleUri, token, connectOptions: connectOptions, roomOptions: roomOptions);
+      final join = joinResponse.deepCopy()
+        ..join.pingInterval = 0
+        ..join.pingTimeout = 2;
+      connector.onData(join.writeToBuffer());
+      await client.connect(
+        exampleUri,
+        token,
+        connectOptions: connectOptions,
+        roomOptions: roomOptions,
+        reconnect: true,
+      );
+      connector.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
+
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(connector.sockets.expand((socket) => socket.sent).where(sentPing), isEmpty);
+      expect(client.connectionState, ConnectionState.connected);
+    });
+  });
 }
 
 final lk_rtc.SignalResponse joinResponse = lk_rtc.SignalResponse(

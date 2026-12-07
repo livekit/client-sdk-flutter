@@ -29,7 +29,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
       - name: Dart Format Check
         run: dart format . --set-exit-if-changed
@@ -40,7 +40,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
       - name: Import Sorter Check
         run: dart run import_sorter:main --no-comments --exit-if-changed
@@ -51,10 +51,23 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
       - name: Check version consistency
         run: dart run scripts/check_version.dart
+
+  publish-validation-check:
+    name: Publish Validation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-flutter
+      # Warnings are ignored: the exact flutter_webrtc pin always gives one,
+      # and the publish runs with --force. Errors fail the job.
+      - name: Validate package
+        run: dart pub publish --dry-run --ignore-warnings
 
   dart-analyze-check:
     name: Dart Analyze
@@ -62,7 +75,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
       - name: Dart Analyze Check
         run: flutter analyze
@@ -79,10 +92,23 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
       - name: Dart Test Check
         run: flutter test
+
+  native-test-check:
+    name: Native Test
+    # The audio-session policy decisions are made in shared_swift and carry no
+    # Flutter, WebRTC or AVFoundation dependency, so they run as a plain host
+    # Swift package -- no simulator, device or pod install.
+    runs-on: macos-latest
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v7
+      - name: Native Test Check
+        run: swift test --package-path test/native
 
   build-for-android:
     name: Android
@@ -90,7 +116,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
         with:
           java-version: "17.x"
@@ -104,7 +130,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
       - name: Ensure iOS SDK is available
         run: |
@@ -141,7 +167,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
       - name: Build for Windows
         working-directory: ./example
@@ -153,7 +179,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
       # See the iOS job, same flutter tool rsync recursion workaround.
       - name: Move example build dir outside the repository
@@ -178,7 +204,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
         with:
           java-version: "17.x"
@@ -196,7 +222,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
         with:
           java-version: "17.x"
@@ -210,7 +236,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
         with:
           java-version: "17.x"

@@ -58,7 +58,7 @@ void main() {
       }
     });
 
-    container.engine.fullReconnectOnNext = true;
+    container.engine.setFullReconnectOnNext(true);
     final droppedHandlers = ws.handlers;
     ws.onDispose();
     await disconnected.future;
@@ -108,7 +108,7 @@ void main() {
       await resumeDispose.future;
     });
 
-    container.engine.fullReconnectOnNext = true;
+    container.engine.setFullReconnectOnNext(true);
     final droppedHandlers = ws.handlers;
     ws.onDispose();
     await restartPaused.future;
@@ -133,7 +133,7 @@ void main() {
       await releaseTeardown.future;
     });
 
-    container.engine.fullReconnectOnNext = true;
+    container.engine.setFullReconnectOnNext(true);
     ws.onDispose();
     await teardownStarted.future;
 

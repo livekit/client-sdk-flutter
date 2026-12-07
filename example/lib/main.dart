@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_example/theme.dart';
 import 'package:logging/logging.dart';
@@ -28,10 +28,7 @@ void main() async {
   /// await LiveKitClient.initialize(
   ///  bypassVoiceProcessing: lkPlatformIsMobile(),
   /// );
-  await LiveKitClient.initialize(
-    zeroPlayoutDelay: true,
-    enableWARP: true,
-  );
+  await LiveKitClient.initialize();
   // Smoke test the Rust core with one synchronous FFI call at startup.
   Logger('LiveKitExample').info(rustCoreVersionLabel());
   runApp(const LiveKitExampleApp());

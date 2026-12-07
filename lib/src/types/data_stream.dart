@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io' show File;
 
+import 'package:meta/meta.dart';
+
 import '../data_stream/errors.dart';
 import '../data_stream/stream_reader.dart';
 import '../e2ee/options.dart';
@@ -20,12 +22,41 @@ class SendTextOptions {
   /// user defined attributes map that can carry additional info
   Map<String, String> attributes;
 
+  /// Whether to deflate-raw compress the payload when every recipient supports it. Defaults to
+  /// true; set false to opt out. Only honored on native platforms — web always sends uncompressed.
+  bool compress;
+
   SendTextOptions({
     this.topic,
     this.destinationIdentities = const [],
     this.attachments = const [],
     this.onProgress,
     this.attributes = const {},
+    this.compress = true,
+  });
+}
+
+/// Options for sending an in-memory byte payload with `sendBytes`.
+///
+/// Unlike a file send, nothing is inferred from the input: [name] defaults to `unknown` and the
+/// mime type to `application/octet-stream`.
+class SendBytesOptions {
+  String? topic;
+  String? name;
+  String? mimeType;
+  List<String> destinationIdentities = [];
+  Map<String, String> attributes;
+
+  /// See [SendTextOptions.compress].
+  bool compress;
+
+  SendBytesOptions({
+    this.topic,
+    this.name,
+    this.mimeType,
+    this.destinationIdentities = const [],
+    this.attributes = const {},
+    this.compress = true,
   });
 }
 
@@ -216,6 +247,7 @@ enum TextStreamOperationType {
   delete,
   reaction;
 
+  @internal
   static TextStreamOperationType? fromPBType(lk_models.DataStream_OperationType? type) {
     if (type == null) return TextStreamOperationType.create;
     switch (type) {
@@ -232,6 +264,7 @@ enum TextStreamOperationType {
     }
   }
 
+  @internal
   lk_models.DataStream_OperationType toPBType() {
     switch (this) {
       case TextStreamOperationType.create:

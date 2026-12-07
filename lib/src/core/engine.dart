@@ -38,6 +38,7 @@ import '../options.dart';
 import '../proto/livekit_models.pb.dart' as lk_models;
 import '../proto/livekit_rtc.pb.dart' as lk_rtc;
 import '../publication/local.dart';
+import '../support/abort_token.dart';
 import '../support/disposable.dart';
 import '../support/platform.dart' show lkPlatformIsTest, lkPlatformIs, PlatformType;
 import '../support/region_url_provider.dart';
@@ -49,6 +50,7 @@ import '../types/internal.dart';
 import '../types/other.dart';
 import '../utils/data_packet_buffer.dart';
 import '../utils/ttl_map.dart';
+import 'ice_restart_stats_fallback.dart';
 import 'signal_client.dart';
 import 'transport.dart';
 
@@ -89,6 +91,7 @@ int reconnectDelayInMs(int retryCount) {
   return (retryDelay * (0.5 + math.Random().nextDouble())).round();
 }
 
+@internal
 class Engine extends Disposable with EventsEmittable<EngineEvent> {
   static const _lossyDCLabel = '_lossy';
   static const _reliableDCLabel = '_reliable';
@@ -104,10 +107,11 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   Transport? subscriber;
 
   @internal
-  Transport? get primary => _subscriberPrimary ? subscriber : publisher;
+  Transport? get primary => _singlePCMode ? publisher : (_subscriberPrimary ? subscriber : publisher);
 
-  rtc.RTCDataChannel? get dataChannel =>
-      _subscriberPrimary ? _reliableDCSub ?? _lossyDCSub : _reliableDCPub ?? _lossyDCPub;
+  rtc.RTCDataChannel? get dataChannel => _singlePCMode
+      ? _reliableDCPub ?? _lossyDCPub
+      : (_subscriberPrimary ? _reliableDCSub ?? _lossyDCSub : _reliableDCPub ?? _lossyDCPub);
 
   // data channels for packets
   rtc.RTCDataChannel? _reliableDCPub;
@@ -122,6 +126,23 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   // this is helpful to know if we need to restart ICE on the publisher connection
   bool _hasPublished = false;
 
+  /// Whether the publisher transport has to be connected and restarted with the
+  /// session. In single PC mode it carries subscribed media and data from the
+  /// start, as `needsPublisher` is for client-sdk-js's publisher-only mode.
+  bool get _publisherRequired => _singlePCMode || _hasPublished;
+
+  bool _failNextV1Path = false;
+
+  /// Set when the server answered /rtc/v1 with ServiceNotFound and the session
+  /// fell back to /rtc. Kept across full reconnects, reset by [connect].
+  bool _v1PathUnavailable = false;
+
+  /// Testing only: the next connect over the /rtc/v1 path fails as if the server
+  /// did not have it (ServiceNotFound), so the client falls back to /rtc and
+  /// dual peer connection. Mirrors client-sdk-js's `failNextV1Path`.
+  @internal
+  void failNextV1Path() => _failNextV1Path = true;
+
   lk_models.ClientConfiguration? _clientConfiguration;
 
   // remember url and token for reconnect
@@ -133,6 +154,12 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   FastConnectOptions? fastConnectOptions;
 
   bool _subscriberPrimary = false;
+  bool _singlePCMode = false;
+
+  /// Track sid per media section mid, from the latest server description that
+  /// carried one. In single PC mode the receiving track's id is generated
+  /// locally, so this is the only way to tell which track arrived.
+  Map<String, String> _midToTrackId = const {};
 
   String? _connectedServerAddress;
   String? get connectedServerAddress => _connectedServerAddress;
@@ -141,7 +168,21 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   /// reconnect attempt, so it is false while an attempt runs unless a new
   /// request arrived mid-attempt — use [isFullReconnectInProgress] to ask
   /// what the running attempt is doing.
-  bool fullReconnectOnNext = false;
+  bool get fullReconnectOnNext => _fullReconnectOnNext;
+
+  /// Sets the pending full-reconnect request. A request made while a resume runs also ends that
+  /// resume at its next wait, and the next attempt is the full reconnect.
+  @internal
+  void setFullReconnectOnNext(bool value) {
+    final requested = value && !_fullReconnectOnNext;
+    _fullReconnectOnNext = value;
+    // the server has given up on the session a running resume would restore
+    if (requested && _attemptingReconnect && !_attemptIsFullReconnect) {
+      _attemptAbort?.abort(_FullReconnectRequested());
+    }
+  }
+
+  bool _fullReconnectOnNext = false;
 
   bool _attemptIsFullReconnect = false;
 
@@ -169,6 +210,14 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   final int _reconnectCount = defaultRetryDelaysInMs.length;
 
   bool _attemptingReconnect = false;
+
+  /// Ends the running reconnect attempt early: a full reconnect request, a signal drop or the
+  /// engine closing.
+  AbortToken? _attemptAbort;
+
+  /// A Leave asking for a full reconnect that already ended a resume, see resumeConnection. Its
+  /// turn in the serialized signal handlers comes later and must not request another one.
+  SignalLeaveEvent? _leaveActedOn;
 
   RegionUrlProvider? _regionUrlProvider;
 
@@ -283,10 +332,12 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   }) async {
     // Work from the previous connection, such as a full reconnect still tearing down, may still
     // be running. Closing its session stops it, and it leaves the reconnect state to this one.
-    _session.isClosed = true;
+    _closeSession();
     _session = _Session();
     _attemptingReconnect = false;
     _attemptIsFullReconnect = false;
+    // a new connection, possibly to another server, probes /rtc/v1 again
+    _v1PathUnavailable = false;
     // disconnect() cancels the signal listeners when it stops a pending
     // reconnect, so a connect starts from a fresh set.
     await _signalListener.cancelAll();
@@ -329,12 +380,37 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
     try {
       // wait for socket to connect rtc server
-      await signalClient.connect(
-        url,
-        token,
-        connectOptions: this.connectOptions,
-        roomOptions: this.roomOptions,
-      );
+      // once this server turned out not to serve /rtc/v1, full reconnects go
+      // straight to /rtc instead of probing v1 again
+      final signalOptions = _v1PathUnavailable
+          ? this.connectOptions.copyWith(singlePeerConnection: false)
+          : this.connectOptions;
+      try {
+        if (_failNextV1Path && signalOptions.singlePeerConnection) {
+          _failNextV1Path = false;
+          throw ConnectException('Simulated v1 path failure', reason: ConnectionErrorReason.ServiceNotFound);
+        }
+        await signalClient.connect(
+          url,
+          token,
+          connectOptions: signalOptions,
+          roomOptions: this.roomOptions,
+        );
+      } on ConnectException catch (e) {
+        // If v1 path returned ServiceNotFound, fall back to v0 (dual PC)
+        if (e.reason == ConnectionErrorReason.ServiceNotFound && signalOptions.singlePeerConnection) {
+          logger.warning('v1 signal path not found, falling back to dual PC mode');
+          _v1PathUnavailable = true;
+          await signalClient.connect(
+            url,
+            token,
+            connectOptions: signalOptions.copyWith(singlePeerConnection: false),
+            roomOptions: this.roomOptions,
+          );
+        } else {
+          rethrow;
+        }
+      }
       if (session.isClosed) {
         await signalClient.cleanUp();
         throw UnexpectedConnectionState('Engine closed while connecting');
@@ -402,9 +478,12 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     await subscriber?.dispose();
     subscriber = null;
 
+    _singlePCMode = false;
+    _midToTrackId = const {};
+
     await signalClient.cleanUp();
 
-    fullReconnectOnNext = false;
+    setFullReconnectOnNext(false);
     _attemptingReconnect = false;
 
     // Reset reliability state
@@ -442,7 +521,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
   Future<void> _onPublisherNegotiationError(Object error) async {
     if (error is NegotiationError) {
-      fullReconnectOnNext = true;
+      setFullReconnectOnNext(true);
     }
     await handleReconnect(
       ClientDisconnectReason.negotiationFailed,
@@ -482,6 +561,10 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   Future<void> _waitForReconnection() async {
     if (_isReconnecting) await _waitUntil(() => !_isReconnecting);
   }
+
+  /// Last reliable sequence the server received, from the reconnect response of the resume in
+  /// progress. Messages after it are resent when the resume is done.
+  int? _resumeLastMessageSeq;
 
   Future<void> _resendReliableMessagesForResume(int lastMessageSeq) async {
     logger.fine('Resending reliable messages from sequence $lastMessageSeq');
@@ -533,7 +616,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       }
 
       try {
-        if (_subscriberPrimary) {
+        if (_subscriberPrimary || _singlePCMode) {
           // make sure publisher transport is connected
           await ensurePublisherConnected();
 
@@ -804,7 +887,90 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       rtcConfiguration = rtcConfiguration.copyWith(encodedInsertableStreams: true);
     }
 
+    // Keep gathering candidates after the connection is up, like the Swift, Android and JS SDKs,
+    // so a network change (e.g. Wi-Fi to cellular) yields new candidates without an ICE restart.
+    // libwebrtc defaults to gathering once. An explicit value from the app wins.
+    if (rtcConfiguration.continualGatheringPolicy == null) {
+      rtcConfiguration = rtcConfiguration.copyWith(
+        continualGatheringPolicy: RTCContinualGatheringPolicy.gatherContinually,
+      );
+    }
+
     return rtcConfiguration;
+  }
+
+  void _handleOnTrack(rtc.RTCTrackEvent event) {
+    logger.fine('[WebRTC] pc.onTrack');
+
+    final stream = event.streams.firstOrNull;
+    if (stream == null) {
+      // we need the stream to get the track's id
+      logger.severe('received track without mediastream');
+      return;
+    }
+
+    // doesn't get called reliably
+    event.track.onEnded = () {
+      logger.fine('[WebRTC] track.onEnded');
+    };
+
+    // doesn't get called reliably
+    stream.onRemoveTrack = (_) {
+      logger.fine('[WebRTC] stream.onRemoveTrack');
+    };
+
+    if (signalClient.connectionState == ConnectionState.reconnecting ||
+        signalClient.connectionState == ConnectionState.connecting) {
+      final track = event.track;
+      final receiver = event.receiver;
+      events.once<EngineConnectedEvent>((event) async {
+        Timer(const Duration(milliseconds: 10), () {
+          events.emit(
+            EngineTrackAddedEvent(
+              track: track,
+              stream: stream,
+              receiver: receiver,
+            ),
+          );
+        });
+      });
+      return;
+    }
+
+    if (connectionState == ConnectionState.disconnected) {
+      logger.warning('skipping incoming track after Room disconnected');
+      return;
+    }
+
+    events.emit(
+      EngineTrackAddedEvent(
+        track: event.track,
+        stream: stream,
+        receiver: event.receiver,
+      ),
+    );
+  }
+
+  /// The track sid for the media section [receiver] belongs to, from the
+  /// server's mid to track id mapping. Null when the receiver's transceiver is
+  /// not found or its mid is not mapped.
+  @internal
+  Future<String?> getTrackIdForReceiver(rtc.RTCRtpReceiver? receiver) async {
+    if (receiver == null || _midToTrackId.isEmpty) return null;
+    final pc = (subscriber ?? publisher)?.pc;
+    if (pc == null) return null;
+    try {
+      final transceivers = await pc.getTransceivers();
+      final receiverId = receiver.receiverId;
+      for (final transceiver in transceivers) {
+        if (transceiver.receiver.receiverId == receiverId) {
+          return _midToTrackId[transceiver.mid];
+        }
+      }
+    } catch (e) {
+      logger.warning('[$objectId] getTrackIdForReceiver() failed: $e');
+    }
+    return null;
   }
 
   Future<void> _createPeerConnections(RTCConfiguration rtcConfiguration) async {
@@ -813,11 +979,14 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       rtcConfig: rtcConfiguration,
       connectOptions: connectOptions,
     );
-    subscriber = await Transport.create(
-      _peerConnectionCreate,
-      rtcConfig: rtcConfiguration,
-      connectOptions: connectOptions,
-    );
+
+    if (!_singlePCMode) {
+      subscriber = await Transport.create(
+        _peerConnectionCreate,
+        rtcConfig: rtcConfiguration,
+        connectOptions: connectOptions,
+      );
+    }
 
     publisher?.pc.onIceCandidate = (rtc.RTCIceCandidate candidate) {
       logger.fine('publisher onIceCandidate');
@@ -831,47 +1000,58 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       }
     };
 
-    subscriber?.pc.onIceCandidate = (rtc.RTCIceCandidate candidate) {
-      logger.fine('subscriber onIceCandidate');
-      signalClient.sendIceCandidate(candidate, lk_rtc.SignalTarget.SUBSCRIBER);
-    };
+    if (!_singlePCMode) {
+      subscriber?.pc.onIceCandidate = (rtc.RTCIceCandidate candidate) {
+        logger.fine('subscriber onIceCandidate');
+        signalClient.sendIceCandidate(candidate, lk_rtc.SignalTarget.SUBSCRIBER);
+      };
 
-    subscriber?.pc.onIceConnectionState = (rtc.RTCIceConnectionState state) async {
-      logger.fine('subscriber iceConnectionState: $state');
-      if (state == rtc.RTCIceConnectionState.RTCIceConnectionStateConnected) {
-        await _handleGettingConnectedServerAddress(subscriber!.pc);
+      subscriber?.pc.onIceConnectionState = (rtc.RTCIceConnectionState state) async {
+        logger.fine('subscriber iceConnectionState: $state');
+        if (state == rtc.RTCIceConnectionState.RTCIceConnectionStateConnected) {
+          await _handleGettingConnectedServerAddress(subscriber!.pc);
+        }
+      };
+
+      // in subscriber primary mode, the server opens the data channels on the subscriber
+      if (_subscriberPrimary) {
+        subscriber?.pc.onDataChannel = _onDataChannel;
       }
-    };
 
-    publisher?.onOffer = (offer) {
-      logger.fine('publisher onOffer');
-      signalClient.sendOffer(offer);
+      subscriber?.pc.onConnectionState = (state) async {
+        events.emit(
+          EngineSubscriberPeerStateUpdatedEvent(
+            state: state,
+            isPrimary: _subscriberPrimary,
+          ),
+        );
+        logger.fine('subscriber connectionState: $state');
+        // A peer connection of a running full reconnect can fail and then connect before the
+        // attempt ends. The attempt checks its peer connections before it succeeds, so a request from
+        // here would only start another full reconnect after it.
+        if (!_attemptIsFullReconnect && (state.isDisconnected() || state.isFailed())) {
+          await handleReconnect(
+            state.isFailed()
+                ? ClientDisconnectReason.peerConnectionFailed
+                : ClientDisconnectReason.peerConnectionClosed,
+            reconnectReason: lk_models.ReconnectReason.RR_SUBSCRIBER_FAILED,
+          );
+        }
+      };
+    }
+
+    publisher?.onOffer = (offer, offerId) {
+      logger.fine('publisher onOffer (offerId: $offerId)');
+      signalClient.sendOffer(offer, offerId);
     };
 
     publisher?.onNegotiationError = _onPublisherNegotiationError;
-
-    // in subscriber primary mode, server side opens sub data channels.
-    if (_subscriberPrimary) {
-      subscriber?.pc.onDataChannel = _onDataChannel;
-    }
-
-    subscriber?.pc.onConnectionState = (state) async {
-      events.emit(
-        EngineSubscriberPeerStateUpdatedEvent(
-          state: state,
-          isPrimary: _subscriberPrimary,
-        ),
-      );
-      logger.fine('subscriber connectionState: $state');
-      if (state.isDisconnected() || state.isFailed()) {
-        await handleReconnect(
-          state.isFailed() ? ClientDisconnectReason.peerConnectionFailed : ClientDisconnectReason.peerConnectionClosed,
-          reconnectReason: lk_models.ReconnectReason.RR_SUBSCRIBER_FAILED,
-        );
-      }
-    };
+    // subscribed video arrives on the publisher's recvonly sections in single PC mode
+    publisher?.negotiateReceivedVideoDependencyDescriptor = _singlePCMode;
+    publisher?.negotiateOpusNack = _singlePCMode;
 
     publisher?.pc.onConnectionState = (state) async {
+      publisher?.updateConnectionState(state);
       if ([
         rtc.RTCPeerConnectionState.RTCPeerConnectionStateClosed,
         rtc.RTCPeerConnectionState.RTCPeerConnectionStateFailed,
@@ -882,11 +1062,12 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       events.emit(
         EnginePublisherPeerStateUpdatedEvent(
           state: state,
-          isPrimary: !_subscriberPrimary,
+          isPrimary: _singlePCMode || !_subscriberPrimary,
         ),
       );
       logger.fine('publisher connectionState: $state');
-      if (state.isDisconnected() || state.isFailed()) {
+      // left to the running full reconnect, as for the subscriber
+      if (!_attemptIsFullReconnect && (state.isDisconnected() || state.isFailed())) {
         await handleReconnect(
           state.isFailed() ? ClientDisconnectReason.peerConnectionFailed : ClientDisconnectReason.peerConnectionClosed,
           reconnectReason: lk_models.ReconnectReason.RR_PUBLISHER_FAILED,
@@ -894,62 +1075,19 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       }
     };
 
-    subscriber?.pc.onTrack = (rtc.RTCTrackEvent event) {
-      logger.fine('[WebRTC] pc.onTrack');
-
-      final stream = event.streams.firstOrNull;
-      if (stream == null) {
-        // we need the stream to get the track's id
-        logger.severe('received track without mediastream');
-        return;
-      }
-
-      // doesn't get called reliably
-      event.track.onEnded = () {
-        logger.fine('[WebRTC] track.onEnded');
-      };
-
-      // doesn't get called reliably
-      stream.onRemoveTrack = (_) {
-        logger.fine('[WebRTC] stream.onRemoveTrack');
-      };
-
-      if (signalClient.connectionState == ConnectionState.reconnecting ||
-          signalClient.connectionState == ConnectionState.connecting) {
-        final track = event.track;
-        final receiver = event.receiver;
-        events.once<EngineConnectedEvent>((event) async {
-          Timer(const Duration(milliseconds: 10), () {
-            events.emit(
-              EngineTrackAddedEvent(
-                track: track,
-                stream: stream,
-                receiver: receiver,
-              ),
-            );
-          });
-        });
-        return;
-      }
-
-      if (connectionState == ConnectionState.disconnected) {
-        logger.warning('skipping incoming track after Room disconnected');
-        return;
-      }
-
-      events.emit(
-        EngineTrackAddedEvent(
-          track: event.track,
-          stream: stream,
-          receiver: event.receiver,
-        ),
-      );
-    };
+    // In single PC mode, tracks arrive via publisher; otherwise via subscriber.
+    if (_singlePCMode) {
+      publisher?.pc.onTrack = _handleOnTrack;
+    } else {
+      subscriber?.pc.onTrack = _handleOnTrack;
+    }
 
     // doesn't get called reliably, doesn't work on mac
-    subscriber?.pc.onRemoveTrack = (rtc.MediaStream stream, rtc.MediaStreamTrack track) {
-      logger.fine('[WebRTC] ${track.id} pc.onRemoveTrack');
-    };
+    if (!_singlePCMode) {
+      subscriber?.pc.onRemoveTrack = (rtc.MediaStream stream, rtc.MediaStreamTrack track) {
+        logger.fine('[WebRTC] ${track.id} pc.onRemoveTrack');
+      };
+    }
 
     // also handle messages over the pub channel, for backwards compatibility
     try {
@@ -962,7 +1100,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       _lossyDCPub?.stateChangeStream.listen(
         (state) => events.emit(
           PublisherDataChannelStateUpdatedEvent(
-            isPrimary: !_subscriberPrimary,
+            isPrimary: _singlePCMode || !_subscriberPrimary,
             state: state,
             type: Reliability.lossy,
           ),
@@ -991,7 +1129,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       _reliableDCPub?.stateChangeStream.listen(
         (state) => events.emit(
           PublisherDataChannelStateUpdatedEvent(
-            isPrimary: !_subscriberPrimary,
+            isPrimary: _singlePCMode || !_subscriberPrimary,
             state: state,
             type: Reliability.reliable,
           ),
@@ -1189,29 +1327,13 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
           identity: dp.participantIdentity,
         ),
       );
-    } else if (dp.whichValue() == lk_models.DataPacket_Value.streamHeader) {
-      // Data Stream Header
+    } else if (dp.whichValue() == lk_models.DataPacket_Value.streamHeader ||
+        dp.whichValue() == lk_models.DataPacket_Value.streamChunk ||
+        dp.whichValue() == lk_models.DataPacket_Value.streamTrailer) {
+      // Data stream header / chunk / trailer, forwarded whole — see EngineDataStreamPacketEvent.
       events.emit(
-        EngineDataStreamHeaderEvent(
-          header: dp.streamHeader,
-          identity: dp.participantIdentity,
-          encryptionType: encryptionType,
-        ),
-      );
-    } else if (dp.whichValue() == lk_models.DataPacket_Value.streamChunk) {
-      // Data Stream Chunk
-      events.emit(
-        EngineDataStreamChunkEvent(
-          chunk: dp.streamChunk,
-          identity: dp.participantIdentity,
-          encryptionType: encryptionType,
-        ),
-      );
-    } else if (dp.whichValue() == lk_models.DataPacket_Value.streamTrailer) {
-      // Data Stream trailer
-      events.emit(
-        EngineDataStreamTrailerEvent(
-          trailer: dp.streamTrailer,
+        EngineDataStreamPacketEvent(
+          packet: dp,
           identity: dp.participantIdentity,
           encryptionType: encryptionType,
         ),
@@ -1241,12 +1363,12 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     // `leaveReconnect` is intentionally not escalated: since protocol v13 a server
     // Leave carries an action, and `RESUME` (what the server sends for a node
     // migration) must stay a resume. The callers that need a full reconnect
-    // (`RECONNECT` leave, connection check) set `fullReconnectOnNext` themselves.
+    // (`RECONNECT` leave, connection check) call `setFullReconnectOnNext` themselves.
     if ([
       ClientDisconnectReason.negotiationFailed,
       ClientDisconnectReason.peerConnectionFailed,
     ].contains(reason)) {
-      fullReconnectOnNext = true;
+      setFullReconnectOnNext(true);
     }
 
     _isReconnecting = true;
@@ -1310,7 +1432,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     // Reason based escalation is decided in handleReconnect. The server side
     // switch is checked here so the latest ClientConfiguration wins.
     if (_clientConfiguration?.resumeConnection == lk_models.ClientConfigSetting.DISABLED) {
-      fullReconnectOnNext = true;
+      setFullReconnectOnNext(true);
     }
 
     // Consume the flag up front: this attempt's mode is now fixed, and from
@@ -1318,24 +1440,28 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     // arrived while we were running (e.g. a server RECONNECT leave during a
     // resume), which the finally block dispatches. Mirrors client-sdk-js.
     final fullReconnect = fullReconnectOnNext;
-    fullReconnectOnNext = false;
+    setFullReconnectOnNext(false);
     _attemptIsFullReconnect = fullReconnect;
 
     // Once disconnect() closes this session the attempt neither succeeded nor failed. Once a
     // connect() replaces it, the reconnect state belongs to the new connection.
     final session = _session;
     var succeeded = false;
+    final abort = AbortToken();
+    _attemptAbort = abort;
     try {
       _attemptingReconnect = true;
 
       if (await signalClient.networkIsAvailable() == false) {
         logger.fine('no internet connection, waiting...');
-        await signalClient.events.waitFor<SignalConnectivityChangedEvent>(
-          duration: connectOptions.timeouts.connection * 10,
-          filter: (event) => !event.state.contains(ConnectivityResult.none),
-          onTimeout: () => throw ConnectException(
-            'attemptReconnect: Timed out waiting for SignalConnectivityChangedEvent',
-            reason: ConnectionErrorReason.Timeout,
+        await abort.guard(
+          signalClient.events.waitFor<SignalConnectivityChangedEvent>(
+            duration: connectOptions.timeouts.connection * 10,
+            filter: (event) => !event.state.contains(ConnectivityResult.none),
+            onTimeout: () => throw ConnectException(
+              'attemptReconnect: Timed out waiting for SignalConnectivityChangedEvent',
+              reason: ConnectionErrorReason.Timeout,
+            ),
           ),
         );
       }
@@ -1343,31 +1469,30 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       if (fullReconnect) {
         await restartConnection();
       } else {
-        await resumeConnection(
-          reason,
-          reconnectReason: reconnectReason,
-        );
+        await _resumeConnection(reason, reconnectReason, abort);
       }
       if (session.isClosed) return;
       _clearPendingReconnect();
       _attemptingReconnect = false;
       _isReconnecting = false;
       succeeded = true;
-    } catch (e) {
+    } catch (error) {
       if (session.isClosed) return;
-      _reconnectAttempts = _reconnectAttempts + 1;
-      logger.fine('attemptReconnect: ${fullReconnect ? 'full reconnect' : 'resume'} failed: $e');
-      bool recoverable = true;
-      if (fullReconnect || e is WebSocketException || e is MediaConnectException) {
-        // a failed full reconnect stays a full reconnect; a resume that failed
-        // at the transport or media layer cannot be resumed again
-        fullReconnectOnNext = true;
-      }
-
-      if (e is UnexpectedConnectionState || e is CertificatePinningException) {
-        // certificate pinning failures are deterministic, retrying would only
-        // repeat TLS handshakes against an untrusted endpoint
-        recoverable = false;
+      // certificate pinning failures are deterministic, retrying would only
+      // repeat TLS handshakes against an untrusted endpoint
+      final recoverable = error is! UnexpectedConnectionState && error is! CertificatePinningException;
+      // A full reconnect requested first decides a recoverable failure, also one of a step it led
+      // to, such as an offer that failed after the server asked for the full reconnect. It switches
+      // the mode of the next attempt and is no failed attempt: it only ends a resume, and the full
+      // reconnect after it is counted.
+      final fullReconnectRequested = recoverable && abort.reason is _FullReconnectRequested;
+      if (!fullReconnectRequested) _reconnectAttempts = _reconnectAttempts + 1;
+      logger.fine('attemptReconnect: ${fullReconnect ? 'full reconnect' : 'resume'} failed: $error');
+      if (fullReconnect || fullReconnectRequested || error is WebSocketException || error is MediaConnectException) {
+        // a failed full reconnect stays a full reconnect. A resume that failed
+        // at the transport or media layer cannot be resumed again. Set without the setter, this
+        // attempt has already ended and nothing waits for a request any more.
+        _fullReconnectOnNext = true;
       }
 
       if (recoverable) {
@@ -1381,13 +1506,14 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         await cleanUp();
         events.emit(
           EngineDisconnectedEvent(
-            reason: e is CertificatePinningException
+            reason: error is CertificatePinningException
                 ? DisconnectReason.signalingConnectionFailure
                 : DisconnectReason.disconnected,
           ),
         );
       }
     } finally {
+      if (identical(_attemptAbort, abort)) _attemptAbort = null;
       if (identical(session, _session)) {
         _attemptingReconnect = false;
         _attemptIsFullReconnect = false;
@@ -1403,16 +1529,29 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     }
   }
 
+  /// Resumes outside a reconnect attempt, with a token of its own. [attemptReconnect] resumes
+  /// with the attempt's token instead, which a full reconnect request and the engine closing
+  /// also abort.
   Future<void> resumeConnection(
     ClientDisconnectReason reason, {
     lk_models.ReconnectReason? reconnectReason,
-  }) async {
+  }) => _resumeConnection(reason, reconnectReason, AbortToken());
+
+  Future<void> _resumeConnection(
+    ClientDisconnectReason reason,
+    lk_models.ReconnectReason? reconnectReason,
+    AbortToken abort,
+  ) async {
     if (isClosed) {
       return;
     }
 
     events.emit(const EngineResumingEvent());
+    // from this resume's reconnect response only
+    _resumeLastMessageSeq = null;
 
+    // a resume that was aborted before it dials does not dial
+    abort.throwIfAborted();
     // wait for socket to connect rtc server
     await signalClient.connect(
       url!,
@@ -1423,46 +1562,119 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       reconnectReason: reconnectReason,
     );
 
-    await events.waitFor<SignalReconnectedEvent>(
-      duration: connectOptions.timeouts.connection,
-      onTimeout: () => throw ConnectException(
-        'resumeConnection: Timed out waiting for SignalReconnectedEvent',
-        reason: ConnectionErrorReason.Timeout,
+    // Armed only now: until connect() replaced the old socket, its close is no reason to give up
+    // on the new one. Watched apart from the serialized signal handlers, which can still be busy
+    // with the reconnect response, so a Leave asking for a full reconnect is seen before the close
+    // that follows it and the retry is the full reconnect.
+    void severed() => abort.abort(
+      ConnectException('resumeConnection: signal connection severed', reason: ConnectionErrorReason.InternalError),
+    );
+    final watcher = signalClient.createListener()
+      ..on<SignalLeaveEvent>((event) {
+        if (!event.requestsFullReconnect || abort.isAborted) return;
+        _leaveActedOn = event;
+        abort.abort(_FullReconnectRequested());
+      })
+      ..on<SignalDisconnectedEvent>((event) {
+        if (event.reason == DisconnectReason.disconnected) severed();
+      });
+    try {
+      // a socket that closed before the listener was added
+      if (signalClient.connectionState != ConnectionState.connected) severed();
+      await _resumeOnSignalConnection(reason, abort);
+    } finally {
+      await watcher.dispose();
+    }
+  }
+
+  Future<void> _resumeOnSignalConnection(ClientDisconnectReason reason, AbortToken abort) async {
+    await abort.guard(
+      events.waitFor<SignalReconnectedEvent>(
+        duration: connectOptions.timeouts.connection,
+        onTimeout: () => throw ConnectException(
+          'resumeConnection: Timed out waiting for SignalReconnectedEvent',
+          reason: ConnectionErrorReason.Timeout,
+        ),
       ),
     );
 
     logger.fine('resumeConnection: reason: ${reason.name}');
 
-    if (_hasPublished) {
+    // Only a publisher that is restarted has an ICE restart to wait for. In dual PC mode that is a
+    // publisher negotiated before the resume, so a client that never published resumes as fast as
+    // before. In single PC mode the publisher is the only peer connection and carries everything,
+    // so it is always restarted and always waited for.
+    Transport? restartingPublisher;
+    IceRestartStatsFallback? statsFallback;
+    if (_publisherRequired) {
       logger.fine('resumeConnection: negotiating publisher...');
-      await publisher!.createAndSendOffer(
+      final publisher = this.publisher!;
+      // legacy, for a publisher that does not report its selected candidate pair
+      statsFallback = await abort.guard(IceRestartStatsFallback.beforeRestart(publisher));
+      final previousRestart = publisher.iceRestartOfferId;
+      await publisher.createAndSendOffer(
         const RTCOfferOptions(
           iceRestart: true,
         ),
       );
+      if (publisher.iceRestartOfferId != previousRestart) {
+        restartingPublisher = publisher;
+      } else {
+        logger.warning('resumeConnection: the publisher ICE restart offer was not sent, not waiting for it');
+      }
     }
+    final publisherWait = Stopwatch()..start();
 
     final isConnected = (await primary?.pc.getConnectionState())?.isConnected() ?? false;
 
     logger.fine('resumeConnection: primary is connected: $isConnected');
 
     if (!isConnected) {
-      subscriber!.restartingIce = true;
+      if (!_singlePCMode && subscriber != null) {
+        subscriber!.restartingIce = true;
+      }
       logger.fine('resumeConnection: Waiting for primary to connect...');
-      await events.waitFor<EnginePeerStateUpdatedEvent>(
-        filter: (event) => event.isPrimary && event.state.isConnected(),
-        duration: connectOptions.timeouts.peerConnection,
-        onTimeout: () =>
-            throw MediaConnectException('resumeConnection: Timed out waiting for EnginePeerStateUpdatedEvent'),
+      await abort.guard(
+        events.waitFor<EnginePeerStateUpdatedEvent>(
+          filter: (event) => event.isPrimary && event.state.isConnected(),
+          duration: connectOptions.timeouts.peerConnection,
+          onTimeout: () =>
+              throw MediaConnectException('resumeConnection: Timed out waiting for EnginePeerStateUpdatedEvent'),
+        ),
       );
       logger.fine('resumeConnection: primary connected');
     }
 
-    // The socket can drop while the peer connections were being restored. A
-    // resume that ends with a dead signal connection is a failure, not a
-    // success: throwing here lets the retry path run another resume instead of
-    // reporting the room as reconnected and cancelling the pending request.
-    // Mirrors the re-check in client-sdk-js and rust-sdks.
+    // The primary check above passes on a publisher or subscriber that still reports connected over
+    // its old candidate pair, which after a migration leads to the old media node. Until the
+    // publisher has finished its ICE restart, reliable data sent now would be lost, so the resume
+    // is not done before that. Both waits count from the restart offer.
+    if (restartingPublisher != null) {
+      logger.fine('resumeConnection: waiting for the publisher to finish its ICE restart...');
+      await _waitForPublisherIceRestart(
+        restartingPublisher,
+        statsFallback,
+        abort,
+        connectOptions.timeouts.peerConnection - publisherWait.elapsed,
+      );
+      logger.fine('resumeConnection: publisher reconnected after ${publisherWait.elapsedMilliseconds} ms');
+    }
+
+    // Resent only now: before the publisher finished its ICE restart they could take the old
+    // candidate pair, after a migration to the old node, and be lost again. Sends held during the
+    // reconnect go out after these, once _isReconnecting is cleared.
+    final lastMessageSeq = _resumeLastMessageSeq;
+    _resumeLastMessageSeq = null;
+    if (lastMessageSeq != null) {
+      await _resendReliableMessagesForResume(lastMessageSeq);
+    }
+
+    // The socket can drop, the engine close or the server give up while the peer connections
+    // were being restored or the messages above were resent. Reporting the room as reconnected
+    // then would cancel the retry the drop requested. The connection state is read as well, it
+    // changes with the close itself, before any listener hears of it. Mirrors the re-check in
+    // client-sdk-js and rust-sdks.
+    abort.throwIfAborted();
     if (signalClient.connectionState != ConnectionState.connected) {
       throw ConnectException(
         'resumeConnection: signal connection severed during resume',
@@ -1472,6 +1684,60 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
     _isReconnecting = false;
     events.emit(const EngineResumedEvent());
+  }
+
+  // A restart is finished once its answer is applied, the publisher is connected and its selected
+  // candidate pair was set up by this restart. Neither the state nor the answer is enough on its
+  // own: the publisher keeps reporting connected over its old pair, and a resume on the same node
+  // changes no state at all. The pair moves to the new ICE generation in both cases, and never
+  // moves when the publisher cannot reach the server.
+  //
+  // The pair is told apart by the ICE username fragments of the restart offer and its answer,
+  // which are new in every restart, from the pair reports of the publisher. A publisher that does
+  // not report its pair uses [statsFallback] instead.
+  //
+  // Fails with a MediaConnectException when the restart does not finish in time or the publisher
+  // fails, so the next attempt is a full reconnect, and with the reason of [abort] once the attempt
+  // is aborted.
+  Future<void> _waitForPublisherIceRestart(
+    Transport publisher,
+    IceRestartStatsFallback? statsFallback,
+    AbortToken abort,
+    Duration timeout,
+  ) async {
+    final waited = Stopwatch()..start();
+    while (true) {
+      abort.throwIfAborted();
+      if (isDisposed || publisher.isDisposed) {
+        throw ConnectException(
+          'resumeConnection: engine closed while waiting for the publisher',
+          reason: ConnectionErrorReason.InternalError,
+        );
+      }
+      final state = publisher.reportedConnectionState;
+      // the first pair report can come during the wait, from then on it is used
+      final fallback = publisher.reportsSelectedPair ? null : statsFallback;
+      if (publisher.iceRestartAnswered && state == rtc.RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        final done = fallback != null
+            ? await abort.guard(fallback.showsIceRestartPair())
+            : publisher.selectedPairIsFromIceRestart;
+        if (done) return;
+      }
+      if (state == rtc.RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
+          state == rtc.RTCPeerConnectionState.RTCPeerConnectionStateClosed) {
+        throw MediaConnectException('resumeConnection: publisher $state during its ICE restart');
+      }
+      final remaining = timeout - waited.elapsed;
+      if (remaining <= Duration.zero) {
+        throw MediaConnectException('resumeConnection: Timed out waiting for the publisher ICE restart');
+      }
+      if (publisher.isDisposed) continue;
+      await Future.any([
+        publisher.iceRestartChanged,
+        abort.future,
+        if (fallback != null) Future<void>.delayed(IceRestartStatsFallback.pollInterval),
+      ]).timeout(remaining, onTimeout: () {});
+    }
   }
 
   @internal
@@ -1530,8 +1796,19 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         fastConnectOptions: fastConnectOptions,
       );
 
-      if (_hasPublished) {
+      if (_publisherRequired) {
         await ensurePublisherConnected();
+      }
+      // A closed session also closes its peer connections, which is no failure of this attempt.
+      if (session.isClosed) return;
+
+      // Their handlers leave failures to this attempt, and a failed or closed peer connection
+      // reports no further change. A disconnected one does, and is handled then like any other.
+      for (final transport in [subscriber, publisher]) {
+        final state = transport?.pc.connectionState;
+        if (state != null && (state.isFailed() || state == rtc.RTCPeerConnectionState.RTCPeerConnectionStateClosed)) {
+          throw MediaConnectException('restartConnection: a peer connection is $state after the join');
+        }
       }
 
       // fullReconnectOnNext is not cleared here. attemptReconnect consumed the
@@ -1570,8 +1847,18 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     required Iterable<lk_rtc.TrackPublishedResponse>? publishTracks,
     required List<String> trackSidsDisabled,
   }) async {
-    final previousAnswer = (await subscriber?.pc.getLocalDescription())?.toPBType();
-    final previousOffer = (await subscriber?.pc.getRemoteDescription())?.toPBType();
+    lk_rtc.SessionDescription? previousAnswer;
+    lk_rtc.SessionDescription? previousOffer;
+
+    if (_singlePCMode) {
+      // In single PC mode, answer = publisher's remoteDescription,
+      // offer = publisher's localDescription.
+      previousAnswer = (await publisher?.pc.getRemoteDescription())?.toPBType();
+      previousOffer = (await publisher?.pc.getLocalDescription())?.toPBType();
+    } else {
+      previousAnswer = (await subscriber?.pc.getLocalDescription())?.toPBType();
+      previousOffer = (await subscriber?.pc.getRemoteDescription())?.toPBType();
+    }
 
     // Build data channel receive states for reliability
     final dataChannelReceiveStates = <lk_rtc.DataChannelReceiveState>[];
@@ -1609,6 +1896,9 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     ..on<SignalJoinResponseEvent>((event) async {
       // create peer connections
       _subscriberPrimary = event.response.subscriberPrimary;
+      // Derive single PC mode from the actual signal path, not just the option.
+      // If v1 was unavailable, signalClient falls back to v0 and useV1SignalPath=false.
+      _singlePCMode = signalClient.useV1SignalPath;
       _serverInfo = event.response.serverInfo;
       final iceServersFromServer = event.response.iceServers.map((e) => e.toSDKType()).toList();
 
@@ -1634,7 +1924,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         await _createPeerConnections(rtcConfiguration);
       }
 
-      if (!_subscriberPrimary || event.response.fastPublish) {
+      if (_singlePCMode || !_subscriberPrimary || event.response.fastPublish) {
         _enabledPublishCodecs = event.response.enabledPublishCodecs;
 
         /// for subscriberPrimary, we negotiate when necessary (lazy)
@@ -1646,6 +1936,17 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       events.emit(EngineJoinResponseEvent(response: event.response));
     })
     ..on<SignalReconnectResponseEvent>((event) async {
+      // A response whose socket was replaced, while it waited behind other signal handlers or
+      // while it was applied, must not configure the peer connections or complete the resume
+      // that already runs on the next socket. A full reconnect can also replace the peer
+      // connections themselves meanwhile, so this is checked again after every await.
+      bool replaced() {
+        if (event.socketStillCurrent()) return false;
+        logger.fine('ignoring the reconnect response of a socket that was already replaced');
+        return true;
+      }
+
+      if (replaced()) return;
       final iceServersFromServer = event.response.iceServers.map((e) => e.toSDKType()).toList();
 
       if (iceServersFromServer.isNotEmpty) {
@@ -1665,18 +1966,22 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         serverResponseForceRelay: event.response.clientConfiguration.forceRelay,
         serverProvidedIceServers: _serverProvidedIceServers,
       );
+      if (replaced()) return;
 
       await publisher?.pc.setConfiguration(rtcConfiguration.toMap());
-      await subscriber?.pc.setConfiguration(rtcConfiguration.toMap());
+      if (replaced()) return;
+      if (!_singlePCMode) {
+        await subscriber?.pc.setConfiguration(rtcConfiguration.toMap());
+        if (replaced()) return;
+      }
 
-      if (!_subscriberPrimary) {
+      if (_singlePCMode || !_subscriberPrimary) {
         await negotiate();
       }
+      if (replaced()) return;
 
-      // Handle reliable message resending
-      if (event.response.hasLastMessageSeq()) {
-        await _resendReliableMessagesForResume(event.response.lastMessageSeq);
-      }
+      // the resume resends unacknowledged reliable messages once the publisher is back
+      _resumeLastMessageSeq = event.response.hasLastMessageSeq() ? event.response.lastMessageSeq : null;
 
       events.emit(const SignalReconnectedEvent());
     })
@@ -1699,7 +2004,11 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     })
     ..on<SignalDisconnectedEvent>((event) async {
       logger.fine('Signal disconnected ${event.reason}');
-      if (event.reason == DisconnectReason.disconnected && !isClosed) {
+      // disconnect() marks the engine closed before it tears anything down,
+      // so a close that arrives during that teardown starts no reconnect.
+      // A close that waited here while a newer socket took over, such as
+      // one a full reconnect opened, is no reason to reconnect that one.
+      if (event.reason == DisconnectReason.disconnected && !isClosed && event.socketStillCurrent()) {
         await handleReconnect(
           ClientDisconnectReason.signal,
           reconnectReason: lk_models.ReconnectReason.RR_SIGNAL_DISCONNECTED,
@@ -1712,25 +2021,33 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       // relaying here produced a duplicate disconnect per failure.
     })
     ..on<SignalOfferEvent>((event) async {
+      if (_singlePCMode) {
+        // In single PC mode, server uses mediaSectionsRequirement instead of offers.
+        logger.warning('Received SignalOfferEvent in single PC mode, ignoring');
+        return;
+      }
+      // Read once: disconnect() or a full reconnect can dispose and clear the
+      // subscriber while this handler awaits.
+      final subscriber = this.subscriber;
       if (subscriber == null) {
         logger.warning('[$objectId] subscriber is null');
         return;
       }
-      final signalingState = await subscriber!.pc.getSignalingState();
+      final signalingState = await subscriber.pc.getSignalingState();
       logger.fine(
         '[$objectId] Received server offer(type: ${event.sd.type}, '
-        '$signalingState)',
+        'offerId: ${event.offerId}, $signalingState)',
       );
       logger.finer('sdp: ${event.sd.sdp}');
 
-      await subscriber!.setRemoteDescription(event.sd);
+      _midToTrackId = event.midToTrackId;
+      await subscriber.setRemoteDescription(event.sd, offerId: event.offerId);
 
       try {
-        final answer = await subscriber!.pc.createAnswer();
+        final answer = await subscriber.createAndSetAnswer(event.sd);
         logger.fine('Created answer');
         logger.finer('sdp: ${answer.sdp}');
-        await subscriber!.pc.setLocalDescription(answer);
-        signalClient.sendAnswer(answer);
+        signalClient.sendAnswer(answer, event.offerId);
       } catch (_) {
         logger.severe('[$objectId] Failed to createAnswer()');
       }
@@ -1739,12 +2056,34 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       if (publisher == null) {
         return;
       }
-      logger.fine('received answer (type: ${event.sd.type})');
-      logger.finer('sdp: ${event.sd.sdp}');
-      await publisher!.setRemoteDescription(event.sd);
+      // an answer to an older offer is never applied by the publisher transport, so
+      // neither its mapping nor anything else in it may replace the current state
+      if (publisher!.isStaleAnswer(event.offerId)) {
+        logger.warning(
+          'ignoring answer for old offer ${event.offerId}, latest is ${publisher!.latestOfferId}',
+        );
+        return;
+      }
+      logger.fine('received answer (type: ${event.sd.type}, offerId: ${event.offerId})');
+      logger.finer('sdp: ${event.sd.sdp}, midToTrackId: ${event.midToTrackId}');
+      // In dual PC mode the publisher answer carries no mapping and must not clobber
+      // the subscriber offer's. An empty mapping would wipe the current one as well.
+      if (_singlePCMode && event.midToTrackId.isNotEmpty) {
+        _midToTrackId = event.midToTrackId;
+      }
+      await publisher!.setRemoteDescription(event.sd, offerId: event.offerId);
       events.emit(const EngineSubscribedCodecRefreshRequestedEvent());
     })
     ..on<SignalTrickleEvent>((event) async {
+      if (_singlePCMode) {
+        if (publisher == null) {
+          logger.warning('Received ${SignalTrickleEvent} but publisher was null.');
+          return;
+        }
+        logger.fine('got ICE candidate from peer (single PC mode)');
+        await publisher!.addIceCandidate(event.candidate);
+        return;
+      }
       if (publisher == null || subscriber == null) {
         logger.warning('Received ${SignalTrickleEvent} but publisher or subscriber was null.');
         return;
@@ -1782,14 +2121,25 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         // an escalation from an already-failed resume must not be downgraded here.
         // reconnect immediately instead of waiting for next attempt
         await handleReconnect(ClientDisconnectReason.leaveReconnect);
-      } else if (event.action == lk_rtc.LeaveRequest_Action.RECONNECT || event.canReconnect) {
-        fullReconnectOnNext = true;
+      } else if (event.requestsFullReconnect) {
+        // the resume already ended for this Leave, and its retry is the full reconnect
+        if (identical(event, _leaveActedOn)) {
+          _leaveActedOn = null;
+          return;
+        }
+        setFullReconnectOnNext(true);
         // reconnect immediately instead of waiting for next attempt
         await handleReconnect(ClientDisconnectReason.leaveReconnect);
       } else {
         // DISCONNECT or v12 server with canReconnect=false
+        if (isClosed) {
+          // the echo of our own Leave, or a server Leave that raced
+          // disconnect(). The local teardown has run or is running.
+          logger.fine('[Signal] Leave received after disconnect() started, ignoring');
+          return;
+        }
         await signalClient.cleanUp();
-        fullReconnectOnNext = false;
+        setFullReconnectOnNext(false);
         await disconnect(reason: event.reason.toSDKType());
       }
     })
@@ -1802,14 +2152,54 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         signalClient.participantSid = event.response.participant.sid;
       }
       events.emit(EngineRoomMovedEvent(response: event.response));
+    })
+    ..on<SignalMediaSectionsRequirementEvent>((event) async {
+      if (!_singlePCMode || publisher == null) {
+        logger.warning('Received media sections requirement but not in single PC mode or publisher is null');
+        return;
+      }
+      // The server sends delta counts (how many *new* transceivers to add),
+      // not absolute totals. This matches the JS SDK behavior — we blindly
+      // add the requested number of recvonly transceivers each time.
+      // In single PC mode only the offerer (client) can add new m-lines,
+      // so the server signals when it needs additional media sections to
+      // deliver subscribed tracks.
+      logger.fine('Adding recvonly transceivers: audio=${event.numAudios}, video=${event.numVideos}');
+
+      final transceiverInit = rtc.RTCRtpTransceiverInit(
+        direction: rtc.TransceiverDirection.RecvOnly,
+      );
+
+      for (int i = 0; i < event.numAudios; i++) {
+        await publisher!.pc.addTransceiver(
+          kind: rtc.RTCRtpMediaType.RTCRtpMediaTypeAudio,
+          init: transceiverInit,
+        );
+      }
+      for (int i = 0; i < event.numVideos; i++) {
+        await publisher!.pc.addTransceiver(
+          kind: rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo,
+          init: transceiverInit,
+        );
+      }
+
+      await negotiate();
     });
 
   // Announce terminal closure before tearing down transports or event listeners.
+  // Closes the current session. Work that captured it stops, and a running resume is aborted.
+  void _closeSession() {
+    _session.isClosed = true;
+    _attemptAbort?.abort(
+      ConnectException('resumeConnection: engine closed', reason: ConnectionErrorReason.InternalError),
+    );
+  }
+
   // A full reconnect also disposes transports, but must keep the engine open.
   @internal
   void markClosed() {
     if (isClosed) return;
-    _session.isClosed = true;
+    _closeSession();
     _sendStateChanged.complete();
     events.emit(EngineClosingEvent());
   }
@@ -1819,17 +2209,19 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   }) async {
     markClosed();
     if (connectionState == ConnectionState.connected) {
+      // Tell the server, then tear down locally without waiting for its Leave
+      // echo, the same as the other SDKs. The echo is not guaranteed: media
+      // nodes drop queued leave messages when they close the signal sink, and
+      // waiting for it cost a 10 s timeout whenever it was lost.
       await signalClient.sendLeave();
-    } else {
-      if (isPendingReconnect) {
-        logger.fine('disconnect: Cancel the reconnection processing!');
-        await signalClient.cleanUp();
-        await _signalListener.cancelAll();
-        _clearPendingReconnect();
-      }
-      await cleanUp();
-      events.emit(EngineDisconnectedEvent(reason: reason));
+    } else if (isPendingReconnect) {
+      logger.fine('disconnect: Cancel the reconnection processing!');
+      await signalClient.cleanUp();
+      await _signalListener.cancelAll();
+      _clearPendingReconnect();
     }
+    await cleanUp();
+    events.emit(EngineDisconnectedEvent(reason: reason));
   }
 
   void setRegionUrlProvider(RegionUrlProvider provider) {
@@ -2013,4 +2405,10 @@ Future<String?> getConnectedAddress(rtc.RTCPeerConnection pc) async {
 
 class _Session {
   bool isClosed = false;
+}
+
+/// Ends a resume because a full reconnect was requested while it ran. A [MediaConnectException],
+/// so the next attempt re-joins.
+class _FullReconnectRequested extends MediaConnectException {
+  _FullReconnectRequested() : super('resumeConnection: a full reconnect was requested during the resume');
 }

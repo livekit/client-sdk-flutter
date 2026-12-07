@@ -284,7 +284,7 @@ abstract class Checker extends Disposable with EventsEmittable<CheckerEvent> {
       );
       reconnected.ignore();
       engine.signalClient.sendSimulateScenario(switchCandidate: true);
-      engine.fullReconnectOnNext = true;
+      engine.setFullReconnectOnNext(true);
       await engine.handleReconnect(ClientDisconnectReason.leaveReconnect);
       await reconnected;
     } finally {
