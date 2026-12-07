@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import 'dart:async';
+
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'datachannel_mock.dart';
@@ -46,13 +48,61 @@ void Function(MockDataChannel dc)? onMockReliableChannelCreated;
 void resetMockDataChannels() {
   _dataChannels.clear();
   onMockReliableChannelCreated = null;
+  mockReportsSelectedPair = true;
+  mockPairReportsHaveUfrags = true;
 }
+
+/// Whether new mock peer connections report their selected candidate pair, as flutter_webrtc does
+/// on iOS, macOS and Android once it has the event. Reset by [resetMockDataChannels].
+bool mockReportsSelectedPair = true;
+
+/// Whether the candidates of those reports carry their ICE username fragment, as they do on a
+/// platform that reports it. Reset by [resetMockDataChannels].
+bool mockPairReportsHaveUfrags = true;
+
+RTCIceCandidate _mockPairCandidate(String ufrag) => RTCIceCandidate(
+  'candidate:1 1 udp 2130706431 192.0.2.1 50000 typ host generation 0 network-id 1',
+  '0',
+  -1,
+  usernameFragment: mockPairReportsHaveUfrags ? ufrag : null,
+);
 
 class MockPeerConnection extends RTCPeerConnection {
   static const _offerType = 'offer';
   static const _answerType = 'answer';
 
   bool closed = false;
+
+  /// Whether this connection reports its selected candidate pair, see [mockReportsSelectedPair].
+  final bool reportsSelectedPair = mockReportsSelectedPair;
+
+  /// ICE username fragment of the local offers, new after every [restartIce].
+  String localUfrag = 'local0';
+  int _iceGeneration = 0;
+  bool _restartPending = false;
+
+  /// Username fragments of the selected candidate pair, null before one is selected.
+  ({String local, String remote})? selectedPair;
+
+  /// Whether [getStats] names the username fragments of the selected pair's candidates.
+  bool statsHaveUfrags = false;
+
+  /// Selects the pair with these username fragments, reporting it where the connection reports
+  /// pairs, and naming it in the stats.
+  void selectPair(String localUfrag, String remoteUfrag) {
+    selectedPair = (local: localUfrag, remote: remoteUfrag);
+    selectedCandidatePairId = 'pair-$localUfrag-$remoteUfrag';
+    if (!reportsSelectedPair) return;
+    onSelectedCandidatePairChanged?.call(
+      RTCIceCandidatePair(
+        _mockPairCandidate(localUfrag),
+        _mockPairCandidate(remoteUfrag),
+        reason: 'candidate pair state changed',
+        lastDataReceivedMs: 0,
+      ),
+    );
+  }
+
   RTCSessionDescription? _localDescription;
   RTCSessionDescription? _remoteDescription;
 
@@ -63,8 +113,21 @@ class MockPeerConnection extends RTCPeerConnection {
   @override
   Future<RTCSessionDescription?> getLocalDescription() async => _localDescription;
 
+  /// While set, [setLocalDescription] waits for it, so a test decides when applying ends.
+  Future<void>? setLocalDescriptionGate;
+
+  /// Completes when a [setLocalDescription] call starts while [setLocalDescriptionGate] is set.
+  final setLocalDescriptionHeld = Completer<void>();
+
+  /// While set, [setLocalDescription] throws it.
+  Object? setLocalDescriptionError;
+
   @override
   Future<void> setLocalDescription(RTCSessionDescription description) async {
+    if (setLocalDescriptionGate != null && !setLocalDescriptionHeld.isCompleted) setLocalDescriptionHeld.complete();
+    await setLocalDescriptionGate;
+    final error = setLocalDescriptionError;
+    if (error != null) throw error;
     _localDescription = description;
     _handleIceConnection();
   }
@@ -84,6 +147,10 @@ class MockPeerConnection extends RTCPeerConnection {
       iceConnectionState = RTCIceConnectionState.RTCIceConnectionStateCompleted;
       _connectionState = RTCPeerConnectionState.RTCPeerConnectionStateConnected;
       onConnectionState?.call(_connectionState);
+      // The first pair is selected when the connection first connects. A test moves it later.
+      if (selectedPair == null) {
+        selectPair(_ufragOf(_localDescription) ?? localUfrag, _ufragOf(_remoteDescription) ?? 'remote');
+      }
 
       if (onDataChannel != null) {
         // open data channels
@@ -104,6 +171,9 @@ class MockPeerConnection extends RTCPeerConnection {
       }
     }
   }
+
+  static String? _ufragOf(RTCSessionDescription? description) =>
+      RegExp(r'a=ice-ufrag:(\S+)').firstMatch(description?.sdp ?? '')?.group(1);
 
   @override
   RTCPeerConnectionState get connectionState => _connectionState;
@@ -201,12 +271,17 @@ a=rtpmap:31 H261/90000
 
   @override
   Future<RTCSessionDescription> createOffer([Map<String, dynamic>? constraints]) async {
+    if (_restartPending || constraints?['iceRestart'] == true) {
+      _restartPending = false;
+      localUfrag = 'local${++_iceGeneration}';
+    }
     return RTCSessionDescription('''
 v=0
 o=alice 2890844526 2890844526 IN IP4 host.atlanta.example.com
 s=
 c=IN IP4 host.atlanta.example.com
 t=0 0
+a=ice-ufrag:$localUfrag
 m=audio 49170 RTP/AVP 0 8 97
 a=rtpmap:0 PCMU/8000
 a=rtpmap:8 PCMA/8000
@@ -276,8 +351,36 @@ a=rtpmap:32 MPV/90000
   @override
   Future<List<RTCRtpSender>> getSenders() async => List.empty();
 
+  /// While set, [getStats] waits for it, so a test decides when a stats read ends.
+  Future<void>? statsGate;
+
+  /// Completes when a [getStats] call starts while [statsGate] is set.
+  final statsHeld = Completer<void>();
+
   @override
-  Future<List<StatsReport>> getStats([MediaStreamTrack? track]) async => List.empty();
+  Future<List<StatsReport>> getStats([MediaStreamTrack? track]) async {
+    if (statsGate != null && !statsHeld.isCompleted) statsHeld.complete();
+    await statsGate;
+    return [
+      if (selectedCandidatePairId != null) ...[
+        StatsReport('T01', 'transport', 0, {'selectedCandidatePairId': selectedCandidatePairId}),
+        StatsReport(selectedCandidatePairId!, 'candidate-pair', 0, {
+          'localCandidateId': 'L-$selectedCandidatePairId',
+          'remoteCandidateId': 'R-$selectedCandidatePairId',
+        }),
+        StatsReport('L-$selectedCandidatePairId', 'local-candidate', 0, {
+          if (statsHaveUfrags && selectedPair != null) 'usernameFragment': selectedPair!.local,
+        }),
+        StatsReport('R-$selectedCandidatePairId', 'remote-candidate', 0, {
+          if (statsHaveUfrags && selectedPair != null) 'usernameFragment': selectedPair!.remote,
+        }),
+      ],
+    ];
+  }
+
+  /// Reported as the transport's selected candidate pair by [getStats], which reports no
+  /// transport while it is null.
+  String? selectedCandidatePairId;
 
   @override
   Future<List<RTCRtpTransceiver>> getTransceivers() async => List.empty();
@@ -292,8 +395,16 @@ a=rtpmap:32 MPV/90000
   /// server hands out new ICE servers in the `ReconnectResponse`).
   Map<String, dynamic>? appliedConfiguration;
 
+  /// While set, [setConfiguration] waits for it, so a test decides when applying ends.
+  Future<void>? setConfigurationGate;
+
+  /// Completes when a [setConfiguration] call starts while [setConfigurationGate] is set.
+  final setConfigurationHeld = Completer<void>();
+
   @override
   Future<void> setConfiguration(Map<String, dynamic> configuration) async {
+    if (setConfigurationGate != null && !setConfigurationHeld.isCompleted) setConfigurationHeld.complete();
+    await setConfigurationGate;
     appliedConfiguration = configuration;
   }
 
@@ -305,9 +416,9 @@ a=rtpmap:32 MPV/90000
     Map<String, dynamic>? constraints,
   ]) async => MockPeerConnection()..createConfiguration = configuration;
 
+  // The next offer carries new ICE credentials. The mock has no ICE agent to restart.
   @override
-  // TODO: implement restartIce
-  Future<void> restartIce() => throw UnimplementedError();
+  Future<void> restartIce() async => _restartPending = true;
 }
 
 class MockRtpSender implements RTCRtpSender {

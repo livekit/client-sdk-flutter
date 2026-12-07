@@ -512,8 +512,8 @@ class TrackSubscriptionPermissionChangedEvent with RoomEvent, ParticipantEvent {
 }
 
 /// The [ParticipantPermissions] updated for the [Participant].
-/// Currently, only for [LocalParticipant].
-/// Emitted by [Room] and [LocalParticipant].
+/// Emitted for both local and remote participants.
+/// Emitted by [Room] and [Participant].
 class ParticipantPermissionsUpdatedEvent with RoomEvent, ParticipantEvent {
   final Participant participant;
   final ParticipantPermissions permissions;

@@ -144,6 +144,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
 
   /// Lets tests install a provider with known regions, so a failover can be
   /// exercised without reaching a real LiveKit Cloud endpoint.
+  @internal
   @visibleForTesting
   set regionUrlProviderForTesting(RegionUrlProvider? provider) {
     _regionUrlProvider = provider;
@@ -1375,7 +1376,7 @@ extension RoomDebugMethods on Room {
       // With no socket there is nothing to drop, and a pending full reconnect
       // would turn the next real resume into one.
       if (!engine.signalClient.hasSocket) return;
-      engine.fullReconnectOnNext = true;
+      engine.setFullReconnectOnNext(true);
       await engine.signalClient.simulateSignalDrop();
       return;
     }

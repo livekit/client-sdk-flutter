@@ -117,6 +117,7 @@ class AudioManager {
   // the native side never activates/deactivates the session.
   bool get _isAutomaticConfigurationEnabled => _managementMode != AudioSessionManagementMode.manual;
 
+  @internal
   @visibleForTesting
   void resetForTest() {
     _options = const AudioSessionOptions.communication();

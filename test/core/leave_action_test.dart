@@ -176,7 +176,7 @@ void main() {
 
     // An earlier failure already decided the next attempt must be a full
     // reconnect. The server asking for a resume must not undo that.
-    container.engine.fullReconnectOnNext = true;
+    container.engine.setFullReconnectOnNext(true);
     sendLeave(lk_rtc.LeaveRequest_Action.RESUME, lk_models.DisconnectReason.MIGRATION);
 
     await answerFullReconnect(previousHandlers);

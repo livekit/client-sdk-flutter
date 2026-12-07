@@ -40,7 +40,7 @@ jobs:
           echo "::error::Run this workflow on a release tag, not on $GITHUB_REF."
           exit 1
 
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # tags decide what is published
 
