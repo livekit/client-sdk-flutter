@@ -25,9 +25,7 @@ RoomBackend? Function(RoomBackendSink sink)? debugRoomBackendFactory;
 
 /// The backend [Room] uses on this platform, or null for the Dart engine.
 ///
-/// Native platforms return null. The web returns the livekit-client backend
-/// unless the app is built with
-/// `--dart-define=LIVEKIT_WEB_DART_ENGINE=true`.
+/// Native platforms return null. The web returns the livekit-client backend.
 @internal
 RoomBackend? createPlatformRoomBackend(RoomBackendSink sink) =>
     (debugRoomBackendFactory ?? impl.createPlatformRoomBackend)(sink);

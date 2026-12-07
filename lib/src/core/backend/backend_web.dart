@@ -16,6 +16,4 @@ import 'js/js_room_backend.dart';
 import 'room_backend.dart';
 import 'room_backend_event.dart';
 
-const _useDartEngine = bool.fromEnvironment('LIVEKIT_WEB_DART_ENGINE');
-
-RoomBackend? createPlatformRoomBackend(RoomBackendSink sink) => _useDartEngine ? null : JsRoomBackend(sink);
+RoomBackend? createPlatformRoomBackend(RoomBackendSink sink) => JsRoomBackend(sink);
