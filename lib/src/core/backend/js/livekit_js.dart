@@ -22,4 +22,5 @@ export 'bindings/options.dart';
 export 'bindings/participant.dart';
 export 'bindings/proto.dart';
 export 'bindings/room.dart';
+export 'bindings/rpc.dart';
 export 'bindings/track.dart';

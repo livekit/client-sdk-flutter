@@ -21,6 +21,7 @@ import '../../../extensions.dart';
 import '../../../options.dart';
 import '../../../proto/livekit_models.pb.dart' as lk_models;
 import '../../../types/other.dart';
+import '../../../types/rpc.dart';
 import '../../../types/video_encoding.dart';
 import 'livekit_js.dart';
 
@@ -146,4 +147,14 @@ ConnectException toConnectException(Object error, JsLiveKitModule module) {
     );
   }
   return ConnectException(error.toString(), reason: ConnectionErrorReason.InternalError);
+}
+
+/// The [RpcError] for what performRpc() rejected with.
+RpcError toRpcError(Object error, JsLiveKitModule module) {
+  // ignore: invalid_runtime_check_with_js_interop_types
+  if (error is JSObject && error.instanceof(module.rpcErrorClass)) {
+    final rpcError = error as JsRpcError;
+    return RpcError(code: rpcError.code, message: rpcError.message, data: rpcError.data);
+  }
+  return RpcError(code: RpcError.sendFailed, message: error.toString());
 }

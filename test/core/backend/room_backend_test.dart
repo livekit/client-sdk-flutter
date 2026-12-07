@@ -345,4 +345,44 @@ void main() {
       expect(room.supportsFeature(RoomBackendFeature.dataStreams), isFalse);
     });
   });
+
+  group('rpc', () {
+    late Room rpcRoom;
+
+    setUp(() async {
+      debugRoomBackendFactory = (sink) => backend = FakeRoomBackend(sink)..supportedFeatures = {RoomBackendFeature.rpc};
+      rpcRoom = Room();
+      await rpcRoom.connect('ws://example', 'token');
+    });
+
+    tearDown(() => rpcRoom.dispose());
+
+    test('the backend answers requests with the registered handlers', () async {
+      rpcRoom.registerRpcMethod('greet', (data) async => 'hi ${data.callerIdentity}');
+      expect(backend.calls, contains('registerRpcMethod greet'));
+      final response = await backend.rpcHandlers['greet']!(
+        RpcInvocationData(requestId: 'r1', callerIdentity: 'bob', payload: '', responseTimeoutMs: 8000),
+      );
+      expect(response, 'hi bob');
+      // Room does not take requests over data streams itself.
+      expect(rpcRoom.dataStreams.textStreamHandlers.keys, isNot(contains(kRpcRequestTopic)));
+
+      expect(() => rpcRoom.registerRpcMethod('greet', (_) async => ''), throwsException);
+      rpcRoom.unregisterRpcMethod('greet');
+      expect(backend.rpcHandlers, isEmpty);
+    });
+
+    test('calls go to the backend and its errors reach the caller', () async {
+      backend.onPerformRpc = (params) async => 'echo ${params.payload}';
+      final params = PerformRpcParams(destinationIdentity: 'bob', method: 'echo', payload: 'x');
+      expect(await rpcRoom.localParticipant!.performRpc(params), 'echo x');
+      expect(backend.calls, contains('performRpc bob echo'));
+
+      backend.onPerformRpc = (_) async => throw RpcError(code: 2001, message: 'nope', data: 'd');
+      await expectLater(
+        rpcRoom.localParticipant!.performRpc(params),
+        throwsA(isA<RpcError>().having((e) => e.code, 'code', 2001).having((e) => e.data, 'data', 'd')),
+      );
+    });
+  });
 }

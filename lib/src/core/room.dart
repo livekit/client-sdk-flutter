@@ -1734,6 +1734,9 @@ extension RoomRPCMethods on Room {
         _rpcClientManager.handleIncomingRpcResponse(event.requestId, payload, error);
       });
 
+    // A backend with RPC answers requests itself.
+    if (_backend != null && supportsFeature(RoomBackendFeature.rpc)) return;
+
     // Register v2 data-stream-based request/response handlers. These topics
     // are reserved by the SDK, so bypass the public registration guard.
     dataStreams.registerTextStreamHandler(kRpcRequestTopic, _rpcServerManager.handleIncomingV2RequestStream);
@@ -1748,12 +1751,14 @@ extension RoomRPCMethods on Room {
   void registerRpcMethod(String method, RpcRequestHandler handler) {
     requireFeature(RoomBackendFeature.rpc);
     _rpcServerManager.registerMethod(method, handler);
+    _backend?.registerRpcMethod(method, handler);
   }
 
   /// Unregister a handler for incoming RPC requests.
   /// @param method, the method name to unregister.
   void unregisterRpcMethod(String method) {
     _rpcServerManager.unregisterMethod(method);
+    if (supportsFeature(RoomBackendFeature.rpc)) _backend?.unregisterRpcMethod(method);
   }
 }
 
@@ -1764,6 +1769,7 @@ extension RPCMethods on LocalParticipant {
   /// @throws [RpcError] on failure. Details in `message`.
   Future<String> performRpc(PerformRpcParams params) {
     room.requireFeature(RoomBackendFeature.rpc);
+    if (room._backend case final backend?) return backend.performRpc(params);
     return room._rpcClientManager.performRpc(params);
   }
 }

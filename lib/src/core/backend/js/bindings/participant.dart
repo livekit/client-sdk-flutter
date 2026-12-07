@@ -19,6 +19,7 @@ import 'package:web/web.dart' as web;
 import 'js_map.dart';
 import 'options.dart';
 import 'proto.dart';
+import 'rpc.dart';
 import 'track.dart';
 
 extension type JsParticipant._(JSObject _) implements JSObject {
@@ -46,4 +47,7 @@ extension type JsLocalParticipant._(JSObject _) implements JsParticipant {
   external JSPromise<JSAny?> setMetadata(String metadata);
   external JSPromise<JSAny?> setName(String name);
   external JSPromise<JSAny?> setAttributes(JSObject attributes);
+
+  /// Rejects with a JsRpcError.
+  external JSPromise<JSString> performRpc(JsPerformRpcParams params);
 }

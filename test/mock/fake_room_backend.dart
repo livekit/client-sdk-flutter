@@ -47,6 +47,13 @@ class FakeRoomBackend implements RoomBackend {
   /// The room options of the last [connect].
   RoomOptions? connectedRoomOptions;
 
+  /// The RPC handlers Room registered.
+  final Map<String, RpcRequestHandler> rpcHandlers = {};
+
+  /// Answers [performRpc].
+  Future<String> Function(PerformRpcParams params) onPerformRpc = (_) async =>
+      throw RpcError.builtIn(RpcError.recipientNotFound);
+
   void emit(RoomBackendEvent event) => _sink(event);
 
   @override
@@ -142,4 +149,22 @@ class FakeRoomBackend implements RoomBackend {
 
   @override
   Future<void> setE2EEEnabled(bool enabled) async => calls.add('setE2EEEnabled $enabled');
+
+  @override
+  void registerRpcMethod(String method, RpcRequestHandler handler) {
+    calls.add('registerRpcMethod $method');
+    rpcHandlers[method] = handler;
+  }
+
+  @override
+  void unregisterRpcMethod(String method) {
+    calls.add('unregisterRpcMethod $method');
+    rpcHandlers.remove(method);
+  }
+
+  @override
+  Future<String> performRpc(PerformRpcParams params) {
+    calls.add('performRpc ${params.destinationIdentity} ${params.method}');
+    return onPerformRpc(params);
+  }
 }

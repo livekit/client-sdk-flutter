@@ -22,6 +22,7 @@ import '../../../../livekit.dart' show LiveKitClient;
 import 'e2ee.dart';
 import 'options.dart';
 import 'room.dart';
+import 'rpc.dart';
 
 /// The livekit-client build shipped with this package as a web-only asset.
 /// `scripts/fetch_livekit_js.sh` writes it, keep both in sync.
@@ -60,6 +61,9 @@ extension type JsLiveKitModule._(JSObject _) implements JSObject {
   external bool isE2EESupported();
 
   JsRoom createRoom(JsRoomOptions options) => roomClass.callAsConstructor<JsRoom>(options);
+
+  JsRpcError createRpcError(int code, String message, String? data) =>
+      rpcErrorClass.callAsConstructor<JsRpcError>(code.toJS, message.toJS, data?.toJS);
 
   JsBaseKeyProvider createKeyProvider(JsKeyProviderOptions options) =>
       baseKeyProviderClass.callAsConstructor<JsBaseKeyProvider>(options);

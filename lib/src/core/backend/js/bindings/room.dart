@@ -45,6 +45,11 @@ extension type JsRoom._(JSObject _) implements JSObject {
   external JSPromise<JSAny?> simulateScenario(String scenario);
   external JSPromise<JSAny?> setE2EEEnabled(bool enabled);
 
+  /// Throws if [method] already has a handler. [handler] takes a
+  /// JsRpcInvocationData and returns a promise of the response.
+  external void registerRpcMethod(String method, JSFunction handler);
+  external void unregisterRpcMethod(String method);
+
   /// Disconnects if needed and releases what the room's extensions hold, the
   /// E2EE worker among them.
   external JSPromise<JSAny?> dispose();

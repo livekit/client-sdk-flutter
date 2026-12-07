@@ -29,6 +29,7 @@ import '../../../proto/livekit_models.pb.dart' as lk_models;
 import '../../../proto/livekit_rtc.pb.dart' as lk_rtc;
 import '../../../track/local/local.dart';
 import '../../../types/other.dart';
+import '../../../types/rpc.dart';
 import '../room_backend.dart';
 import '../room_backend_event.dart';
 import 'convert.dart';
@@ -49,6 +50,12 @@ class JsRoomBackend implements RoomBackend {
 
   JsRoom? _room;
   JsEventBridge? _events;
+
+  /// The loaded module, once a connect has loaded it.
+  JsLiveKitModule? _module;
+
+  /// The app's RPC handlers. They outlive a room, each new room gets them.
+  final Map<String, RpcRequestHandler> _rpcHandlers = {};
 
   /// The app's key provider and where it sends its keys, while a room with
   /// encryption exists.
@@ -82,7 +89,7 @@ class JsRoomBackend implements RoomBackend {
   String get name => 'the livekit-client web backend';
 
   @override
-  Set<RoomBackendFeature> get supportedFeatures => const {RoomBackendFeature.e2ee};
+  Set<RoomBackendFeature> get supportedFeatures => const {RoomBackendFeature.e2ee, RoomBackendFeature.rpc};
 
   @override
   ConnectionState get connectionState => _state;
@@ -124,6 +131,10 @@ class JsRoomBackend implements RoomBackend {
     }
     final room = module.createRoom(options);
     _room = room;
+    _module = module;
+    for (final MapEntry(key: method, value: handler) in _rpcHandlers.entries) {
+      room.registerRpcMethod(method, _jsRpcHandler(module, method, handler));
+    }
     _events = JsEventBridge(
       room,
       _sink,
@@ -209,6 +220,83 @@ class JsRoomBackend implements RoomBackend {
 
   @override
   Future<void> setE2EEEnabled(bool enabled) => _requireRoom().setE2EEEnabled(enabled).toDart;
+
+  // RPC
+
+  @override
+  void registerRpcMethod(String method, RpcRequestHandler handler) {
+    if (_rpcHandlers.containsKey(method)) {
+      throw Exception('Method $method already registered');
+    }
+    _rpcHandlers[method] = handler;
+    if ((_room, _module) case (final room?, final module?)) {
+      room.registerRpcMethod(method, _jsRpcHandler(module, method, handler));
+    }
+  }
+
+  @override
+  void unregisterRpcMethod(String method) {
+    if (_rpcHandlers.remove(method) != null) _room?.unregisterRpcMethod(method);
+  }
+
+  @override
+  Future<String> performRpc(PerformRpcParams params) async {
+    final room = _requireRoom();
+    final module = _module!;
+    final JSString response;
+    try {
+      response = await room.localParticipant
+          .performRpc(
+            JsPerformRpcParams(
+              destinationIdentity: params.destinationIdentity,
+              method: params.method,
+              payload: params.payload,
+              responseTimeout: params.responseTimeoutMs.inMilliseconds,
+            ),
+          )
+          .toDart;
+    } catch (error) {
+      throw toRpcError(error, module);
+    }
+    return response.toDart;
+  }
+
+  /// [handler] as a livekit-client RPC handler. An error the handler throws
+  /// reaches the caller as the module's RpcError, livekit-client sends
+  /// anything else as an application error without its message.
+  static JSFunction _jsRpcHandler(JsLiveKitModule module, String method, RpcRequestHandler handler) =>
+      ((JsRpcInvocationData data) => JSPromise<JSString>(
+        ((JSFunction resolve, JSFunction reject) {
+          Future<void> run() async {
+            try {
+              final response = await handler(
+                RpcInvocationData(
+                  requestId: data.requestId,
+                  callerIdentity: data.callerIdentity,
+                  payload: data.payload,
+                  responseTimeoutMs: data.responseTimeout,
+                ),
+              );
+              resolve.callAsFunction(null, response.toJS);
+            } catch (error) {
+              // As the Dart engine answers.
+              final rpcError = switch (error) {
+                final RpcError rpcError => rpcError,
+                _ => RpcError(code: RpcError.applicationError, message: error.toString()),
+              };
+              if (error is! RpcError) {
+                logger.warning(
+                  'Uncaught error returned by RPC handler for $method. '
+                  'Returning RpcError.applicationError instead. $error',
+                );
+              }
+              reject.callAsFunction(null, module.createRpcError(rpcError.code, rpcError.message, rpcError.data));
+            }
+          }
+
+          unawaited(run());
+        }).toJS,
+      )).toJS;
 
   // Local participant
 

@@ -20,6 +20,7 @@ import '../../proto/livekit_models.pb.dart' as lk_models;
 import '../../proto/livekit_rtc.pb.dart' as lk_rtc;
 import '../../track/local/local.dart';
 import '../../types/other.dart';
+import '../../types/rpc.dart';
 import 'room_backend_event.dart';
 
 /// A transport that runs a room session for [Room] instead of the Dart
@@ -123,6 +124,19 @@ abstract class RoomBackend {
   /// Turns encryption of the local participant's tracks on or off. A room
   /// connected with encryption starts with it on.
   Future<void> setE2EEEnabled(bool enabled);
+
+  // RPC, only called when [supportedFeatures] has [RoomBackendFeature.rpc].
+  // The backend answers requests itself, with the handlers registered here.
+
+  /// Registers [handler] for requests to [method], for this and every later
+  /// connection. Throws if [method] already has one.
+  void registerRpcMethod(String method, RpcRequestHandler handler);
+
+  void unregisterRpcMethod(String method);
+
+  /// Calls [PerformRpcParams.method] on a remote participant. Throws an
+  /// [RpcError] when the call fails.
+  Future<String> performRpc(PerformRpcParams params);
 }
 
 /// What [RoomBackend.connect] returns, the backend's counterpart of the join

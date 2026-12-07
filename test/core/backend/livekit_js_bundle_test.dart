@@ -79,13 +79,24 @@ void main() {
     final serverInfo = _externalNames(RegExp(r'extension type JsServerInfo[^}]*\}').firstMatch(room)!.group(0)!);
     final members =
         {
-            for (final file in ['participant', 'track', 'proto', 'errors', 'e2ee']) ..._externalNames(binding(file)),
+            for (final file in ['participant', 'track', 'proto', 'errors', 'e2ee', 'rpc'])
+              ..._externalNames(binding(file)),
             ..._externalNames(room),
           }
           ..removeAll(serverInfo)
           // Object literal factories, not members.
           ..removeWhere((name) => name.startsWith('Js'));
-    expect(members, containsAll(['participantInfo', 'roomInfo', 'publishTrack', 'setVideoDimensions']));
+    expect(
+      members,
+      containsAll([
+        'participantInfo',
+        'roomInfo',
+        'publishTrack',
+        'setVideoDimensions',
+        'performRpc',
+        'responseTimeout',
+      ]),
+    );
     // The worker creates the ratchet results the key provider reports.
     final worker = File('assets/js/livekit-client.e2ee.worker.js').readAsStringSync();
     final missing = [
