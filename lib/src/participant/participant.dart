@@ -192,7 +192,9 @@ abstract class Participant<T extends TrackPublication> extends DisposableChangeN
 
   void _setMetadata(String md, {required bool notify}) {
     // The server sends an empty string when there is no metadata, so clearing
-    // it is a change too. The getter keeps returning null for no metadata.
+    // it is a change too. The field keeps null for no metadata.
+    // Compare against the last server value, not the public metadata field,
+    // which apps can write to. This runs before _participantInfo is replaced.
     final changed = (_participantInfo?.metadata ?? '') != md;
     metadata = md.isEmpty ? null : md;
     if (changed && notify) {
@@ -219,9 +221,11 @@ abstract class Participant<T extends TrackPublication> extends DisposableChangeN
   }
 
   void _setAttributes(Map<String, String> attrs, {required bool notify}) {
-    final changes = diffAttributes(_attributes, attrs);
+    final previous = _attributes;
     _attributes = attrs;
-    if (changes.isNotEmpty && notify) {
+    if (!notify) return;
+    final changes = diffAttributes(previous, attrs);
+    if (changes.isNotEmpty) {
       [events, room.events].emit(
         ParticipantAttributesChanged(
           participant: this,
@@ -259,10 +263,11 @@ abstract class Participant<T extends TrackPublication> extends DisposableChangeN
 
   /// Applies [info] from the server.
   ///
-  /// With [notify] false, the values are applied without change events. Use
-  /// it while building a participant, since its initial values are not
-  /// changes. The room reports the initial state with [emitInitialState] once
-  /// the participant is registered.
+  /// With [notify] false, the name, metadata, attributes, permissions and
+  /// state are applied without change events. Use it while building a
+  /// participant, since its initial values are not changes. The room reports
+  /// the initial state with [emitInitialState] once the participant is
+  /// registered.
   @internal
   Future<bool> updateFromInfo(lk_models.ParticipantInfo info, {bool notify = true}) async {
     logger.fine('${runtimeType}.updateFromInfo(info: $info)');
@@ -275,7 +280,7 @@ abstract class Participant<T extends TrackPublication> extends DisposableChangeN
     sid = info.sid;
     _kind = info.kind.toLKType();
 
-    updateName(info.name);
+    updateName(info.name, notify: notify);
     _setMetadata(info.metadata, notify: notify);
     _setAttributes(info.attributes, notify: notify);
     _participantInfo = info;
@@ -304,9 +309,10 @@ abstract class Participant<T extends TrackPublication> extends DisposableChangeN
   }
 
   @internal
-  void updateName(String name) {
+  void updateName(String name, {bool notify = true}) {
     if (_name == name) return;
     _name = name;
+    if (!notify) return;
     [events, room.events].emit(
       ParticipantNameUpdatedEvent(
         participant: this,

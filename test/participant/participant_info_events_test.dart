@@ -45,7 +45,9 @@ lk_models.ParticipantInfo _info({
 List<int> _update(List<lk_models.ParticipantInfo> participants) =>
     lk_rtc.SignalResponse(update: lk_rtc.ParticipantUpdate(participants: participants)).writeToBuffer();
 
-Future<void> _settle() => Future<void>.delayed(const Duration(milliseconds: 50));
+/// Waits for the next [E] on the room. Set it up before sending the update.
+Future<E> _next<E extends RoomEvent>(Room room, {bool Function(E)? filter}) =>
+    room.events.waitFor<E>(duration: const Duration(seconds: 2), filter: filter);
 
 bool _isInfoChangeEvent(RoomEvent event) =>
     event is ParticipantMetadataUpdatedEvent ||
@@ -89,6 +91,13 @@ void main() {
     });
   });
 
+  /// Adds the default remote participant and waits until the room has it.
+  Future<RemoteParticipant> join({String metadata = '', Map<String, String> attributes = const {}}) async {
+    final connected = _next<ParticipantConnectedEvent>(room);
+    container.wsConnector.onData(_update([_info(metadata: metadata, attributes: attributes)]));
+    return (await connected).participant;
+  }
+
   test('a remote joining with metadata, attributes and permissions emits no change events', () async {
     await container.connectRoom();
     final changes = <RoomEvent>[];
@@ -96,14 +105,15 @@ void main() {
       if (_isInfoChangeEvent(event)) changes.add(event);
     });
 
-    final connected = room.events.waitFor<ParticipantConnectedEvent>(duration: const Duration(seconds: 1));
+    final connected = _next<ParticipantConnectedEvent>(room);
     container.wsConnector.onData(
       _update([
         _info(metadata: 'md', attributes: {'a': '1'}, canPublish: true),
       ]),
     );
+    // Events are delivered in order, so any change event emitted while the
+    // participant was built has been delivered by now.
     final event = await connected;
-    await _settle();
 
     expect(changes, isEmpty, reason: 'initial values arrive with the join, they are not changes');
     expect(event.participant.metadata, 'md');
@@ -111,7 +121,7 @@ void main() {
     expect(event.participant.permissions.canPublish, isTrue);
   });
 
-  test('a remote joining active still emits the state event, with its info applied', () async {
+  test('a remote joining active emits the state event once it is registered', () async {
     await container.connectRoom();
     final states = <ParticipantStateUpdatedEvent>[];
     var registered = false;
@@ -124,12 +134,13 @@ void main() {
       states.add(event);
     });
 
+    final connected = _next<ParticipantConnectedEvent>(room);
     container.wsConnector.onData(
       _update([
         _info(kind: lk_models.ParticipantInfo_Kind.AGENT, attributes: {'lk.agent.state': 'listening'}),
       ]),
     );
-    await _settle();
+    await connected;
 
     expect(states, hasLength(1));
     expect(states.single.state, ParticipantState.active);
@@ -139,87 +150,112 @@ void main() {
   });
 
   test('the local participant reports its initial state after the room assigns it', () async {
-    final assigned = <bool>[];
+    final state = _next<ParticipantStateUpdatedEvent>(room, filter: (event) => event.participant is LocalParticipant);
+    var assigned = false;
     room.events.on<ParticipantStateUpdatedEvent>((event) {
       if (event.participant is LocalParticipant) {
-        assigned.add(identical(room.localParticipant, event.participant));
+        assigned = identical(room.localParticipant, event.participant);
       }
     });
 
     await container.connectRoom();
-    await _settle();
+    await state;
 
-    expect(assigned, [isTrue]);
+    expect(assigned, isTrue);
   });
 
   test('clearing remote metadata emits the event and clears the value', () async {
     await container.connectRoom();
-    container.wsConnector.onData(_update([_info(metadata: 'md')]));
-    await _settle();
+    final participant = await join(metadata: 'md');
 
-    final events = <ParticipantMetadataUpdatedEvent>[];
-    room.events.on<ParticipantMetadataUpdatedEvent>(events.add);
-
+    final cleared = _next<ParticipantMetadataUpdatedEvent>(room);
     container.wsConnector.onData(_update([_info(version: 2)]));
-    await _settle();
 
-    expect(events, hasLength(1));
-    expect(events.single.metadata, '');
-    expect(room.remoteParticipants['remote']!.metadata, isNull);
+    expect((await cleared).metadata, '');
+    expect(participant.metadata, isNull);
   });
 
-  test('a remote without metadata keeps null metadata and emits nothing', () async {
+  test('metadata set again after a clear emits the new value', () async {
     await container.connectRoom();
+    final participant = await join(metadata: 'md');
+
     final events = <ParticipantMetadataUpdatedEvent>[];
     room.events.on<ParticipantMetadataUpdatedEvent>(events.add);
 
-    container.wsConnector.onData(_update([_info()]));
-    await _settle();
+    final cleared = _next<ParticipantMetadataUpdatedEvent>(room);
     container.wsConnector.onData(_update([_info(version: 2)]));
-    await _settle();
+    await cleared;
+    final setAgain = _next<ParticipantMetadataUpdatedEvent>(room);
+    container.wsConnector.onData(_update([_info(version: 3, metadata: 'md2')]));
+    await setAgain;
 
-    expect(events, isEmpty);
-    expect(room.remoteParticipants['remote']!.metadata, isNull);
+    expect(events.map((e) => e.metadata), ['', 'md2']);
+    expect(participant.metadata, 'md2');
   });
 
-  test('a remote metadata change emits the new value', () async {
+  test('a remote without metadata keeps null metadata and emits nothing for it', () async {
     await container.connectRoom();
-    container.wsConnector.onData(_update([_info(metadata: 'md1')]));
-    await _settle();
-
+    final participant = await join();
     final events = <ParticipantMetadataUpdatedEvent>[];
     room.events.on<ParticipantMetadataUpdatedEvent>(events.add);
 
-    container.wsConnector.onData(_update([_info(version: 2, metadata: 'md2')]));
-    await _settle();
-
-    expect(events, hasLength(1));
-    expect(events.single.metadata, 'md2');
-    expect(room.remoteParticipants['remote']!.metadata, 'md2');
-  });
-
-  test('removing a remote attribute reports it as an empty string', () async {
-    await container.connectRoom();
-    container.wsConnector.onData(
-      _update([
-        _info(attributes: {'a': '1', 'b': '2'}),
-      ]),
-    );
-    await _settle();
-
-    final events = <ParticipantAttributesChanged>[];
-    room.events.on<ParticipantAttributesChanged>(events.add);
-
+    // The attribute change is a marker: attributes are applied after the
+    // metadata, so any metadata event from this update came before it.
+    final marker = _next<ParticipantAttributesChanged>(room);
     container.wsConnector.onData(
       _update([
         _info(version: 2, attributes: {'a': '1'}),
       ]),
     );
-    await _settle();
+    await marker;
 
-    expect(events, hasLength(1));
-    expect(events.single.attributes, {'b': ''});
-    expect(room.remoteParticipants['remote']!.attributes, {'a': '1'});
+    expect(events, isEmpty);
+    expect(participant.metadata, isNull);
+  });
+
+  test('a remote metadata change emits the new value', () async {
+    await container.connectRoom();
+    final participant = await join(metadata: 'md1');
+
+    final changed = _next<ParticipantMetadataUpdatedEvent>(room);
+    container.wsConnector.onData(_update([_info(version: 2, metadata: 'md2')]));
+
+    expect((await changed).metadata, 'md2');
+    expect(participant.metadata, 'md2');
+  });
+
+  test('removing a remote attribute reports it as an empty string', () async {
+    await container.connectRoom();
+    final participant = await join(attributes: {'a': '1', 'b': '2'});
+
+    final changed = _next<ParticipantAttributesChanged>(room);
+    container.wsConnector.onData(
+      _update([
+        _info(version: 2, attributes: {'a': '1'}),
+      ]),
+    );
+
+    expect((await changed).attributes, {'b': ''});
+    expect(participant.attributes, {'a': '1'});
+  });
+
+  test('unchanged attributes with a newer version emit nothing', () async {
+    await container.connectRoom();
+    await join(attributes: {'a': '1'});
+    final events = <ParticipantAttributesChanged>[];
+    room.events.on<ParticipantAttributesChanged>(events.add);
+
+    // The permissions change is a marker: permissions are applied after the
+    // attributes, so any attributes event from this update came before it.
+    final marker = _next<ParticipantPermissionsUpdatedEvent>(room);
+    container.wsConnector.onData(
+      _update([
+        _info(version: 2, canPublish: true, attributes: {'a': '1'}),
+      ]),
+    );
+    await marker;
+
+    expect(events, isEmpty);
   });
 
   test('clearing local metadata emits the event and clears the value', () async {
@@ -228,12 +264,14 @@ void main() {
     final events = <ParticipantMetadataUpdatedEvent>[];
     local.events.on<ParticipantMetadataUpdatedEvent>(events.add);
 
+    final set = _next<ParticipantMetadataUpdatedEvent>(room);
     container.wsConnector.onData(
       _update([_info(identity: local.identity, sid: local.sid, version: 100, metadata: 'md')]),
     );
-    await _settle();
+    await set;
+    final cleared = _next<ParticipantMetadataUpdatedEvent>(room);
     container.wsConnector.onData(_update([_info(identity: local.identity, sid: local.sid, version: 101)]));
-    await _settle();
+    await cleared;
 
     expect(events.map((e) => e.metadata), ['md', '']);
     expect(local.metadata, isNull);

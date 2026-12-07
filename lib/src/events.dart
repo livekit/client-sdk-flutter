@@ -403,6 +403,8 @@ class TrackStreamStateUpdatedEvent with RoomEvent, ParticipantEvent {
 /// Participant metadata is a simple way for app-specific state to be pushed to
 /// all users. When RoomService.UpdateParticipantMetadata is called to change a
 /// [Participant]'s state, *all* [Participant]s in the room will fire this event.
+/// When the metadata is cleared, [metadata] is an empty string and
+/// [Participant.metadata] is null.
 /// Emitted by [Room] and [Participant].
 class ParticipantMetadataUpdatedEvent with RoomEvent, ParticipantEvent {
   final Participant participant;
