@@ -21,6 +21,8 @@
 
 import 'dart:js_interop';
 
+import 'e2ee.dart';
+
 extension type JsWrapperSdkInfo._(JSObject _) implements JSObject {
   external factory JsWrapperSdkInfo({required String sdk, required String version});
 }
@@ -31,6 +33,12 @@ extension type JsRoomOptions._(JSObject _) implements JSObject {
     required bool dynacast,
     required bool stopLocalTrackOnUnpublish,
   });
+
+  /// Encrypts media and data.
+  external set encryption(JsE2EEOptions value);
+
+  /// Encrypts media only, the deprecated option.
+  external set e2ee(JsE2EEOptions value);
 }
 
 extension type JsRoomConnectOptions._(JSObject _) implements JSObject {

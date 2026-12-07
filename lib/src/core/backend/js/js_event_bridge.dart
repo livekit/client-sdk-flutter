@@ -18,6 +18,7 @@ import 'dart:js_interop';
 import 'package:dart_webrtc/dart_webrtc.dart' show MediaStreamTrackWeb, MediaStreamWeb;
 import 'package:web/web.dart' as web;
 
+import '../../../e2ee/events.dart';
 import '../../../logger.dart';
 import '../../../types/other.dart';
 import '../room_backend.dart';
@@ -33,10 +34,12 @@ class JsEventBridge {
     required void Function(ConnectionState state) onConnectionState,
     required bool Function() reportsDisconnect,
     required void Function(JsLocalTrackPublication publication) onLocalTrackPublished,
+    bool encryption = false,
   }) : _onConnectionState = onConnectionState,
        _reportsDisconnect = reportsDisconnect,
        _onLocalTrackPublished = onLocalTrackPublished {
     _listen();
+    if (encryption) _listenToEncryption();
   }
 
   final JsRoom _room;
@@ -147,5 +150,43 @@ class JsEventBridge {
     for (final event in JsParticipantInfoEvent.values) {
       _room.onParticipantInfoEvent(event, _participantChanged);
     }
+  }
+
+  /// The last encryption state reported for each participant. livekit-client
+  /// reports a decryption error for every failed frame.
+  final Map<String, E2EEState> _encryptionStates = {};
+
+  void _reportEncryption(String identity, E2EEState state) {
+    if (_encryptionStates[identity] == state) return;
+    _encryptionStates[identity] = state;
+    final participantIdentity = ParticipantIdentity(identity);
+    emitLater(
+      'encryption state',
+      () => EncryptionStateChanged(participantIdentity: participantIdentity, state: state),
+    );
+  }
+
+  /// livekit-client reports encryption per participant: on when its media is
+  /// encrypted, which Dart reports as kOk, and errors, which name their reason
+  /// at the start of the message. It reports no recovery from an error.
+  void _listenToEncryption() {
+    _room
+      ..onParticipantEncryptionStatusChanged((enabled, participant) {
+        // Turning encryption off has no state of its own on the Dart side.
+        if (enabled) _reportEncryption(participant.identity, E2EEState.kOk);
+      })
+      ..onEncryptionError((message, participant) {
+        if (participant == null) {
+          logger.warning('[JsRoomBackend] encryption error: $message');
+          return;
+        }
+        final local = participant.identity == _room.localParticipant.identity;
+        final state = switch (message) {
+          _ when message.startsWith('MissingKey') => E2EEState.kMissingKey,
+          _ when message.startsWith('InvalidKey') => local ? E2EEState.kEncryptionFailed : E2EEState.kDecryptionFailed,
+          _ => E2EEState.kInternalError,
+        };
+        _reportEncryption(participant.identity, state);
+      });
   }
 }

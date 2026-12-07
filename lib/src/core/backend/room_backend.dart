@@ -115,6 +115,14 @@ abstract class RoomBackend {
   void setSubscribed(ParticipantIdentity participantIdentity, TrackSid trackSid, bool subscribed);
 
   void updateTrackSettings(ParticipantIdentity participantIdentity, lk_rtc.UpdateTrackSettings settings);
+
+  // End-to-end encryption, only called when [supportedFeatures] has
+  // [RoomBackendFeature.e2ee]. The keys come from the BaseKeyProvider in the
+  // room options passed to [connect].
+
+  /// Turns encryption of the local participant's tracks on or off. A room
+  /// connected with encryption starts with it on.
+  Future<void> setE2EEEnabled(bool enabled);
 }
 
 /// What [RoomBackend.connect] returns, the backend's counterpart of the join

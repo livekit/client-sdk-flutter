@@ -15,7 +15,10 @@
 @Timeout(Duration(seconds: 5))
 library;
 
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 
 import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/core/backend/backend.dart';
@@ -208,6 +211,67 @@ void main() {
       expect(backend.calls, contains('disconnect'));
       expect(seen.whereType<RoomDisconnectedEvent>().single.reason, DisconnectReason.clientInitiated);
       expect(room.remoteParticipants, isEmpty);
+    });
+  });
+
+  group('encryption', () {
+    late BaseKeyProvider keyProvider;
+
+    setUp(() async {
+      backend.supportedFeatures = {RoomBackendFeature.e2ee};
+      keyProvider = BaseKeyProvider.forBackend(
+        rtc.KeyProviderOptions(
+          sharedKey: true,
+          ratchetSalt: Uint8List.fromList(defaultRatchetSalt.codeUnits),
+          ratchetWindowSize: defaultRatchetWindowSize,
+          failureTolerance: defaultFailureTolerance,
+          keyRingSize: defaultKeyRingSize,
+        ),
+      );
+      await room.connect(
+        'ws://example',
+        'token',
+        // ignore: deprecated_member_use_from_same_package
+        roomOptions: RoomOptions(encryption: E2EEOptions(keyProvider: keyProvider)),
+      );
+    });
+
+    test('the backend gets the encryption options without a backup codec', () {
+      final options = backend.connectedRoomOptions!;
+      expect(options.encryption?.keyProvider, same(keyProvider));
+      expect(options.defaultVideoPublishOptions.backupVideoCodec.enabled, isFalse);
+      expect(room.e2eeManager?.keyProvider, same(keyProvider));
+      expect(room.e2eeManager?.isDataChannelEncryptionEnabled, isTrue);
+    });
+
+    test('turning encryption off goes to the backend', () async {
+      await room.setE2EEEnabled(false);
+      expect(backend.calls, contains('setE2EEEnabled false'));
+    });
+
+    test("a participant's encryption state is reported for each publication", () async {
+      backend.emit(ParticipantInfoChanged(remoteParticipantData));
+      await settle();
+      final participant = room.remoteParticipants.values.single;
+      expect(participant.trackPublications, isNotEmpty);
+
+      backend.emit(
+        EncryptionStateChanged(
+          participantIdentity: ParticipantIdentity(remoteParticipantData.identity),
+          state: E2EEState.kMissingKey,
+        ),
+      );
+      await settle();
+
+      final reported = seen.whereType<TrackE2EEStateEvent>().toList();
+      expect(reported.map((e) => e.publication.sid), participant.trackPublications.keys);
+      expect(reported.map((e) => e.state).toSet(), {E2EEState.kMissingKey});
+    });
+
+    test('a room without encryption has no E2EE manager', () async {
+      await room.disconnect();
+      await room.connect('ws://example', 'token', roomOptions: const RoomOptions());
+      expect(room.e2eeManager, isNull);
     });
   });
 

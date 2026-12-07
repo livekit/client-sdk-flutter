@@ -14,6 +14,11 @@
 
 import 'dart:js_interop';
 
+/// A JS Error.
+extension type JsError._(JSObject _) implements JSObject {
+  external String? get message;
+}
+
 /// livekit-client's ConnectionError, what a failed connect rejects with.
 extension type JsConnectionError._(JSObject _) implements JSObject {
   external String? get message;

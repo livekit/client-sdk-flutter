@@ -16,7 +16,10 @@ import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 import 'dart:ui_web' as ui_web;
 
+import 'package:web/web.dart' as web;
+
 import '../../../../livekit.dart' show LiveKitClient;
+import 'e2ee.dart';
 import 'options.dart';
 import 'room.dart';
 
@@ -25,10 +28,15 @@ import 'room.dart';
 const kBundledLiveKitJsVersion = '2.26.2';
 
 const _assetKey = 'packages/livekit_client/assets/js/livekit-client.esm.js';
+const _e2eeWorkerAssetKey = 'packages/livekit_client/assets/js/livekit-client.e2ee.worker.js';
 
 /// Overrides where the module is loaded from, for apps that host or pin it
 /// themselves.
 const _moduleUrlOverride = String.fromEnvironment('LIVEKIT_JS_URL');
+
+/// Overrides where the E2EE worker is loaded from. It must be the worker of
+/// the same livekit-client version as the module.
+const _e2eeWorkerUrlOverride = String.fromEnvironment('LIVEKIT_JS_E2EE_WORKER_URL');
 
 /// The exports of the livekit-client ES module.
 extension type JsLiveKitModule._(JSObject _) implements JSObject {
@@ -42,11 +50,31 @@ extension type JsLiveKitModule._(JSObject _) implements JSObject {
   @JS('ConnectionError')
   external JSFunction get connectionErrorClass;
 
+  @JS('BaseKeyProvider')
+  external JSFunction get baseKeyProviderClass;
+
+  @JS('RpcError')
+  external JSFunction get rpcErrorClass;
+
+  /// Whether this browser can encrypt media.
+  external bool isE2EESupported();
+
   JsRoom createRoom(JsRoomOptions options) => roomClass.callAsConstructor<JsRoom>(options);
+
+  JsBaseKeyProvider createKeyProvider(JsKeyProviderOptions options) =>
+      baseKeyProviderClass.callAsConstructor<JsBaseKeyProvider>(options);
 }
 
 /// Loads livekit-client once per page.
 abstract final class LiveKitJs {
+  /// Starts a worker for one room's encryption.
+  static web.Worker createE2EEWorker() {
+    final url = _e2eeWorkerUrlOverride.isNotEmpty
+        ? _e2eeWorkerUrlOverride
+        : Uri.base.resolve(ui_web.assetManager.getAssetUrl(_e2eeWorkerAssetKey)).toString();
+    return web.Worker(url.toJS, web.WorkerOptions(type: 'module'));
+  }
+
   static Future<JsLiveKitModule>? _module;
 
   static Future<JsLiveKitModule> load() => _module ??= _load().catchError((Object error) {

@@ -136,6 +136,11 @@ class TestE2EEManager implements E2EEManager {
   }
 
   @override
+  void useBackend(Room room) {
+    _room = room;
+  }
+
+  @override
   Future<void> setup(Room room) async {
     _room = room;
     await _keyProvider.setSharedKey('test', keyIndex: 0);

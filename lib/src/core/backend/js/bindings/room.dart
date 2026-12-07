@@ -16,6 +16,7 @@ import 'dart:js_interop';
 import 'dart:typed_data';
 
 import '../../../../logger.dart';
+import 'errors.dart';
 import 'js_map.dart';
 import 'options.dart';
 import 'participant.dart';
@@ -42,6 +43,11 @@ extension type JsRoom._(JSObject _) implements JSObject {
   external JsRemoteParticipant? getParticipantByIdentity(String identity);
   external JSPromise<JSString> getSid();
   external JSPromise<JSAny?> simulateScenario(String scenario);
+  external JSPromise<JSAny?> setE2EEEnabled(bool enabled);
+
+  /// Disconnects if needed and releases what the room's extensions hold, the
+  /// E2EE worker among them.
+  external JSPromise<JSAny?> dispose();
 
   /// The server's Room. livekit-client keeps it in a private field.
   @JS('roomInfo')
@@ -149,6 +155,25 @@ extension JsRoomEvents on JsRoom {
 
   void onRecordingStatusChanged(void Function() listener) =>
       on('recordingStatusChanged', ((JSAny? recording) => _guard('recordingStatusChanged', listener)).toJS);
+
+  void onParticipantEncryptionStatusChanged(void Function(bool enabled, JsParticipant participant) listener) => on(
+    'participantEncryptionStatusChanged',
+    ((JSBoolean enabled, JsParticipant participant) => _guard(
+      'participantEncryptionStatusChanged',
+      () => listener(enabled.toDart, participant),
+    )).toJS,
+  );
+
+  /// Only for a room with encryption. livekit-client also emits this event
+  /// with the error alone, for an encrypted track in a room without
+  /// encryption, and that call would throw in dart2js.
+  void onEncryptionError(void Function(String message, JsParticipant? participant) listener) => on(
+    'encryptionError',
+    ((JsError error, JsParticipant? participant) => _guard(
+      'encryptionError',
+      () => listener(error.message ?? '', participant),
+    )).toJS,
+  );
 
   /// [participant] is null for data the server sent.
   void onDataReceived(void Function(Uint8List payload, JsRemoteParticipant? participant, String? topic) listener) => on(

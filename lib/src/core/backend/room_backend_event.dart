@@ -15,6 +15,7 @@
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:meta/meta.dart';
 
+import '../../e2ee/events.dart';
 import '../../proto/livekit_models.pb.dart' as lk_models;
 import '../../types/other.dart';
 import 'room_backend.dart';
@@ -96,6 +97,15 @@ final class LocalTrackRepublished extends RoomBackendEvent {
 }
 
 /// A signal only reconnect started, media keeps flowing.
+/// The encryption state of a participant's tracks. The backend reports it per
+/// participant, Room reports it for each of the participant's publications.
+@internal
+final class EncryptionStateChanged extends RoomBackendEvent {
+  final ParticipantIdentity participantIdentity;
+  final E2EEState state;
+  const EncryptionStateChanged({required this.participantIdentity, required this.state});
+}
+
 @internal
 final class SessionResuming extends RoomBackendEvent {
   const SessionResuming();

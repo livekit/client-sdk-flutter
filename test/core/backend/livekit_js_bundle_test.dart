@@ -40,8 +40,11 @@ void main() {
     final names = {
       ..._externalNames(module),
       for (final match in RegExp(r"@JS\('(\w+)'\)").allMatches(module)) match.group(1)!,
-    }..removeAll({'roomClass', 'connectionErrorClass'});
-    expect(names, containsAll(['Room', 'ConnectionError', 'setWrapperSdkInfo', 'setLogLevel', 'version']));
+    }..removeWhere((name) => name.endsWith('Class'));
+    expect(
+      names,
+      containsAll(['Room', 'ConnectionError', 'BaseKeyProvider', 'RpcError', 'isE2EESupported', 'setWrapperSdkInfo']),
+    );
     expect(exports, containsAll(names));
   });
 
@@ -52,11 +55,17 @@ void main() {
     };
     final declared = _declaredListenerArity(binding('room'));
     expect(declared.keys, containsAll(['participantConnected', 'trackSubscribed', 'dataReceived', 'trackMuted']));
+    // Emits with fewer arguments that cannot reach the listener.
+    const fewerArgumentsUnreachable = {
+      // Emitted with the error alone only for a room without encryption, the
+      // backend subscribes only for a room with it.
+      'encryptionError': 1,
+    };
 
     for (final MapEntry(key: event, value: arity) in declared.entries) {
       final key = eventKeys[event];
       expect(key, isNotNull, reason: 'RoomEvent has no "$event"');
-      final emitted = _emitArgumentCounts(bundle, key!);
+      final emitted = _emitArgumentCounts(bundle, key!)..remove(fewerArgumentsUnreachable[event]);
       expect(emitted, isNotEmpty, reason: 'nothing emits RoomEvent.$key');
       // dart2js throws when a JS caller passes fewer arguments than the Dart
       // listener declares.
@@ -68,14 +77,20 @@ void main() {
     final room = binding('room');
     // JsServerInfo is a protobuf message, its fields are checked below.
     final serverInfo = _externalNames(RegExp(r'extension type JsServerInfo[^}]*\}').firstMatch(room)!.group(0)!);
-    final members = {
-      for (final file in ['participant', 'track', 'proto', 'errors']) ..._externalNames(binding(file)),
-      ..._externalNames(room),
-    }..removeAll(serverInfo);
+    final members =
+        {
+            for (final file in ['participant', 'track', 'proto', 'errors', 'e2ee']) ..._externalNames(binding(file)),
+            ..._externalNames(room),
+          }
+          ..removeAll(serverInfo)
+          // Object literal factories, not members.
+          ..removeWhere((name) => name.startsWith('Js'));
     expect(members, containsAll(['participantInfo', 'roomInfo', 'publishTrack', 'setVideoDimensions']));
+    // The worker creates the ratchet results the key provider reports.
+    final worker = File('assets/js/livekit-client.e2ee.worker.js').readAsStringSync();
     final missing = [
       for (final member in members)
-        if (!_defined(bundle, member)) member,
+        if (!_defined(bundle, member) && !_defined(worker, member)) member,
     ];
     expect(missing, isEmpty);
 
@@ -86,6 +101,13 @@ void main() {
     for (final field in serverInfo) {
       expect(fields, contains('name: "${_snakeCase(field)}"'), reason: 'ServerInfo has no $field');
     }
+  });
+
+  test('the E2EE worker is bundled', () {
+    final worker = File('assets/js/livekit-client.e2ee.worker.js');
+    expect(worker.existsSync(), isTrue);
+    // The messages the room's E2EE manager posts.
+    expect(worker.readAsStringSync(), allOf(contains("case 'setKey'"), contains("case 'ratchetRequest'")));
   });
 
   test('JsConnectionErrorReason has the values of ConnectionErrorReason', () {
@@ -169,4 +191,6 @@ String _snakeCase(String name) => name.replaceAllMapped(RegExp('[A-Z]'), (m) => 
 bool _defined(String bundle, String member) =>
     RegExp('[\\s;{}]$member\\([^()]*(?:\\([^()]*\\)[^()]*)*\\)\\s*\\{').hasMatch(bundle) ||
     bundle.contains('get $member()') ||
-    bundle.contains('this.$member = ');
+    bundle.contains('this.$member = ') ||
+    // a key of an object literal, plain or shorthand
+    RegExp('[{,]\\s*$member\\s*[,:}]').hasMatch(bundle);

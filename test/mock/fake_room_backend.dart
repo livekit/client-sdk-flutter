@@ -44,6 +44,9 @@ class FakeRoomBackend implements RoomBackend {
   /// Thrown by [connect] when set.
   Object? connectError;
 
+  /// The room options of the last [connect].
+  RoomOptions? connectedRoomOptions;
+
   void emit(RoomBackendEvent event) => _sink(event);
 
   @override
@@ -66,6 +69,7 @@ class FakeRoomBackend implements RoomBackend {
     required RoomOptions roomOptions,
   }) async {
     calls.add('connect');
+    connectedRoomOptions = roomOptions;
     connectionState = ConnectionState.connecting;
     duringConnect?.call();
     if (connectError case final error?) {
@@ -135,4 +139,7 @@ class FakeRoomBackend implements RoomBackend {
   @override
   void updateTrackSettings(ParticipantIdentity participantIdentity, lk_rtc.UpdateTrackSettings settings) =>
       calls.add('updateTrackSettings $participantIdentity ${settings.trackSids}');
+
+  @override
+  Future<void> setE2EEEnabled(bool enabled) async => calls.add('setE2EEEnabled $enabled');
 }

@@ -24,6 +24,7 @@ import '../core/signal_client.dart';
 import '../data_stream/data_streams.dart';
 import '../data_stream/errors.dart';
 import '../e2ee/e2ee_manager.dart';
+import '../e2ee/events.dart';
 import '../events.dart';
 import '../exceptions.dart';
 import '../extensions.dart';
@@ -503,8 +504,19 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     FastConnectOptions? fastConnectOptions,
   }) async {
     // ignore: deprecated_member_use_from_same_package
-    if (roomOptions.encryption != null || roomOptions.e2eeOptions != null) {
+    if (roomOptions.encryption ?? roomOptions.e2eeOptions case final e2eeOptions?) {
       requireFeature(RoomBackendFeature.e2ee);
+      // The backend encrypts. The manager keeps the public E2EE API working.
+      _e2eeManager = E2EEManager(e2eeOptions.keyProvider, dcEncryptionEnabled: roomOptions.encryption != null)
+        ..useBackend(this);
+      // As on the Dart engine, encrypted rooms publish no backup codec.
+      roomOptions = roomOptions.copyWith(
+        defaultVideoPublishOptions: roomOptions.defaultVideoPublishOptions.copyWith(
+          backupVideoCodec: const BackupVideoCodec(enabled: false),
+        ),
+      );
+    } else {
+      _e2eeManager = null;
     }
     engine.connectOptions = connectOptions;
     engine.roomOptions = roomOptions;
@@ -1871,6 +1883,16 @@ extension _RoomBackendEvents on Room {
         events.emit(received);
       case LocalTrackRepublished(:final previousSid, :final info):
         await _localParticipant?.didRepublishViaBackend(previousSid, info);
+      case EncryptionStateChanged(:final participantIdentity, :final state):
+        final Participant? participant = participantIdentity == _localParticipant?.identity
+            ? _localParticipant
+            : _remoteParticipants.byIdentity[participantIdentity];
+        if (participant == null) return;
+        for (final publication in participant.trackPublications.values.toList()) {
+          [participant.events, events].emit(
+            TrackE2EEStateEvent(participant: participant, publication: publication, state: state),
+          );
+        }
       case SessionResuming():
         events.emit(const RoomResumingEvent());
       case SessionReconnecting():

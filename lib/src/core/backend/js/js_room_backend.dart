@@ -21,7 +21,9 @@ import 'package:dart_webrtc/dart_webrtc.dart' show MediaStreamTrackWeb;
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:web/web.dart' as web;
 
+import '../../../e2ee/key_provider.dart';
 import '../../../exceptions.dart';
+import '../../../logger.dart';
 import '../../../options.dart';
 import '../../../proto/livekit_models.pb.dart' as lk_models;
 import '../../../proto/livekit_rtc.pb.dart' as lk_rtc;
@@ -31,6 +33,7 @@ import '../room_backend.dart';
 import '../room_backend_event.dart';
 import 'convert.dart';
 import 'js_event_bridge.dart';
+import 'js_key_provider.dart';
 import 'livekit_js.dart';
 
 /// [RoomBackend] on top of livekit-client, the LiveKit JS SDK.
@@ -46,6 +49,10 @@ class JsRoomBackend implements RoomBackend {
 
   JsRoom? _room;
   JsEventBridge? _events;
+
+  /// The app's key provider and where it sends its keys, while a room with
+  /// encryption exists.
+  ({BaseKeyProvider provider, JsKeyProviderBackend keys})? _encryption;
 
   /// The state livekit-client reports.
   ConnectionState _state = ConnectionState.disconnected;
@@ -75,7 +82,7 @@ class JsRoomBackend implements RoomBackend {
   String get name => 'the livekit-client web backend';
 
   @override
-  Set<RoomBackendFeature> get supportedFeatures => const {};
+  Set<RoomBackendFeature> get supportedFeatures => const {RoomBackendFeature.e2ee};
 
   @override
   ConnectionState get connectionState => _state;
@@ -95,7 +102,27 @@ class JsRoomBackend implements RoomBackend {
   }) async {
     final module = await LiveKitJs.load();
     _disposeRoom();
-    final room = module.createRoom(jsRoomOptions(roomOptions));
+    final options = jsRoomOptions(roomOptions);
+    // ignore: deprecated_member_use_from_same_package
+    final encryption = roomOptions.encryption ?? roomOptions.e2eeOptions;
+    if (encryption != null) {
+      if (!module.isE2EESupported()) {
+        throw LiveKitE2EEException('E2EE is not supported by this browser');
+      }
+      final keys = JsKeyProviderBackend(
+        module.createKeyProvider(JsKeyProviderBackend.optionsOf(encryption.keyProvider)),
+      );
+      final e2ee = JsE2EEOptions(keyProvider: keys.keyProvider, worker: LiveKitJs.createE2EEWorker());
+      // The deprecated option leaves data unencrypted, as on the Dart engine.
+      if (roomOptions.encryption != null) {
+        options.encryption = e2ee;
+      } else {
+        options.e2ee = e2ee;
+      }
+      _encryption = (provider: encryption.keyProvider, keys: keys);
+      await encryption.keyProvider.attachBackend(keys);
+    }
+    final room = module.createRoom(options);
     _room = room;
     _events = JsEventBridge(
       room,
@@ -103,6 +130,7 @@ class JsRoomBackend implements RoomBackend {
       onConnectionState: (state) => _state = state,
       reportsDisconnect: () => _phase == _Phase.connected,
       onLocalTrackPublished: _onLocalTrackPublished,
+      encryption: encryption != null,
     );
     _state = ConnectionState.connecting;
     _phase = _Phase.connecting;
@@ -114,6 +142,9 @@ class JsRoomBackend implements RoomBackend {
       _disposeRoom();
       throw toConnectException(error, module);
     }
+    // Encryption starts on, as on the Dart engine. Nothing is published yet,
+    // so this republishes nothing.
+    if (encryption != null) await room.setE2EEEnabled(true).toDart;
     _state = ConnectionState.connected;
     _phase = _Phase.connected;
     return RoomBackendJoin(
@@ -160,10 +191,24 @@ class JsRoomBackend implements RoomBackend {
   void _disposeRoom() {
     _events?.close();
     _events = null;
+    if (_encryption case (:final provider, :final keys)?) provider.detachBackend(keys);
+    _encryption = null;
+    if (_room case final room?) {
+      // Releases the extensions, the E2EE worker among them.
+      unawaited(
+        room.dispose().toDart.catchError((Object error) {
+          logger.warning('[JsRoomBackend] room dispose() did throw $error');
+          return null;
+        }),
+      );
+    }
     _room = null;
     _localPublications.clear();
     _republishedSids.clear();
   }
+
+  @override
+  Future<void> setE2EEEnabled(bool enabled) => _requireRoom().setE2EEEnabled(enabled).toDart;
 
   // Local participant
 
