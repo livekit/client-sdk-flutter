@@ -66,7 +66,39 @@ void main() {
 
     final error = await caught(() => sdkHttpGet(_validateUri));
 
+    expect(error.message, isNot(contains(_token)));
     expect(error.toString(), isNot(contains(_token)));
+  });
+
+  test('the token is masked in the message of an error that carries no URL', () async {
+    failWith((request) => http.ClientException('could not reach ${request.url}'));
+
+    final error = await caught(() => sdkHttpGet(_validateUri));
+
+    expect(error.uri, isNull);
+    expect(error.message, isNot(contains(_token)));
+  });
+
+  test('a token that the URL percent-encodes is masked too', () async {
+    const token = 'a/b+c=';
+    final uri = Uri.https('example.com', '/rtc/validate', {'access_token': token});
+    failWith((request) => http.ClientException('could not reach ${request.url}', request.url));
+
+    final error = await caught(() => sdkHttpGet(uri));
+
+    expect(error.message, isNot(contains(Uri.encodeQueryComponent(token))));
+    expect(error.message, isNot(contains(token)));
+    expect(error.uri?.queryParameters['access_token'], '<redacted>');
+  });
+
+  test('an empty token is masked in the URL and leaves the message as it is', () async {
+    final uri = Uri.parse('https://example.com/rtc/validate?access_token=&auto_subscribe=1');
+    failWith((request) => http.ClientException('Failed to fetch', request.url));
+
+    final error = await caught(() => sdkHttpGet(uri));
+
+    expect(error.message, 'Failed to fetch');
+    expect(error.uri?.queryParameters['access_token'], '<redacted>');
   });
 
   test('an aborted request keeps its type', () async {
@@ -79,10 +111,11 @@ void main() {
   });
 
   test('an error whose URL carries no token is rethrown as it is', () async {
-    final original = http.ClientException('Failed to fetch', Uri.parse('https://example.com/rtc/validate'));
+    final uri = Uri.parse('https://example.com/rtc/validate');
+    final original = http.ClientException('Failed to fetch', uri);
     failWith((_) => original);
 
-    final error = await caught(() => sdkHttpGet(Uri.parse('https://example.com/rtc/validate')));
+    final error = await caught(() => sdkHttpGet(uri));
 
     expect(error, same(original));
   });
