@@ -178,8 +178,7 @@ class Utils {
         return lk_models.ClientInfo(
           os: 'linux',
           osVersion: info.versionId,
-          // machineId is a unique id of the installation, not a model
-          deviceModel: await lkLinuxDeviceModel(),
+          deviceModel: info.machineId,
         );
 
       default:

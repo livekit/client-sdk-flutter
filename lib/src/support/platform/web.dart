@@ -33,8 +33,6 @@ bool lkE2EESupportedImplementation() {
 
 bool lkPlatformIsTestImplementation() => false;
 
-Future<String?> lkLinuxDeviceModelImplementation() async => null;
-
 bool isScriptTransformSupported() {
   return web.window.hasProperty('RTCRtpScriptTransform'.toJS).isDefinedAndNotNull;
 }
