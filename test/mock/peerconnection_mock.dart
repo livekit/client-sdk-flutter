@@ -129,6 +129,7 @@ class MockPeerConnection extends RTCPeerConnection {
     final error = setLocalDescriptionError;
     if (error != null) throw error;
     _localDescription = description;
+    _updateSignalingState(description, local: true);
     _handleIceConnection();
   }
 
@@ -138,6 +139,7 @@ class MockPeerConnection extends RTCPeerConnection {
   @override
   Future<void> setRemoteDescription(RTCSessionDescription description) async {
     _remoteDescription = description;
+    _updateSignalingState(description, local: false);
     _handleIceConnection();
   }
 
@@ -298,20 +300,22 @@ a=rtpmap:32 MPV/90000
       return RTCSignalingState.RTCSignalingStateClosed;
     }
 
-    if ((_localDescription?.type == null && _remoteDescription?.type == null) ||
-        (_localDescription?.type == _offerType && _remoteDescription?.type == _answerType) ||
-        (_localDescription?.type == _answerType && _remoteDescription?.type == _offerType)) {
-      return RTCSignalingState.RTCSignalingStateStable;
-    }
+    return _signalingState;
+  }
 
-    if (_localDescription?.type == _offerType && _remoteDescription?.type == null) {
-      return RTCSignalingState.RTCSignalingStateHaveLocalOffer;
-    }
-    if (_remoteDescription?.type == _offerType && _localDescription?.type == null) {
-      return RTCSignalingState.RTCSignalingStateHaveRemoteOffer;
-    }
+  // Follows the last description applied, like a real connection: an offer waits for its answer
+  // in have-local-offer (or have-remote-offer), and the answer brings it back to stable. A later
+  // offer leaves stable again, so the SDK defers a renegotiation until the pending one is answered.
+  RTCSignalingState _signalingState = RTCSignalingState.RTCSignalingStateStable;
 
-    throw Exception('Illegal signalling state? localDesc: $_localDescription, remoteDesc: $_remoteDescription');
+  void _updateSignalingState(RTCSessionDescription description, {required bool local}) {
+    if (description.type == _offerType) {
+      _signalingState = local
+          ? RTCSignalingState.RTCSignalingStateHaveLocalOffer
+          : RTCSignalingState.RTCSignalingStateHaveRemoteOffer;
+    } else if (description.type == _answerType) {
+      _signalingState = RTCSignalingState.RTCSignalingStateStable;
+    }
   }
 
   @override
