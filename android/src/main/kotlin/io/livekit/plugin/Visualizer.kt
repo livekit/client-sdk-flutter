@@ -166,10 +166,9 @@ class Visualizer(
                 bands = amplitudes
             }
 
-            val output = bands
             handler.post {
                 synchronized(callbackLock) {
-                    if (!stopped) eventSink?.success(output)
+                    if (!stopped) eventSink?.success(bands)
                 }
             }
         }

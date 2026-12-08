@@ -20,6 +20,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:mockito/mockito.dart';
 
+import 'package:livekit_client/src/events.dart' show AudioVisualizerEvent;
 import 'package:livekit_client/src/track/audio_visualizer.dart';
 import 'package:livekit_client/src/track/audio_visualizer_native.dart';
 import 'package:livekit_client/src/track/local/local.dart' show AudioTrack;
@@ -144,6 +145,23 @@ void main() {
     expect(calls.map((call) => call.method), ['startVisualizer', 'stopVisualizer']);
     expect(sequence.indexOf('cancel'), lessThan(sequence.indexOf('stopVisualizer')));
     await visualizer.dispose();
+  });
+
+  test('dispose cancels a queued event before native stop and emits nothing', () async {
+    final visualizer = createVisualizer();
+    final emittedEvents = <AudioVisualizerEvent>[];
+    final subscription = visualizer.events.streamCtrl.stream.listen(emittedEvents.add);
+
+    await visualizer.start();
+    await Future<void>.delayed(Duration.zero);
+    streamHandler.eventSink!.success([1, 2, 3]);
+    await visualizer.dispose();
+    await Future<void>.delayed(Duration.zero);
+
+    expect(emittedEvents, isEmpty);
+    expect(streamHandler.cancels, 1);
+    expect(sequence.indexOf('cancel'), lessThan(sequence.indexOf('stopVisualizer')));
+    await subscription.cancel();
   });
 
   test('dispose during startup stops native visualizer without subscribing', () async {

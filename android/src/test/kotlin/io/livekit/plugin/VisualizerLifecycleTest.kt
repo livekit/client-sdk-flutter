@@ -16,6 +16,8 @@
 
 package io.livekit.plugin
 
+import android.os.Handler
+import android.os.Looper
 import io.flutter.plugin.common.BinaryMessenger
 import java.nio.ByteBuffer
 import org.mockito.ArgumentMatchers.eq
@@ -23,15 +25,92 @@ import org.mockito.ArgumentMatchers.isNull
 import org.mockito.Mockito.doThrow
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.mockConstruction
+import org.mockito.Mockito.mockStatic
 import org.mockito.Mockito.times
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.verifyNoInteractions
 import org.mockito.Mockito.`when`
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class VisualizerLifecycleTest {
+  @Test
+  fun `queued visualizer callbacks are dropped after stop`() {
+  mockStatic<Looper>(Looper::class.java).use { loopers ->
+      loopers.`when`<Looper> { Looper.getMainLooper() }.thenReturn(mock(Looper::class.java))
+      val callbacks = mutableListOf<Runnable>()
+      mockConstruction(Handler::class.java) { handler, _ ->
+          org.mockito.Mockito.doAnswer { invocation ->
+              callbacks += invocation.getArgument<Runnable>(0)
+              true
+          }.`when`(handler).post(org.mockito.ArgumentMatchers.any(Runnable::class.java))
+      }.use {
+          mockConstruction(FFTAudioAnalyzer::class.java).use { analyzers ->
+              val track = mock(LKAudioTrack::class.java)
+              val visualizer = Visualizer(2, false, false, track, mock(BinaryMessenger::class.java), "visualizer")
+              val analyzer = analyzers.constructed().single()
+              `when`(track.id()).thenReturn("track")
+              `when`(analyzer.fft).thenReturn(FloatArray(160))
+              val sink = mock(io.flutter.plugin.common.EventChannel.EventSink::class.java)
+              visualizer.start()
+              visualizer.onListen(null, sink)
+              visualizer.onData(ByteBuffer.allocate(0), 16, 48000, 1, 0, 0)
+              visualizer.stop()
+              callbacks.single().run()
+
+              verifyNoInteractions(sink)
+          }
+      }
+  }
+  }
+
+  @Test
+  fun `queued callbacks read the latest bands at dispatch`() {
+  mockStatic<Looper>(Looper::class.java).use { loopers ->
+      loopers.`when`<Looper> { Looper.getMainLooper() }.thenReturn(mock(Looper::class.java))
+      val callbacks = mutableListOf<Runnable>()
+      mockConstruction(Handler::class.java) { handler, _ ->
+          org.mockito.Mockito.doAnswer { invocation ->
+              callbacks += invocation.getArgument<Runnable>(0)
+              true
+          }.`when`(handler).post(org.mockito.ArgumentMatchers.any(Runnable::class.java))
+      }.use {
+          mockConstruction(FFTAudioAnalyzer::class.java).use { analyzers ->
+              val track = mock(LKAudioTrack::class.java)
+              `when`(track.id()).thenReturn("track")
+              val visualizer = Visualizer(2, false, false, track, mock(BinaryMessenger::class.java), "visualizer")
+              val analyzer = analyzers.constructed().single()
+              val quiet = FloatArray(160)
+              val loud = FloatArray(160).also { it[20] = 100f }
+              `when`(analyzer.fft).thenReturn(quiet, quiet, loud)
+              val sink = mock(io.flutter.plugin.common.EventChannel.EventSink::class.java)
+              val emitted = mutableListOf<FloatArray>()
+              org.mockito.Mockito.doAnswer { invocation ->
+                  emitted += invocation.getArgument<FloatArray>(0)
+                  null
+              }.`when`(sink).success(org.mockito.ArgumentMatchers.any())
+              visualizer.start()
+              visualizer.onListen(null, sink)
+              visualizer.onData(ByteBuffer.allocate(0), 16, 48000, 1, 0, 0)
+              callbacks.removeAt(0).run()
+              val quietBands = emitted.single().copyOf()
+
+              repeat(2) { visualizer.onData(ByteBuffer.allocate(0), 16, 48000, 1, 0, 0) }
+              assertEquals(2, callbacks.size)
+              callbacks.forEach { it.run() }
+
+              assertEquals(3, emitted.size)
+              assertFalse(quietBands.contentEquals(emitted[1]))
+              assertTrue(emitted[1].contentEquals(emitted[2]))
+              visualizer.stop()
+          }
+      }
+  }
+  }
+
   @Test
   fun `stop disables callbacks and independently retries failed sink removal`() {
     mockConstruction(FFTAudioAnalyzer::class.java).use { analyzers ->
