@@ -574,6 +574,8 @@ class Transport extends Disposable {
       }
     }
 
+    await _stopQueuedTransceivers();
+
     if (restartingIce && !lkPlatformIs(PlatformType.web)) {
       await pc.restartIce();
     }
@@ -723,6 +725,112 @@ class Transport extends Disposable {
       _selectedPair = (local: local, remote: remote);
       _iceRestartChanged.complete();
     };
+  }
+
+  /// Transceivers whose tracks were removed, stopped right before the next offer is created.
+  /// One stopped while an offer waits for its answer is dropped by the connection once that
+  /// answer applies, although no description rejected its media section yet. The next offer
+  /// then gives that section to a new transceiver, and the connection refuses the offer because
+  /// its m-lines no longer match the previous ones.
+  final List<rtc.RTCRtpTransceiver> _transceiversToStop = [];
+
+  /// Has [removed] stopped by [stopTransceivers] right before the next offer.
+  @internal
+  void stopTransceiversBeforeNextOffer(Iterable<rtc.RTCRtpTransceiver> removed) => _transceiversToStop.addAll(removed);
+
+  /// Runs under the offer lock once no offer waits for its answer. [_createAndSendOffer] returns
+  /// before this while one does, the state check only guards against an unexpected remote offer.
+  Future<void> _stopQueuedTransceivers() async {
+    if (_transceiversToStop.isEmpty) return;
+    if (await pc.getSignalingState() != rtc.RTCSignalingState.RTCSignalingStateStable) return;
+    final removed = _transceiversToStop.toList();
+    _transceiversToStop.clear();
+    await stopTransceivers(removed);
+  }
+
+  /// Stops [removed], transceivers whose tracks were removed, so their encoders
+  /// are freed and the next offer rejects their media sections. A transceiver that is not stopped
+  /// stays until the connection closes, and every publish adds a new one.
+  ///
+  /// The last live transceiver of each kind stays. Once every section is rejected the connection
+  /// drops its transport, and once every section of a kind is, some platforms give the next
+  /// transceiver of that kind new header extension ids. The server follows neither. Receive
+  /// sections count, so with one peer connection a subscribed track of the same kind is enough.
+  ///
+  /// Returns those of [removed] it stopped.
+  @internal
+  Future<Set<rtc.RTCRtpTransceiver>> stopTransceivers(List<rtc.RTCRtpTransceiver> removed) async {
+    if (isDisposed || removed.isEmpty) return const {};
+    final List<rtc.RTCRtpTransceiver> transceivers;
+    try {
+      transceivers = await pc.getTransceivers();
+    } catch (e) {
+      logger.warning('[$objectId] getTransceivers() failed, not stopping transceivers: $e');
+      return const {};
+    }
+    // kind of every live transceiver, read once before any stop
+    final live = <rtc.RTCRtpTransceiver, String?>{};
+    for (final transceiver in transceivers) {
+      if (await _isLive(transceiver)) live[transceiver] = transceiver.receiver.track?.kind;
+    }
+    final stopped = <rtc.RTCRtpTransceiver>{};
+    for (final transceiver in live.keys.toList()) {
+      final matches = removed.where((r) => _isSameTransceiver(r, transceiver));
+      final requested = matches.isEmpty ? null : matches.first;
+      if (requested == null) continue;
+      final id = _transceiverIdOf(transceiver);
+      final kind = live[transceiver];
+      if (kind == null || !live.entries.any((e) => e.key != transceiver && e.value == kind)) {
+        logger.fine('[$objectId] keeping transceiver $id, the last live one of kind $kind');
+        continue;
+      }
+      try {
+        await transceiver.stop();
+        live.remove(transceiver);
+        stopped.add(requested);
+      } catch (e) {
+        logger.warning('[$objectId] could not stop transceiver $id: $e');
+      }
+    }
+    return stopped;
+  }
+
+  static Future<bool> _isLive(rtc.RTCRtpTransceiver transceiver) async {
+    try {
+      return await transceiver.getDirection() != rtc.TransceiverDirection.Stopped &&
+          await transceiver.getCurrentDirection() != rtc.TransceiverDirection.Stopped;
+    } catch (_) {
+      // one that cannot be read is not counted, so fewer others make the rule keep more
+      return false;
+    }
+  }
+
+  /// Whether [a] and [b] are objects for the same transceiver. getTransceivers returns new
+  /// objects, and the transceiver id cannot tell them apart everywhere: on iOS and macOS it is
+  /// the mid, which the object addTransceiver returned keeps empty for good. The sender id is
+  /// stable on the native platforms. On web the id is the mid of the same live object.
+  static bool _isSameTransceiver(rtc.RTCRtpTransceiver a, rtc.RTCRtpTransceiver b) {
+    final senderId = _senderIdOf(a);
+    if (senderId != null && senderId.isNotEmpty && senderId == _senderIdOf(b)) return true;
+    final id = _transceiverIdOf(a);
+    return id != null && id.isNotEmpty && id == _transceiverIdOf(b);
+  }
+
+  static String? _senderIdOf(rtc.RTCRtpTransceiver transceiver) {
+    try {
+      return transceiver.sender.senderId;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static String? _transceiverIdOf(rtc.RTCRtpTransceiver transceiver) {
+    try {
+      return transceiver.transceiverId;
+    } catch (_) {
+      // on web the id is the mid, which a transceiver only has once negotiated
+      return null;
+    }
   }
 
   Future<void> addIceCandidate(rtc.RTCIceCandidate candidate) async {

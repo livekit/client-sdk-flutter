@@ -568,8 +568,11 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
         await track.stop();
       }
 
-      final sender = track.transceiver?.sender;
+      final transceiver = track.transceiver;
+      final sender = transceiver?.sender;
       var didRemoveSender = false;
+      // transceivers of removed senders, stopped below where the server allows it
+      final removed = <rtc.RTCRtpTransceiver>[];
       if (sender != null) {
         try {
           await room.engine.publisher?.pc.removeTrack(sender);
@@ -577,6 +580,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
           logger.warning('[$objectId] rtc.removeTrack() did throw $e');
         }
         didRemoveSender = true;
+        removed.add(transceiver!);
       }
 
       // not gated on the primary sender, stale backup codec state must not
@@ -594,10 +598,22 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
           } catch (e) {
             logger.warning('[$objectId] rtc.removeTrack() did throw $e');
           }
+          final simulcastTransceiver = simulcastTrack.transceiver;
+          if (simulcastTransceiver != null) removed.add(simulcastTransceiver);
           simulcastTrack.sender = null;
+          simulcastTrack.transceiver = null;
           didRemoveSender = true;
         }
         track.clearSimulcastState();
+      }
+
+      // stopped right before the offer of the negotiation below, which then rejects their sections
+      final publisher = room.engine.publisher;
+      if (removed.isNotEmpty && publisher != null && room.engine.canStopPublisherTransceivers) {
+        publisher.stopTransceiversBeforeNextOffer(removed);
+        // the track is no longer published and its transceiver may be stopped before the next offer,
+        // whose sender then rejects replaceTrack, so the track lets it go even if it ends up kept
+        if (sender != null) track.transceiver = null;
       }
 
       // doesn't make sense to negotiate if already disposed
