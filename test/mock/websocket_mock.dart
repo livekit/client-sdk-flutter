@@ -47,6 +47,7 @@ class MockWebSocket extends LiveKitWebSocket {
   void send(List<int> data) {
     sent.add(data);
     _connector.sentData.add(data);
+    _connector.onSend?.call(data);
   }
 }
 
@@ -94,6 +95,9 @@ class MockWebSocketConnector {
 
   /// Every message the SDK sent over any socket this connector opened.
   final List<List<int>> sentData = [];
+
+  /// Called with every message the SDK sends, so a mock server can answer it.
+  void Function(List<int> data)? onSend;
 
   WebSocketOnData get onData => handlers!.onData!;
 

@@ -50,7 +50,13 @@ void resetMockDataChannels() {
   onMockReliableChannelCreated = null;
   mockReportsSelectedPair = true;
   mockPairReportsHaveUfrags = true;
+  mockEchoReliableChannel = false;
 }
+
+/// Whether a new reliable channel the SDK creates receives what it sends, as the
+/// server forwards it back on a single peer connection. The pair of channels of
+/// two peer connections does this on its own. Reset by [resetMockDataChannels].
+bool mockEchoReliableChannel = false;
 
 /// Whether new mock peer connections report their selected candidate pair, as flutter_webrtc does
 /// on iOS, macOS and Android once it has the event. Reset by [resetMockDataChannels].
@@ -322,6 +328,7 @@ a=rtpmap:32 MPV/90000
   Future<RTCDataChannel> createDataChannel(String label, RTCDataChannelInit dataChannelDict) async {
     final dc = MockDataChannel(dataChannelDict.id, label);
     if (label == '_reliable') {
+      if (mockEchoReliableChannel) dc.onMessageSend = (message) => dc.onMessage?.call(message);
       _dataChannels.add(dc);
       onMockReliableChannelCreated?.call(dc);
     }
