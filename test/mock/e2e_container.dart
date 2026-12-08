@@ -131,7 +131,7 @@ class E2EContainer {
     int? localClientProtocol,
     lk_models.ClientConfiguration? clientConfiguration,
   ) {
-    if (localClientProtocol == null && clientConfiguration == null) {
+    if (localClientProtocol == null && clientConfiguration == null && serverInfo == null) {
       return joinResponse;
     }
     final localInfo = localParticipantData.deepCopy();
@@ -143,13 +143,16 @@ class E2EContainer {
       participant: localInfo,
       subscriberPrimary: true,
       serverVersion: '99.999',
-      serverInfo: lk_models.ServerInfo(version: '1.8.0'),
+      serverInfo: serverInfo ?? lk_models.ServerInfo(version: '1.8.0'),
     );
     if (clientConfiguration != null) {
       join.clientConfiguration = clientConfiguration;
     }
     return lk_rtc.SignalResponse(join: join);
   }
+
+  /// The server info of the join responses [answerJoin] sends, when set.
+  lk_models.ServerInfo? serverInfo;
 
   void _installOutboundCapture() {
     // Wrap every reliable data channel's onMessageSend so we record outbound packets
