@@ -45,7 +45,9 @@ class FFTAudioAnalyzerTest {
 
         for (buffer in listOf(bufferOf(samples), bufferOf(samples, direct = true))) {
             val windows = mutableListOf<FloatArray>()
-            PcmAccumulator(samples.size).queueInput(buffer, channels = 1) { windows += it.copyOf() }
+            val accumulator = PcmAccumulator(samples.size)
+            accumulator.queueInput(buffer, channels = 1) { windows += it.copyOf() }
+            accumulator.queueInput(bufferOf(shortArrayOf(4)), channels = 1) { windows += it.copyOf() }
 
             assertEquals(1, windows.size)
             assertEquals(Short.MIN_VALUE.toFloat() / Short.MAX_VALUE, windows.single()[0])
@@ -63,7 +65,9 @@ class FFTAudioAnalyzerTest {
         buffer.limit(10)
         val windows = mutableListOf<FloatArray>()
 
-        PcmAccumulator(2).queueInput(buffer, channels = 2) { windows += it.copyOf() }
+        val accumulator = PcmAccumulator(2)
+        accumulator.queueInput(buffer, channels = 2) { windows += it.copyOf() }
+        accumulator.queueInput(bufferOf(shortArrayOf(3000, 4000)), channels = 2) { windows += it.copyOf() }
 
         assertEquals(listOf(1000 / 32767f, -2000 / 32767f), windows.single().toList())
         assertEquals(2, buffer.position())
@@ -80,11 +84,32 @@ class FFTAudioAnalyzerTest {
         buffer.limit(6)
         val windows = mutableListOf<FloatArray>()
 
-        PcmAccumulator(2).queueInput(buffer, channels = 1) { windows += it.copyOf() }
+        val accumulator = PcmAccumulator(2)
+        accumulator.queueInput(buffer, channels = 1) { windows += it.copyOf() }
+        accumulator.queueInput(bufferOf(shortArrayOf(4000)), channels = 1) { windows += it.copyOf() }
 
         assertEquals(listOf(-2000 / 32767f, 3000 / 32767f), windows.single().toList())
         assertEquals(2, buffer.position())
         assertEquals(6, buffer.limit())
+    }
+
+    @Test
+    fun retainsExactlyFullWindowUntilNextFrameAndKeepsOnePendingSample() {
+        val accumulator = PcmAccumulator(512)
+        val windows = mutableListOf<FloatArray>()
+
+        accumulator.queueInput(bufferOf(ShortArray(512) { it.toShort() }), 1) { windows += it.copyOf() }
+        assertTrue(windows.isEmpty())
+
+        accumulator.queueInput(bufferOf(shortArrayOf(512)), 1) { windows += it.copyOf() }
+        assertEquals(1, windows.size)
+        assertEquals(512, windows.single().size)
+        assertEquals(511, (windows.single().last() * 32767).toInt())
+
+        accumulator.queueInput(bufferOf(ShortArray(512) { (it + 513).toShort() }), 1) { windows += it.copyOf() }
+        assertEquals(2, windows.size)
+        assertEquals(512, windows.last().size)
+        assertEquals(512, (windows.last().first() * 32767).toInt())
     }
 
     @Test
@@ -93,7 +118,7 @@ class FFTAudioAnalyzerTest {
         val windows = mutableListOf<FloatArray>()
         accumulator.queueInput(bufferOf(shortArrayOf(1, 2)), 1) { windows += it.copyOf() }
         assertTrue(windows.isEmpty())
-        accumulator.queueInput(bufferOf(shortArrayOf(3, 4, 5, 6, 7)), 1) { windows += it.copyOf() }
+        accumulator.queueInput(bufferOf(shortArrayOf(3, 4, 5, 6, 7, 8)), 1) { windows += it.copyOf() }
 
         assertEquals(listOf(listOf(1, 2, 3), listOf(4, 5, 6)), windows.map { window ->
             window.map { (it * 32767).toInt() }
@@ -105,7 +130,7 @@ class FFTAudioAnalyzerTest {
         val accumulator = PcmAccumulator(2)
         val windows = mutableListOf<FloatArray>()
         accumulator.queueInput(bufferOf(shortArrayOf(10, 20, 30)), 2) { windows += it.copyOf() }
-        accumulator.queueInput(bufferOf(shortArrayOf(40, 50)), 2) { windows += it.copyOf() }
+        accumulator.queueInput(bufferOf(shortArrayOf(40, 50, 60, 70)), 2) { windows += it.copyOf() }
 
         assertEquals(listOf(10, 40), windows.single().map { (it * 32767).toInt() })
     }
@@ -116,7 +141,7 @@ class FFTAudioAnalyzerTest {
         val windows = mutableListOf<FloatArray>()
         accumulator.queueInput(bufferOf(shortArrayOf(10)), 1) { windows += it.copyOf() }
         accumulator.reset()
-        accumulator.queueInput(bufferOf(shortArrayOf(20, 30)), 1) { windows += it.copyOf() }
+        accumulator.queueInput(bufferOf(shortArrayOf(20, 30, 40)), 1) { windows += it.copyOf() }
 
         assertEquals(listOf(20, 30), windows.single().map { (it * 32767).toInt() })
     }
@@ -124,18 +149,20 @@ class FFTAudioAnalyzerTest {
     @Test
     fun throwingWindowCallbackDoesNotRetainEmittedWindow() {
         val accumulator = PcmAccumulator(2)
+        accumulator.queueInput(bufferOf(shortArrayOf(1, 2)), 1) { error("Exactly full window should be retained") }
         assertFailsWith<IllegalStateException> {
-            accumulator.queueInput(bufferOf(shortArrayOf(1, 2)), 1) { throw IllegalStateException() }
+            accumulator.queueInput(bufferOf(shortArrayOf(3)), 1) { throw IllegalStateException() }
         }
         val windows = mutableListOf<FloatArray>()
-        accumulator.queueInput(bufferOf(shortArrayOf(3, 4)), 1) { windows += it.copyOf() }
+        accumulator.queueInput(bufferOf(shortArrayOf(4, 5, 6)), 1) { windows += it.copyOf() }
 
-        assertEquals(listOf(3, 4), windows.single().map { (it * 32767).toInt() })
+        assertEquals(listOf(4, 5), windows.single().map { (it * 32767).toInt() })
     }
 
     private fun bufferOf(samples: ShortArray, direct: Boolean = false): ByteBuffer {
-        val buffer = (if (direct) ByteBuffer.allocateDirect(samples.size * 2) else ByteBuffer.allocate(samples.size * 2))
-            .order(ByteOrder.nativeOrder())
+        val buffer =
+            (if (direct) ByteBuffer.allocateDirect(samples.size * 2) else ByteBuffer.allocate(samples.size * 2))
+                .order(ByteOrder.nativeOrder())
         samples.forEach(buffer::putShort)
         buffer.flip()
         return buffer

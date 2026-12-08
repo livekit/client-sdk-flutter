@@ -124,12 +124,12 @@ internal class PcmAccumulator(size: Int) {
         val buffer = input.duplicate().order(ByteOrder.nativeOrder())
         var position = input.position()
         repeat(frameCount) {
-            samples[sampleCount++] = buffer.getShort(position).toFloat() / Short.MAX_VALUE
-            position += frameSize
             if (sampleCount == samples.size) {
                 sampleCount = 0
                 onWindow(samples)
             }
+            samples[sampleCount++] = buffer.getShort(position).toFloat() / Short.MAX_VALUE
+            position += frameSize
         }
     }
 }
