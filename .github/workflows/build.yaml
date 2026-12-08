@@ -94,8 +94,12 @@ jobs:
       - name: Clone repository
         uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
-      - name: Dart Test Check
-        run: flutter test
+      # The mock server speaks both signal paths. Each run pins the tests that do not choose a
+      # mode to one of them, so both stay covered whichever one is the default.
+      - name: Dart Test Check (two peer connections)
+        run: flutter test --dart-define=LK_TEST_SINGLE_PC=false
+      - name: Dart Test Check (single peer connection)
+        run: flutter test --dart-define=LK_TEST_SINGLE_PC=true
 
   native-test-check:
     name: Native Test
