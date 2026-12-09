@@ -28,13 +28,14 @@ import '../mock/peerconnection_mock.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('Transport.stopTransceivers', () {
+  group('Transport stops removed transceivers', () {
     late Transport transport;
     late MockPeerConnection pc;
 
     setUp(() async {
       transport = await Transport.create(MockPeerConnection.create, connectOptions: const ConnectOptions());
       pc = transport.pc as MockPeerConnection;
+      transport.onOffer = (_, _) {};
     });
 
     tearDown(() async {
@@ -52,13 +53,17 @@ void main() {
 
     bool isStopped(MockRtpTransceiver t) => t.state.direction == rtc.TransceiverDirection.Stopped;
 
+    Future<void> stop(List<MockRtpTransceiver> removed) async {
+      transport.stopTransceiversBeforeNextOffer(removed);
+      await transport.createAndSendOffer();
+    }
+
     test('stops a removed transceiver while another of its kind is live', () async {
       final removed = await add('video');
       final other = await add('video');
 
-      final stopped = await transport.stopTransceivers([removed]);
+      await stop([removed]);
 
-      expect(stopped, {removed});
       expect(isStopped(removed), isTrue);
       expect(isStopped(other), isFalse);
     });
@@ -68,10 +73,10 @@ void main() {
       final video = await add('video');
       final secondVideo = await add('video');
 
-      final stopped = await transport.stopTransceivers([audio, video, secondVideo]);
+      await stop([audio, video, secondVideo]);
 
       // video goes, then secondVideo is the last live video and stays, as audio does
-      expect(stopped, {video});
+      expect(isStopped(video), isTrue);
       expect(isStopped(audio), isFalse);
       expect(isStopped(secondVideo), isFalse);
     });
@@ -80,7 +85,9 @@ void main() {
       final send = await add('audio');
       await add('audio', direction: rtc.TransceiverDirection.RecvOnly);
 
-      expect(await transport.stopTransceivers([send]), {send});
+      await stop([send]);
+
+      expect(isStopped(send), isTrue);
     });
 
     test('a stopped or rejected transceiver does not count as live', () async {
@@ -90,12 +97,12 @@ void main() {
       final rejected = await add('video');
       rejected.state.currentDirection = rtc.TransceiverDirection.Stopped;
 
-      expect(await transport.stopTransceivers([removed]), isEmpty);
+      await stop([removed]);
+
       expect(isStopped(removed), isFalse);
     });
 
     test('waits for the answer to a pending offer before stopping', () async {
-      transport.onOffer = (_, _) {};
       final removed = await add('video');
       await add('video');
       await pc.setLocalDescription(await pc.createOffer());
@@ -112,13 +119,15 @@ void main() {
       expect(pc.createdOffers, offers + 1);
     });
 
-    test('a stop that fails is not reported and does not end the others', () async {
+    test('a stop that fails does not end the others', () async {
       final failing = await add('video');
       failing.state.stopError = StateError('stop failed');
       final removed = await add('video');
       await add('video');
 
-      expect(await transport.stopTransceivers([failing, removed]), {removed});
+      await stop([failing, removed]);
+
+      expect(isStopped(removed), isTrue);
     });
   });
 

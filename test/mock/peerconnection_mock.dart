@@ -17,6 +17,7 @@ import 'dart:async';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'datachannel_mock.dart';
+import 'mediastream_mock.dart';
 
 List<MockDataChannel> _dataChannels = [];
 
@@ -521,26 +522,10 @@ class MockRtpTransceiver implements RTCRtpTransceiver {
 }
 
 class MockRtpReceiver implements RTCRtpReceiver {
-  MockRtpReceiver(String id, String kind) : receiverId = 'receiver-$id', track = _MockReceiverTrack(id, kind);
-
-  @override
-  final String receiverId;
+  MockRtpReceiver(String id, String kind) : track = FakeMediaStreamTrack(id: id, kind: kind);
 
   @override
   final MediaStreamTrack track;
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-class _MockReceiverTrack implements MediaStreamTrack {
-  _MockReceiverTrack(this.id, this.kind);
-
-  @override
-  final String id;
-
-  @override
-  final String kind;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
