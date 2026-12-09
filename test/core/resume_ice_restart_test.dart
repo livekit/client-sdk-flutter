@@ -130,7 +130,7 @@ void main() {
       final firstHandlers = ws.handlers;
       ws.onDispose();
       final resumeUri = await awaitNewSocket(firstHandlers);
-      expect(resumeUri.queryParameters['reconnect'], '1', reason: 'the first attempt must be a resume');
+      expect(isResumeUri(resumeUri), isTrue, reason: 'the first attempt must be a resume');
 
       final resumeHandlers = ws.handlers;
       ws.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
@@ -141,7 +141,7 @@ void main() {
       await cancel();
 
       expect(publisherPc.rejectedAnswers, 1);
-      expect(retryUri.queryParameters['reconnect'], isNull, reason: 'the retry must re-join, not resume again');
+      expect(isResumeUri(retryUri), isFalse, reason: 'the retry must re-join, not resume again');
       expect(roomEvents.whereType<RoomResumingEvent>(), isNotEmpty);
       expect(roomEvents.whereType<RoomReconnectingEvent>(), isNotEmpty);
     });

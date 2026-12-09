@@ -21,69 +21,34 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 
 import 'package:livekit_client/livekit_client.dart';
-import 'package:livekit_client/src/core/engine.dart';
-import 'package:livekit_client/src/core/signal_client.dart';
 import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
 import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
-import 'package:livekit_client/src/support/websocket.dart';
 import '../core/signal_client_test.dart';
+import '../mock/e2e_container.dart';
 import '../mock/peerconnection_mock.dart';
 
 /// A websocket that records every outgoing [lk_rtc.SignalRequest] so tests can
 /// assert on what the SDK actually sends to the server.
-class _CapturingWebSocket extends LiveKitWebSocket {
-  final List<lk_rtc.SignalRequest> sent = [];
-
-  @override
-  void send(List<int> data) => sent.add(lk_rtc.SignalRequest.fromBuffer(data));
-}
-
-class _CapturingConnector {
-  final socket = _CapturingWebSocket();
-  WebSocketEventHandlers? handlers;
-
-  WebSocketOnData get onData => handlers!.onData!;
-
-  Future<LiveKitWebSocket> connect(
-    Uri uri, {
-    WebSocketEventHandlers? options,
-    Map<String, String>? headers,
-    NetworkOptions? networkOptions,
-  }) async {
-    handlers = options;
-    return socket;
-  }
-}
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  late _CapturingConnector connector;
+  late E2EContainer container;
   late Room room;
 
   Future<void> connectTestRoom({
     RoomOptions roomOptions = const RoomOptions(),
   }) async {
-    connector = _CapturingConnector();
-    final client = SignalClient(connector.connect);
-    final engine = Engine(
-      connectOptions: const ConnectOptions(),
-      roomOptions: roomOptions,
-      signalClient: client,
-      peerConnectionCreate: MockPeerConnection.create,
-    );
-    room = Room(engine: engine);
+    resetMockDataChannels();
+    container = E2EContainer(roomOptions: roomOptions);
+    room = container.room;
+    await container.connectRoom();
 
-    final connectFuture = room.connect(exampleUri, token);
-    Future.delayed(const Duration(milliseconds: 1), () {
-      connector.onData(joinResponse.writeToBuffer());
-      connector.onData(offerResponse.writeToBuffer());
-    });
-    await connectFuture;
-
-    connector.onData(participantJoinResponse.writeToBuffer());
+    container.wsConnector.onData(participantJoinResponse.writeToBuffer());
     await room.events.waitFor<ParticipantConnectedEvent>(duration: const Duration(seconds: 1));
   }
+
+  List<lk_rtc.SignalRequest> sentRequests() =>
+      container.wsConnector.sentData.map(lk_rtc.SignalRequest.fromBuffer).toList();
 
   setUp(() async {
     // adaptiveStream defaults to false, so no visibility timer runs and the
@@ -97,9 +62,7 @@ void main() {
 
   /// The most recent [lk_rtc.UpdateTrackSettings] the SDK sent for [sid], if any.
   lk_rtc.UpdateTrackSettings? lastSettingsFor(String sid) {
-    final matches = connector.socket.sent
-        .where((r) => r.hasTrackSetting() && r.trackSetting.trackSids.contains(sid))
-        .toList();
+    final matches = sentRequests().where((r) => r.hasTrackSetting() && r.trackSetting.trackSids.contains(sid)).toList();
     return matches.isEmpty ? null : matches.last.trackSetting;
   }
 
@@ -150,12 +113,12 @@ void main() {
       addTearDown(() async => await pub.dispose());
 
       await pub.disable();
-      final countAfterFirst = connector.socket.sent
+      final countAfterFirst = sentRequests()
           .where((r) => r.hasTrackSetting() && r.trackSetting.trackSids.contains(sid))
           .length;
 
       await pub.disable();
-      final countAfterSecond = connector.socket.sent
+      final countAfterSecond = sentRequests()
           .where((r) => r.hasTrackSetting() && r.trackSetting.trackSids.contains(sid))
           .length;
 

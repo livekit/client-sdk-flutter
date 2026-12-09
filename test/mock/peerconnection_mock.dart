@@ -50,7 +50,13 @@ void resetMockDataChannels() {
   onMockReliableChannelCreated = null;
   mockReportsSelectedPair = true;
   mockPairReportsHaveUfrags = true;
+  mockEchoReliableChannel = false;
 }
+
+/// Whether a new reliable channel the SDK creates receives what it sends, as the
+/// server forwards it back on a single peer connection. The pair of channels of
+/// two peer connections does this on its own. Reset by [resetMockDataChannels].
+bool mockEchoReliableChannel = false;
 
 /// Whether new mock peer connections report their selected candidate pair, as flutter_webrtc does
 /// on iOS, macOS and Android once it has the event. Reset by [resetMockDataChannels].
@@ -129,6 +135,7 @@ class MockPeerConnection extends RTCPeerConnection {
     final error = setLocalDescriptionError;
     if (error != null) throw error;
     _localDescription = description;
+    _updateSignalingState(description, local: true);
     _handleIceConnection();
   }
 
@@ -138,6 +145,7 @@ class MockPeerConnection extends RTCPeerConnection {
   @override
   Future<void> setRemoteDescription(RTCSessionDescription description) async {
     _remoteDescription = description;
+    _updateSignalingState(description, local: false);
     _handleIceConnection();
   }
 
@@ -298,26 +306,29 @@ a=rtpmap:32 MPV/90000
       return RTCSignalingState.RTCSignalingStateClosed;
     }
 
-    if ((_localDescription?.type == null && _remoteDescription?.type == null) ||
-        (_localDescription?.type == _offerType && _remoteDescription?.type == _answerType) ||
-        (_localDescription?.type == _answerType && _remoteDescription?.type == _offerType)) {
-      return RTCSignalingState.RTCSignalingStateStable;
-    }
+    return _signalingState;
+  }
 
-    if (_localDescription?.type == _offerType && _remoteDescription?.type == null) {
-      return RTCSignalingState.RTCSignalingStateHaveLocalOffer;
-    }
-    if (_remoteDescription?.type == _offerType && _localDescription?.type == null) {
-      return RTCSignalingState.RTCSignalingStateHaveRemoteOffer;
-    }
+  // Follows the last description applied, like a real connection: an offer waits for its answer
+  // in have-local-offer (or have-remote-offer), and the answer brings it back to stable. A later
+  // offer leaves stable again, so the SDK defers a renegotiation until the pending one is answered.
+  RTCSignalingState _signalingState = RTCSignalingState.RTCSignalingStateStable;
 
-    throw Exception('Illegal signalling state? localDesc: $_localDescription, remoteDesc: $_remoteDescription');
+  void _updateSignalingState(RTCSessionDescription description, {required bool local}) {
+    if (description.type == _offerType) {
+      _signalingState = local
+          ? RTCSignalingState.RTCSignalingStateHaveLocalOffer
+          : RTCSignalingState.RTCSignalingStateHaveRemoteOffer;
+    } else if (description.type == _answerType) {
+      _signalingState = RTCSignalingState.RTCSignalingStateStable;
+    }
   }
 
   @override
   Future<RTCDataChannel> createDataChannel(String label, RTCDataChannelInit dataChannelDict) async {
     final dc = MockDataChannel(dataChannelDict.id, label);
     if (label == '_reliable') {
+      if (mockEchoReliableChannel) dc.onMessageSend = (message) => dc.onMessage?.call(message);
       _dataChannels.add(dc);
       onMockReliableChannelCreated?.call(dc);
     }

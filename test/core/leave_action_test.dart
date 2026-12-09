@@ -72,11 +72,7 @@ void main() {
   /// Answer a resume attempt the way the receiving node would.
   Future<void> answerResume(WebSocketEventHandlers? previous) async {
     await waitForNewSignalConnection(previous);
-    expect(
-      ws.uri?.queryParameters['reconnect'],
-      '1',
-      reason: 'a resume must re-open the signal connection with reconnect=1',
-    );
+    expect(isResumeUri(ws.uri!), isTrue, reason: 'a resume must re-open the signal connection as a resume');
     ws.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
   }
 
@@ -140,15 +136,16 @@ void main() {
     expect(room.remoteParticipants, hasLength(1));
     expect(container.engine.fullReconnectOnNext, isFalse);
 
-    // The ICE servers from the ReconnectResponse must reach both transports.
-    final publisher = container.engine.publisher?.pc as MockPeerConnection?;
-    final subscriber = container.engine.subscriber?.pc as MockPeerConnection?;
-    expect(publisher?.appliedConfiguration, isNotNull);
-    expect(subscriber?.appliedConfiguration, isNotNull);
-    // libwebrtc rejects a gathering policy change once gathering started, so a
-    // resume must re-apply the same policy the transports were created with.
-    expect(publisher?.appliedConfiguration?['continualGatheringPolicy'], 'gather_continually');
-    expect(subscriber?.appliedConfiguration?['continualGatheringPolicy'], 'gather_continually');
+    // The ICE servers from the ReconnectResponse must reach every transport, one or two.
+    final transports = [container.engine.publisher, container.engine.subscriber].nonNulls.toList();
+    expect(transports, hasLength(container.engine.subscriber == null ? 1 : 2));
+    for (final transport in transports) {
+      final pc = transport.pc as MockPeerConnection;
+      expect(pc.appliedConfiguration, isNotNull);
+      // libwebrtc rejects a gathering policy change once gathering started, so a
+      // resume must re-apply the same policy the transports were created with.
+      expect(pc.appliedConfiguration?['continualGatheringPolicy'], 'gather_continually');
+    }
   });
 
   test('Leave{RECONNECT} performs a full reconnect', () async {
