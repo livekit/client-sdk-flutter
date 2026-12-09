@@ -40,7 +40,7 @@ import '../proto/livekit_rtc.pb.dart' as lk_rtc;
 import '../publication/local.dart';
 import '../support/abort_token.dart';
 import '../support/disposable.dart';
-import '../support/platform.dart' show lkPlatformIsTest, lkPlatformIs, PlatformType;
+import '../support/platform.dart' show lkBrowser, lkPlatformIsTest, lkPlatformIs, BrowserType, PlatformType;
 import '../support/region_url_provider.dart';
 import '../support/reusable_completer.dart';
 import '../support/websocket.dart';
@@ -2196,27 +2196,30 @@ extension EngineInternalMethods on Engine {
     PublishOptions opts,
     List<rtc.RTCRtpEncoding>? encodings,
   ) async {
+    final publisher = this.publisher;
     if (publisher == null) {
       throw UnexpectedConnectionState('publisher is closed');
     }
 
-    if (track.mediaStreamTrack.kind == 'video' && opts is VideoPublishOptions) {
-      track.codec = opts.videoCodec;
-    }
+    final videoCodec = track.mediaStreamTrack.kind == 'video' && opts is VideoPublishOptions ? opts.videoCodec : null;
+    if (videoCodec != null) track.codec = videoCodec;
     final transceiverInit = rtc.RTCRtpTransceiverInit(
       direction: rtc.TransceiverDirection.SendOnly,
     );
     if (encodings != null) {
       transceiverInit.sendEncodings = encodings;
     }
-    final transceiver = await publisher!.pc.addTransceiver(
+    final codecPreferences = videoCodec != null && lkBrowser() != BrowserType.firefox
+        ? await preferredCodecs('video', videoCodec)
+        : null;
+    return publisher.addTransceiver(
       track: track.mediaStreamTrack,
       kind: track is LocalVideoTrack
           ? rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo
           : rtc.RTCRtpMediaType.RTCRtpMediaTypeAudio,
       init: transceiverInit,
+      codecPreferences: codecPreferences,
     );
-    return transceiver;
   }
 
   @internal
@@ -2231,6 +2234,7 @@ extension EngineInternalMethods on Engine {
     LocalTrackPublication publication,
     String videoCodec,
   ) async {
+    final publisher = this.publisher;
     if (publisher == null) {
       throw Exception('publisher is closed');
     }
@@ -2240,21 +2244,22 @@ extension EngineInternalMethods on Engine {
     if (encodings != null) {
       transceiverInit.sendEncodings = encodings;
     }
-    final transceiver = await publisher!.pc.addTransceiver(
+    final transceiver = await publisher.addTransceiver(
       track: simulcastTrack.mediaStreamTrack,
       kind: rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo,
       init: transceiverInit,
+      codecPreferences: await preferredCodecs(track.kind.toString().toLowerCase(), videoCodec),
     );
-    await setPreferredCodec(transceiver, track.kind.toString().toLowerCase(), videoCodec);
     simulcastTrack.transceiver = transceiver;
     return transceiver.sender;
   }
 
-  Future<void> setPreferredCodec(rtc.RTCRtpTransceiver transceiver, String kind, String videoCodec) async {
+  /// The receiver's [kind] codecs ordered so [videoCodec] comes first, or null when there are none.
+  Future<List<rtc.RTCRtpCodecCapability>?> preferredCodecs(String kind, String videoCodec) async {
     // when setting codec preferences, the capabilites need to be read from
     // the RTCRtpReceiver
     final caps = await rtc.getRtpReceiverCapabilities(kind);
-    if (caps.codecs == null) return;
+    if (caps.codecs == null) return null;
 
     logger.fine('get capabilities ${caps.codecs}');
 
@@ -2300,11 +2305,7 @@ extension EngineInternalMethods on Engine {
       }
     }
     matched.addAll([...partialMatched, ...unmatched]);
-    try {
-      await transceiver.setCodecPreferences(matched);
-    } catch (e) {
-      logger.warning('setCodecPreferences failed: $e');
-    }
+    return matched;
   }
 }
 
