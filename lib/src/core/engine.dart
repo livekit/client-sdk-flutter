@@ -2248,7 +2248,7 @@ extension EngineInternalMethods on Engine {
       track: simulcastTrack.mediaStreamTrack,
       kind: rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo,
       init: transceiverInit,
-      codecPreferences: await preferredCodecs(track.kind.toString().toLowerCase(), videoCodec),
+      codecPreferences: await preferredCodecs('video', videoCodec),
     );
     simulcastTrack.transceiver = transceiver;
     return transceiver.sender;

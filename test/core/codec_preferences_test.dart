@@ -22,6 +22,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/core/engine.dart';
+import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
 import '../mock/e2e_container.dart';
 import '../mock/mediastream_mock.dart';
 import '../mock/peerconnection_mock.dart';
@@ -37,10 +38,15 @@ void main() {
     resetMockDataChannels();
     messenger.setMockMethodCallHandler(webrtcChannel, (call) async {
       if (call.method != 'getRtpReceiverCapabilities') return null;
+      // like Android, any kind other than video gets the audio capabilities
+      final video = (call.arguments as Map)['kind'] == 'video';
       return <String, dynamic>{
         'codecs': [
-          <String, dynamic>{'mimeType': 'video/VP8', 'clockRate': 90000},
-          <String, dynamic>{'mimeType': 'video/VP9', 'clockRate': 90000},
+          if (video) ...[
+            <String, dynamic>{'mimeType': 'video/VP8', 'clockRate': 90000},
+            <String, dynamic>{'mimeType': 'video/VP9', 'clockRate': 90000},
+          ] else
+            <String, dynamic>{'mimeType': 'audio/opus', 'clockRate': 48000, 'channels': 2},
         ],
         'headerExtensions': <dynamic>[],
         'fecMechanisms': <dynamic>[],
@@ -85,5 +91,23 @@ void main() {
 
     expect(transceiver.state.codecPreferences?.first.mimeType, 'video/VP9');
     expect(pc.createdOffers, offers + 1);
+  });
+
+  test('orders the video codecs of a backup codec transceiver', () async {
+    final track = camera();
+    final publication = LocalTrackPublication(
+      participant: container.room.localParticipant!,
+      info: lk_models.TrackInfo(sid: 'TR_camera'),
+      track: track,
+    );
+    final backup = SimulcastTrackInfo(
+      codec: 'vp9',
+      mediaStreamTrack: FakeMediaStreamTrack(id: 'camera-backup', kind: 'video'),
+    );
+
+    await container.engine.createSimulcastTransceiverSender(track, backup, null, publication, 'vp9');
+
+    final transceiver = backup.transceiver! as MockRtpTransceiver;
+    expect(transceiver.state.codecPreferences?.first.mimeType, 'video/VP9');
   });
 }
