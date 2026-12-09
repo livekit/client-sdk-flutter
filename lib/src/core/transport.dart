@@ -734,6 +734,28 @@ class Transport extends Disposable {
   /// new transceiver.
   final List<rtc.RTCRtpTransceiver> _transceiversToStop = [];
 
+  /// Adds a transceiver and applies [codecPreferences] to it before any offer can include it. An
+  /// offer created in between would carry the default codec order, and on iOS and macOS, where a
+  /// transceiver is found by its mid, the preferences would then miss it.
+  @internal
+  Future<rtc.RTCRtpTransceiver> addTransceiver({
+    required rtc.MediaStreamTrack track,
+    required rtc.RTCRtpMediaType kind,
+    required rtc.RTCRtpTransceiverInit init,
+    List<rtc.RTCRtpCodecCapability>? codecPreferences,
+  }) => _offerLock.synchronized(() async {
+    if (isDisposed) throw UnexpectedConnectionState('publisher is closed');
+    final transceiver = await pc.addTransceiver(track: track, kind: kind, init: init);
+    if (codecPreferences != null) {
+      try {
+        await transceiver.setCodecPreferences(codecPreferences);
+      } catch (e) {
+        logger.warning('setCodecPreferences failed: $e');
+      }
+    }
+    return transceiver;
+  });
+
   @internal
   void stopTransceiversBeforeNextOffer(Iterable<rtc.RTCRtpTransceiver> removed) => _transceiversToStop.addAll(removed);
 

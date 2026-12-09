@@ -272,6 +272,14 @@ class MockPeerConnection extends RTCPeerConnection {
   /// Offers created so far, so a test can tell whether something happened before an offer.
   int createdOffers = 0;
 
+  /// While set, [MockRtpTransceiver.setCodecPreferences] waits for it before finding its target,
+  /// so a test decides when the call lands.
+  Future<void>? setCodecPreferencesGate;
+
+  /// Completes when a [MockRtpTransceiver.setCodecPreferences] call starts while
+  /// [setCodecPreferencesGate] is set.
+  final setCodecPreferencesHeld = Completer<void>();
+
   @override
   Future<void> close() async {
     closed = true;
@@ -475,6 +483,8 @@ class MockTransceiverState {
   /// Set once an offer includes the transceiver.
   String? mid;
 
+  List<RTCRtpCodecCapability>? codecPreferences;
+
   /// While set, [MockRtpTransceiver.stop] throws it.
   Object? stopError;
 
@@ -512,6 +522,23 @@ class MockRtpTransceiver implements RTCRtpTransceiver {
 
   /// Another object for the same transceiver, as getTransceivers returns.
   MockRtpTransceiver copy() => MockRtpTransceiver._(sender, _id, receiver, state, _peerConnection, false);
+
+  /// Finds the transceiver by mid, as on iOS and macOS, so an empty id reaches the first
+  /// transceiver without one.
+  @override
+  Future<void> setCodecPreferences(List<RTCRtpCodecCapability> codecs) async {
+    final pc = _peerConnection;
+    if (pc?.setCodecPreferencesGate != null && !pc!.setCodecPreferencesHeld.isCompleted) {
+      pc.setCodecPreferencesHeld.complete();
+    }
+    await pc?.setCodecPreferencesGate;
+    final id = transceiverId;
+    final target = (_peerConnection?._addedTransceivers ?? [this])
+        .where((t) => id.isEmpty ? t.state.mid == null : t.state.mid == id)
+        .firstOrNull;
+    if (target == null) throw Exception('transceiver not found');
+    target.state.codecPreferences = List.of(codecs);
+  }
 
   @override
   Future<TransceiverDirection> getDirection() async => state.direction;
