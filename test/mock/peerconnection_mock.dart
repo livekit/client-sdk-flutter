@@ -135,8 +135,16 @@ class MockPeerConnection extends RTCPeerConnection {
     final error = setLocalDescriptionError;
     if (error != null) throw error;
     _localDescription = description;
+    assignMids();
     _updateSignalingState(description, local: true);
     _handleIceConnection();
+  }
+
+  /// Gives every transceiver without a mid one, as applying a local offer does.
+  void assignMids() {
+    for (final transceiver in _addedTransceivers) {
+      transceiver.state.mid ??= transceiver._id;
+    }
   }
 
   @override
@@ -270,6 +278,14 @@ class MockPeerConnection extends RTCPeerConnection {
 
   /// Offers created so far, so a test can tell whether something happened before an offer.
   int createdOffers = 0;
+
+  /// While set, [MockRtpTransceiver.setCodecPreferences] waits for it before finding its target,
+  /// so a test decides when the call lands.
+  Future<void>? setCodecPreferencesGate;
+
+  /// Completes when a [MockRtpTransceiver.setCodecPreferences] call starts while
+  /// [setCodecPreferencesGate] is set.
+  final setCodecPreferencesHeld = Completer<void>();
 
   @override
   Future<void> close() async {
@@ -474,6 +490,11 @@ class MockTransceiverState {
   TransceiverDirection direction;
   TransceiverDirection? currentDirection;
 
+  /// Set once an offer includes the transceiver.
+  String? mid;
+
+  List<RTCRtpCodecCapability>? codecPreferences;
+
   /// While set, [MockRtpTransceiver.stop] throws it.
   Object? stopError;
 
@@ -501,17 +522,33 @@ class MockRtpTransceiver implements RTCRtpTransceiver {
   final String _id;
   final bool _fromAdd;
 
-  /// Empty on the object addTransceiver returned, as on iOS and macOS, where the id is the mid
-  /// and that object keeps the empty mid it had before negotiation. Objects from
-  /// getTransceivers carry it.
+  /// The mid, as on iOS and macOS. Empty until an offer gives the transceiver one, and for good on
+  /// the object addTransceiver returned. Objects from getTransceivers carry the current one.
   @override
-  String get transceiverId => _fromAdd ? '' : _id;
+  String get transceiverId => _fromAdd ? '' : state.mid ?? '';
 
   final MockTransceiverState state;
   final MockPeerConnection? _peerConnection;
 
   /// Another object for the same transceiver, as getTransceivers returns.
   MockRtpTransceiver copy() => MockRtpTransceiver._(sender, _id, receiver, state, _peerConnection, false);
+
+  /// Finds the transceiver by mid, as on iOS and macOS, so an empty id reaches the first
+  /// transceiver without one.
+  @override
+  Future<void> setCodecPreferences(List<RTCRtpCodecCapability> codecs) async {
+    final pc = _peerConnection;
+    if (pc?.setCodecPreferencesGate != null && !pc!.setCodecPreferencesHeld.isCompleted) {
+      pc.setCodecPreferencesHeld.complete();
+    }
+    await pc?.setCodecPreferencesGate;
+    final id = transceiverId;
+    final target = (_peerConnection?._addedTransceivers ?? [this])
+        .where((t) => id.isEmpty ? t.state.mid == null : t.state.mid == id)
+        .firstOrNull;
+    if (target == null) throw Exception('transceiver not found');
+    target.state.codecPreferences = List.of(codecs);
+  }
 
   @override
   Future<TransceiverDirection> getDirection() async => state.direction;
