@@ -764,7 +764,14 @@ class Transport extends Disposable {
       live[kind] = (live[kind] ?? 0) + 1;
     }
     for (final MapEntry(key: transceiver, value: kind) in kinds.entries) {
-      if (!removed.any((r) => _isSameTransceiver(r, transceiver))) continue;
+      final requested = removed.where((r) => _isSameTransceiver(r, transceiver)).firstOrNull;
+      if (requested == null) continue;
+      if (_transceiverIdOf(transceiver) == '') {
+        // iOS and macOS find a transceiver by its mid, and the calls for one no offer included yet
+        // would reach whichever such transceiver comes first, so stop it once this offer gave it one
+        _transceiversToStop.add(requested);
+        continue;
+      }
       if (live[kind]! < 2) {
         logger.fine('[$objectId] keeping the last live $kind transceiver');
         continue;

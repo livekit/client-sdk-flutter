@@ -130,7 +130,15 @@ class MockPeerConnection extends RTCPeerConnection {
     final error = setLocalDescriptionError;
     if (error != null) throw error;
     _localDescription = description;
+    assignMids();
     _handleIceConnection();
+  }
+
+  /// Gives every transceiver without a mid one, as applying a local offer does.
+  void assignMids() {
+    for (final transceiver in _addedTransceivers) {
+      transceiver.state.mid ??= transceiver._id;
+    }
   }
 
   @override
@@ -464,6 +472,9 @@ class MockTransceiverState {
   TransceiverDirection direction;
   TransceiverDirection? currentDirection;
 
+  /// Set once an offer includes the transceiver.
+  String? mid;
+
   /// While set, [MockRtpTransceiver.stop] throws it.
   Object? stopError;
 
@@ -491,11 +502,10 @@ class MockRtpTransceiver implements RTCRtpTransceiver {
   final String _id;
   final bool _fromAdd;
 
-  /// Empty on the object addTransceiver returned, as on iOS and macOS, where the id is the mid
-  /// and that object keeps the empty mid it had before negotiation. Objects from
-  /// getTransceivers carry it.
+  /// The mid, as on iOS and macOS. Empty until an offer gives the transceiver one, and for good on
+  /// the object addTransceiver returned. Objects from getTransceivers carry the current one.
   @override
-  String get transceiverId => _fromAdd ? '' : _id;
+  String get transceiverId => _fromAdd ? '' : state.mid ?? '';
 
   final MockTransceiverState state;
   final MockPeerConnection? _peerConnection;

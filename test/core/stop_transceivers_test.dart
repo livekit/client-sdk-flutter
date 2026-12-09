@@ -42,14 +42,18 @@ void main() {
       await transport.dispose();
     });
 
-    Future<MockRtpTransceiver> add(String kind, {rtc.TransceiverDirection? direction}) async =>
-        await pc.addTransceiver(
-              kind: kind == 'audio'
-                  ? rtc.RTCRtpMediaType.RTCRtpMediaTypeAudio
-                  : rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo,
-              init: rtc.RTCRtpTransceiverInit(direction: direction ?? rtc.TransceiverDirection.SendOnly),
-            )
-            as MockRtpTransceiver;
+    Future<MockRtpTransceiver> add(String kind, {rtc.TransceiverDirection? direction, bool negotiated = true}) async {
+      final transceiver =
+          await pc.addTransceiver(
+                kind: kind == 'audio'
+                    ? rtc.RTCRtpMediaType.RTCRtpMediaTypeAudio
+                    : rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo,
+                init: rtc.RTCRtpTransceiverInit(direction: direction ?? rtc.TransceiverDirection.SendOnly),
+              )
+              as MockRtpTransceiver;
+      if (negotiated) transceiver.state.mid = transceiver.sender.senderId;
+      return transceiver;
+    }
 
     bool isStopped(MockRtpTransceiver t) => t.state.direction == rtc.TransceiverDirection.Stopped;
 
@@ -119,6 +123,18 @@ void main() {
       expect(pc.createdOffers, offers + 1);
     });
 
+    test('stops a transceiver no offer included yet only once one gave it a mid', () async {
+      await add('video');
+      final removed = await add('video', negotiated: false);
+
+      await stop([removed]);
+      expect(isStopped(removed), isFalse, reason: 'without a mid the stop could reach another transceiver');
+
+      await transport.setRemoteDescription(await pc.createAnswer());
+      await transport.createAndSendOffer();
+      expect(isStopped(removed), isTrue);
+    });
+
     test('a stop that fails does not end the others', () async {
       final failing = await add('video');
       failing.state.stopError = StateError('stop failed');
@@ -160,6 +176,7 @@ void main() {
         kind: rtc.RTCRtpMediaType.RTCRtpMediaTypeAudio,
         init: rtc.RTCRtpTransceiverInit(direction: rtc.TransceiverDirection.SendOnly),
       );
+      publisherPc().assignMids();
       final participant = container.room.localParticipant!;
       participant.addTrackPublication(
         LocalTrackPublication<LocalAudioTrack>(
@@ -260,6 +277,7 @@ void main() {
         ),
       );
 
+      pc.assignMids();
       final offers = pc.createdOffers;
 
       await participant.removePublishedTrack('TR_camera');
