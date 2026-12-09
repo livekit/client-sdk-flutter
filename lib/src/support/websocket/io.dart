@@ -34,6 +34,8 @@ class LiveKitWebSocketIO extends LiveKitWebSocket {
   final io.WebSocket _ws;
   final WebSocketEventHandlers? options;
   late final StreamSubscription _subscription;
+  // A closing socket can drop a burst of sends before onDone: warn for the first one only.
+  bool _sendDropWarned = false;
 
   LiveKitWebSocketIO._(
     this._ws, [
@@ -70,7 +72,12 @@ class LiveKitWebSocketIO extends LiveKitWebSocket {
     try {
       _ws.add(data);
     } catch (e) {
-      logger.fine('[$objectId] send did throw $e');
+      if (_sendDropWarned) return logger.fine('[$objectId] send did throw $e');
+      _sendDropWarned = true;
+      logger.warningWithDetails(
+        'Signal socket dropped a send (${e.runtimeType})',
+        '[$objectId] send did throw $e (later drops on this socket are logged at fine level)',
+      );
     }
   }
 
