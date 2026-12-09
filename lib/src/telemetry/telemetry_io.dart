@@ -361,7 +361,9 @@ class _LogCapture implements _Instrument {
       severity: record.level >= Level.SEVERE ? ffi.Severity.error : ffi.Severity.warn,
       source: ffi.LogSource.sdk,
       // The error's text can come from the app (a callback that threw): telemetry gets its type.
-      body: record.error == null ? record.message : '${record.message} (${record.error.runtimeType})',
+      body:
+          record.zone?[telemetryLogBodyKey] as String? ??
+          (record.error == null ? record.message : '${record.message} (${record.error.runtimeType})'),
       logger: record.loggerName,
       timestampNs: record.time.microsecondsSinceEpoch * 1000,
       spanId: span?._span?.context()?.spanId,

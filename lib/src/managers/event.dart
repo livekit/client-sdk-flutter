@@ -24,6 +24,7 @@ import '../exceptions.dart';
 import '../extensions.dart';
 import '../logger.dart';
 import '../support/disposable.dart';
+import '../support/sdk_logger.dart';
 import '../types/other.dart';
 
 mixin EventsEmittable<T> {
@@ -56,7 +57,11 @@ class EventsEmitter<T> extends EventsListenable<T> {
   void emit(T event) {
     // check if already disposed
     if (isDisposed) {
-      logger.warning('failed to emit event ${event} on a disposed emitter');
+      // An event's text can carry app data (room metadata): the app's log only.
+      logger.warningWithDetails(
+        'failed to emit ${event.runtimeType} on a disposed emitter',
+        'failed to emit event ${event} on a disposed emitter',
+      );
       return;
     }
 

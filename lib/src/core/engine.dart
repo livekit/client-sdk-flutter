@@ -43,6 +43,7 @@ import '../support/disposable.dart';
 import '../support/platform.dart' show lkPlatformIsTest, lkPlatformIs, PlatformType;
 import '../support/region_url_provider.dart';
 import '../support/reusable_completer.dart';
+import '../support/sdk_logger.dart';
 import '../support/websocket.dart';
 import '../telemetry/telemetry.dart';
 import '../track/local/local.dart';
@@ -96,6 +97,7 @@ int reconnectDelayInMs(int retryCount) {
 class Engine extends Disposable with EventsEmittable<EngineEvent> {
   static const _lossyDCLabel = '_lossy';
   static const _reliableDCLabel = '_reliable';
+  static const _dataTrackDCLabel = '_data_track';
   @internal
   final SignalClient signalClient;
 
@@ -1165,8 +1167,13 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
           ),
         );
         break;
+      case _dataTrackDCLabel:
+        // The server opens this channel for data tracks, which this SDK does not support yet.
+        logger.fine('Ignoring DC label: ${dc.label}');
+        break;
       default:
-        logger.warning('Unknown DC label: ${dc.label}');
+        // The label comes from the remote peer: telemetry gets a fixed body.
+        logger.warningWithDetails('Unknown DC label', 'Unknown DC label: ${dc.label}');
         break;
     }
   }

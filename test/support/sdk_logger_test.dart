@@ -69,6 +69,25 @@ void main() {
     expect(captured, isEmpty);
   });
 
+  test('details reach the app\'s logger, telemetry gets only the fixed body', () {
+    final error = StateError('secret-detail');
+    final stack = StackTrace.current;
+    logger.level = Level.ALL;
+    logger
+      ..warningWithDetails('fixed warning', 'warning secret-detail', error, stack)
+      ..severeWithDetails('fixed error', 'error secret-detail');
+    expect(emitted.map((r) => (r.level, r.message)), [
+      (Level.WARNING, 'warning secret-detail'),
+      (Level.SEVERE, 'error secret-detail'),
+    ]);
+    expect(identical(emitted.first.error, error) && identical(emitted.first.stackTrace, stack), isTrue);
+    expect(emitted.map((r) => r.zone?[telemetryLogBodyKey]), ['fixed warning', 'fixed error']);
+
+    logger.level = Level.OFF; // filtered: telemetry still gets the fixed body, through the zone
+    logger.warningWithDetails('fixed filtered', 'filtered secret-detail');
+    expect(captured.single.zone?[telemetryLogBodyKey], 'fixed filtered');
+  });
+
   test('without telemetry a filtered message is never evaluated', () {
     sdkFilteredWarningCapture = null;
     logger.level = Level.OFF;

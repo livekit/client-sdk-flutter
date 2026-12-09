@@ -33,6 +33,7 @@ import 'livekit.dart';
 import 'logger.dart';
 import 'options.dart';
 import 'support/platform.dart';
+import 'support/sdk_logger.dart';
 import 'track/local/video.dart';
 import 'types/client_capability.dart';
 import 'types/other.dart';
@@ -811,7 +812,8 @@ String mimeTypeToVideoCodecString(String mimeType) {
   }
   final codec = mimeType.split('/')[1].toLowerCase();
   if (!videoCodecs.contains(codec)) {
-    logger.warning('Video codec not supported: $codec');
+    // The server's MIME type, not one of the SDK's codecs: the app's log only.
+    logger.warningWithDetails('Video codec not supported', 'Video codec not supported: $codec');
     return '';
   }
   return codec;

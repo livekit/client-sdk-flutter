@@ -20,6 +20,7 @@ import '../../extensions.dart';
 import '../../logger.dart';
 import '../../options.dart';
 import '../http_client/io.dart';
+import '../sdk_logger.dart';
 import '../websocket.dart';
 
 Future<LiveKitWebSocketIO> lkWebSocketConnect(
@@ -90,7 +91,8 @@ class LiveKitWebSocketIO extends LiveKitWebSocket {
     } on CertificatePinningException {
       rethrow;
     } catch (err) {
-      logger.severe('[WebSocketIO] did throw $err');
+      // The error repeats the URL, with its path and query: telemetry gets the error's type.
+      logger.severeWithDetails('[WebSocketIO] did throw (${err.runtimeType})', '[WebSocketIO] did throw $err');
       throw WebSocketException('Failed to connect', err);
     } finally {
       customClient?.close();

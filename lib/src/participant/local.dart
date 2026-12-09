@@ -38,6 +38,7 @@ import '../proto/livekit_models.pb.dart' as lk_models;
 import '../proto/livekit_rtc.pb.dart' as lk_rtc;
 import '../publication/local.dart';
 import '../support/platform.dart';
+import '../support/sdk_logger.dart';
 import '../support/serial_runner.dart';
 import '../track/local/audio.dart';
 import '../track/local/local.dart';
@@ -667,7 +668,14 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
           await publishVideoTrack(videoTrack);
         }
       } catch (error, stackTrace) {
-        logger.warning('Failed to re-publish ${track.source} track ${track.sid}: $error', error, stackTrace);
+        // The error can come from the app (a processor's onPublish): telemetry gets the track source (a fixed
+        // SDK enum) and the error's type, never the error's text or the track SID.
+        logger.warningWithDetails(
+          'Failed to re-publish a track (${(track.track?.source ?? track.source).name}, ${error.runtimeType})',
+          'Failed to re-publish ${track.source} track ${track.sid}: $error',
+          error,
+          stackTrace,
+        );
         // The room closed while the track was republished: the disconnect ends the session, so neither this track
         // nor the ones after it are reported or republished. Only a closed engine means that: the connection state
         // also reads disconnected while a dropped signal socket reconnects, and the remaining tracks must still be

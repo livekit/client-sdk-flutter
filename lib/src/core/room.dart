@@ -44,6 +44,7 @@ import '../support/disposable.dart';
 import '../support/http_client.dart';
 import '../support/platform.dart';
 import '../support/region_url_provider.dart';
+import '../support/sdk_logger.dart';
 import '../telemetry/telemetry.dart';
 import '../track/audio_management.dart';
 import '../track/local/audio.dart';
@@ -332,7 +333,8 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
         await sdkHttpHead(Uri.parse(toHttpUrl(url)), networkOptions: roomOptions.networkOptions);
       }
     } catch (e) {
-      logger.warning('could not prepare connection: $e');
+      // An HTTP error repeats the app's URL: telemetry gets the error's type.
+      logger.warningWithDetails('could not prepare connection (${e.runtimeType})', 'could not prepare connection: $e');
     }
   }
 
@@ -421,7 +423,12 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
               _regionUrlProvider?.setServerReportedRegions(settings);
             })
             .catchError((e) {
-              logger.warning('could not fetch region settings $e');
+              // A non-200 answer carries the server's body: telemetry gets the type and status.
+              final status = e is ConnectException ? ' ${e.statusCode}' : '';
+              logger.warningWithDetails(
+                'could not fetch region settings (${e.runtimeType}$status)',
+                'could not fetch region settings $e',
+              );
             }),
       );
     }
@@ -452,7 +459,8 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       );
       didConnect = true;
     } catch (e) {
-      logger.warning('could not connect to $url $e');
+      // The URL is the app's, and the error can repeat it: telemetry gets the error's type.
+      logger.warningWithDetails('could not connect (${e.runtimeType})', 'could not connect to $url $e');
       if (_regionUrlProvider != null && canFailOverToAnotherRegion(e)) {
         try {
           String? nextUrl;

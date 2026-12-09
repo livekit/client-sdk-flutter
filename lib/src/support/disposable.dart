@@ -20,6 +20,7 @@ import 'package:meta/meta.dart';
 
 import '../extensions.dart';
 import '../logger.dart';
+import 'sdk_logger.dart';
 
 typedef OnDisposeFunc = Future<void> Function();
 
@@ -44,7 +45,8 @@ mixin _Disposer {
           try {
             await disposeFunc();
           } catch (e, stack) {
-            logger.warning('[$objectId] error during dispose: $e', e, stack);
+            // A dispose func can be the app's own: its error's text stays in the app's log.
+            logger.warningWithDetails('error during dispose', '[$objectId] error during dispose: $e', e, stack);
           }
         }
         _disposeFuncs.clear();

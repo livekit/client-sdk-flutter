@@ -24,6 +24,22 @@ void Function(LogRecord record)? sdkFilteredWarningCapture;
 /// subscription: called before the SDK logger emits a warning or error, and after it clears.
 void Function()? sdkWarningListen;
 
+/// A diagnostic with application-controlled details can supply a fixed body to the telemetry sink.
+const telemetryLogBodyKey = #livekitTelemetryLogBody;
+
+/// The app's logger gets the details (with the error and stack trace); telemetry gets only the
+/// fixed telemetry body, so application text, payloads or network secrets stay on the device.
+extension SdkWarning on Logger {
+  void warningWithDetails(String telemetryBody, String details, [Object? error, StackTrace? stackTrace]) =>
+      _withDetails(Level.WARNING, telemetryBody, details, error, stackTrace);
+
+  void severeWithDetails(String telemetryBody, String details, [Object? error, StackTrace? stackTrace]) =>
+      _withDetails(Level.SEVERE, telemetryBody, details, error, stackTrace);
+
+  void _withDetails(Level level, String telemetryBody, String details, Object? error, StackTrace? stackTrace) =>
+      log(level, details, error, stackTrace, Zone.current.fork(zoneValues: {telemetryLogBodyKey: telemetryBody}));
+}
+
 /// The SDK's `logger`: the `livekit` [Logger] itself for everything the app sees (level, records,
 /// listeners, how a message is evaluated), plus [sdkFilteredWarningCapture] for a warning or
 /// error its level drops, so the console level never decides what telemetry gets.
