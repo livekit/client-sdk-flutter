@@ -1541,6 +1541,14 @@ extension RoomHardwareManagementMethods on Room {
       engine.roomOptions = engine.roomOptions.copyWith(
         defaultCameraCaptureOptions: roomOptions.defaultCameraCaptureOptions.copyWith(deviceId: currentDeviceId),
       );
+      // After the rollback, which a failing log call must not skip. The platform error text can
+      // name the device: telemetry gets the error's type.
+      try {
+        logger.warningWithDetails(
+          'Failed to switch camera (${e.runtimeType})',
+          'Failed to switch camera to ${device.deviceId}: $e',
+        );
+      } catch (_) {} // the switch fails quietly, as without the warning
     }
   }
 
