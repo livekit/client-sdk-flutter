@@ -564,6 +564,8 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     }
     final track = pub.track;
     if (track != null) {
+      // read before any await, a full reconnect may replace the publisher meanwhile
+      final publisher = room.engine.publisher;
       if (room.roomOptions.stopLocalTrackOnUnpublish) {
         await track.stop();
       }
@@ -571,7 +573,6 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
       final transceiver = track.transceiver;
       final sender = transceiver?.sender;
       var didRemoveSender = false;
-      // transceivers of removed senders, stopped below where the server allows it
       final removed = <rtc.RTCRtpTransceiver>[];
       if (sender != null) {
         try {
@@ -607,12 +608,9 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
         track.clearSimulcastState();
       }
 
-      // stopped right before the offer of the negotiation below, which then rejects their sections
-      final publisher = room.engine.publisher;
       if (removed.isNotEmpty && publisher != null && room.engine.canStopPublisherTransceivers) {
         publisher.stopTransceiversBeforeNextOffer(removed);
-        // the track is no longer published and its transceiver may be stopped before the next offer,
-        // whose sender then rejects replaceTrack, so the track lets it go even if it ends up kept
+        // a stopped sender rejects replaceTrack
         if (sender != null) track.transceiver = null;
       }
 
