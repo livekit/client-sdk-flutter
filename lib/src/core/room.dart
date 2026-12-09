@@ -723,6 +723,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       _activeSpeakers.clear();
       for (final participant in participants) {
         _rpcClientManager.onParticipantDisconnected(participant.identity);
+        engine.forgetDecryptFailures(participant.identity);
         events.emit(ParticipantDisconnectedEvent(participant: participant));
         await participant.removeAllPublishedTracks(notify: false);
         await participant.dispose();
@@ -1224,6 +1225,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     if (participant == null) return false;
 
     _rpcClientManager.onParticipantDisconnected(identity);
+    engine.forgetDecryptFailures(identity);
 
     await validateParticipantHasNoActiveDataStreams(identity);
 

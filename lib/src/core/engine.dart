@@ -25,6 +25,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:meta/meta.dart';
 
+import '../e2ee/decrypt_failure_log.dart';
 import '../e2ee/e2ee_manager.dart';
 import '../e2ee/options.dart';
 import '../events.dart';
@@ -252,10 +253,19 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   List<lk_models.Codec>? get enabledPublishCodecs => _enabledPublishCodecs;
 
   E2EEManager? _e2eeManager;
+  var _decryptFailures = DecryptFailureLog();
+
+  /// Forgets the decrypt failure runs of a participant that left.
+  @internal
+  void forgetDecryptFailures(String identity) => _decryptFailures.forget(identity);
+
+  @visibleForTesting
+  DecryptFailureLog get decryptFailures => _decryptFailures;
 
   E2EEManager? get e2eeManager => _e2eeManager;
 
   void setE2eeManager(E2EEManager? e2eeManager) {
+    if (!identical(e2eeManager, _e2eeManager)) _decryptFailures = DecryptFailureLog();
     _e2eeManager = e2eeManager;
   }
 
@@ -483,6 +493,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     _reliableDataSequence = 1;
     _reliableMessageBuffer.clear();
     _reliableReceivedState.clear();
+    _decryptFailures = DecryptFailureLog();
     _isReconnecting = false;
 
     _clearPendingReconnect();
@@ -1198,20 +1209,44 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     }
     final dp = lk_models.DataPacket.fromBuffer(message.binary);
     if (dp.whichValue() == lk_models.DataPacket_Value.encryptedPacket) {
-      if (_e2eeManager == null) {
+      final e2eeManager = _e2eeManager;
+      if (e2eeManager == null) {
         logger.warning('Received encrypted packet but E2EE not set up');
         return;
       }
-      final decryptedData = await _e2eeManager?.handleEncryptedData(
-        data: Uint8List.fromList(dp.encryptedPacket.encryptedValue),
-        iv: Uint8List.fromList(dp.encryptedPacket.iv),
-        participantIdentity: dp.participantIdentity,
-        keyIndex: dp.encryptedPacket.keyIndex,
-      );
+      // A result that completes after a manager replacement or cleanup lands in the old log, and
+      // one that completes after its sender left does not touch the runs.
+      final failures = _decryptFailures;
+      final token = failures.started(dp.participantIdentity);
+      final (Uint8List?, Object?) result;
+      try {
+        result = await decryptReported(
+          () => e2eeManager.handleEncryptedData(
+            data: Uint8List.fromList(dp.encryptedPacket.encryptedValue),
+            iv: Uint8List.fromList(dp.encryptedPacket.iv),
+            participantIdentity: dp.participantIdentity,
+            keyIndex: dp.encryptedPacket.keyIndex,
+          ),
+        );
+      } catch (_) {
+        // A custom manager that throws: the decrypt ends, and the error propagates as before.
+        failures.release(token, dp.participantIdentity);
+        rethrow;
+      }
+      final (decryptedData, error) = result;
       if (decryptedData == null) {
-        logger.warning('Failed to decrypt data packet');
+        // The SDK's manager reports a decrypt that threw. The native text can name the participant:
+        // telemetry gets the error's type. Any other null result has no error to name.
+        failures.failed(
+          token,
+          dp.participantIdentity,
+          dp.encryptedPacket.keyIndex,
+          error == null ? 'Failed to decrypt data packet' : 'handleEncryptedData error (${error.runtimeType})',
+          error == null ? 'Failed to decrypt data packet' : 'handleEncryptedData error: $error',
+        );
         return;
       }
+      failures.recovered(token, dp.participantIdentity, dp.encryptedPacket.keyIndex);
       final decryptedPacketPayload = lk_models.EncryptedPacketPayload.fromBuffer(decryptedData);
       final newDp = asDataPacket(decryptedPacketPayload);
 
