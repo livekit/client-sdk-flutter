@@ -53,6 +53,10 @@ void resetMockDataChannels() {
   mockEchoReliableChannel = false;
 }
 
+/// Remote MediaStreamTrack ids (→ kind) every mock peer connection reports a growing
+/// `inbound-rtp` stream for, as if media arrived.
+final mockInboundTracks = <String, String>{};
+
 /// Whether a new reliable channel the SDK creates receives what it sends, as the
 /// server forwards it back on a single peer connection. The pair of channels of
 /// two peer connections does this on its own. Reset by [resetMockDataChannels].
@@ -78,6 +82,8 @@ class MockPeerConnection extends RTCPeerConnection {
   static const _answerType = 'answer';
 
   bool closed = false;
+  final _sentTracks = <MediaStreamTrack>[];
+  int _polls = 0;
 
   /// Whether this connection reports its selected candidate pair, see [mockReportsSelectedPair].
   final bool reportsSelectedPair = mockReportsSelectedPair;
@@ -254,7 +260,10 @@ class MockPeerConnection extends RTCPeerConnection {
     MediaStreamTrack? track,
     RTCRtpMediaType? kind,
     RTCRtpTransceiverInit? init,
-  }) async => MockRtpTransceiver(MockRtpSender(track));
+  }) async {
+    if (track != null) _sentTracks.add(track);
+    return MockRtpTransceiver(MockRtpSender(track));
+  }
 
   @override
   Future<void> close() async {
@@ -362,6 +371,12 @@ a=rtpmap:32 MPV/90000
   @override
   Future<List<RTCRtpSender>> getSenders() async => List.empty();
 
+  /// `getStats()` calls on every mock peer connection in this process.
+  static int statsCalls = 0;
+
+  /// Runs inside every `getStats()` before it answers (a slow or failing read).
+  static Future<void> Function()? onGetStats;
+
   /// While set, [getStats] waits for it, so a test decides when a stats read ends.
   Future<void>? statsGate;
 
@@ -372,6 +387,12 @@ a=rtpmap:32 MPV/90000
   Future<List<StatsReport>> getStats([MediaStreamTrack? track]) async {
     if (statsGate != null && !statsHeld.isCompleted) statsHeld.complete();
     await statsGate;
+    statsCalls++;
+    await onGetStats?.call();
+    // Growing counters, like a peer connection with media flowing: an `outbound-rtp` (and its
+    // `media-source`) per sent track, an `inbound-rtp` per [mockInboundTracks] entry.
+    final bytes = 4000 * ++_polls;
+    final now = DateTime.now().microsecondsSinceEpoch.toDouble();
     return [
       if (selectedCandidatePairId != null) ...[
         StatsReport('T01', 'transport', 0, {'selectedCandidatePairId': selectedCandidatePairId}),
@@ -386,6 +407,25 @@ a=rtpmap:32 MPV/90000
           if (statsHaveUfrags && selectedPair != null) 'usernameFragment': selectedPair!.remote,
         }),
       ],
+      StatsReport('CIT01', 'codec', now, {'mimeType': 'audio/opus'}),
+      for (final (i, sent) in _sentTracks.indexed) ...[
+        StatsReport('MS$i', 'media-source', now, {'trackIdentifier': sent.id, 'kind': sent.kind}),
+        StatsReport('OT$i', 'outbound-rtp', now, {
+          'kind': sent.kind,
+          'mediaSourceId': 'MS$i',
+          'bytesSent': bytes,
+          'packetsSent': bytes ~/ 100,
+          'codecId': 'CIT01',
+        }),
+      ],
+      for (final (i, MapEntry(key: id, value: kind)) in mockInboundTracks.entries.indexed)
+        StatsReport('IT$i', 'inbound-rtp', now, {
+          'kind': kind,
+          'trackIdentifier': id,
+          'bytesReceived': bytes,
+          'packetsReceived': bytes ~/ 100,
+          'codecId': 'CIT01',
+        }),
     ];
   }
 
@@ -432,6 +472,7 @@ a=rtpmap:32 MPV/90000
   Future<void> restartIce() async => _restartPending = true;
 }
 
+/// A sender for [MockPeerConnection.addTransceiver].
 class MockRtpSender implements RTCRtpSender {
   MockRtpSender(this.track);
 
@@ -439,7 +480,25 @@ class MockRtpSender implements RTCRtpSender {
   MediaStreamTrack? track;
 
   @override
+  String get senderId => 'mock-sender';
+
+  @override
+  RTCRtpParameters parameters = RTCRtpParameters();
+
+  @override
+  Future<bool> setParameters(RTCRtpParameters parameters) async {
+    this.parameters = parameters;
+    return true;
+  }
+
+  @override
+  Future<List<StatsReport>> getStats() async => [];
+
+  @override
   Future<void> replaceTrack(MediaStreamTrack? track) async => this.track = track;
+
+  @override
+  Future<void> dispose() async {}
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -450,6 +509,15 @@ class MockRtpTransceiver implements RTCRtpTransceiver {
 
   @override
   final RTCRtpSender sender;
+
+  @override
+  String get mid => '0';
+
+  @override
+  Future<void> setCodecPreferences(List<RTCRtpCodecCapability> codecs) async {}
+
+  @override
+  Future<void> stop() async {}
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

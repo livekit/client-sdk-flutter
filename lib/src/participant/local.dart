@@ -154,10 +154,18 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     return result! as LocalTrackPublication<LocalAudioTrack>;
   }
 
-  Future<LocalTrackPublication<LocalAudioTrack>?> _publishAudioTrack(
+  Future<LocalTrackPublication<LocalAudioTrack>> _publishAudioTrack(
     LocalAudioTrack track, {
     AudioPublishOptions? publishOptions,
-  }) async {
+  }) {
+    Future<LocalTrackPublication<LocalAudioTrack>> publish() => _publishAudio(track, publishOptions);
+    return room.telemetry?.publish(track, publish) ?? publish();
+  }
+
+  Future<LocalTrackPublication<LocalAudioTrack>> _publishAudio(
+    LocalAudioTrack track,
+    AudioPublishOptions? publishOptions,
+  ) async {
     if (audioTrackPublications.any((e) => e.track?.mediaStreamTrack.id == track.mediaStreamTrack.id)) {
       throw TrackPublishException('track already exists');
     }
@@ -270,10 +278,18 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     return result! as LocalTrackPublication<LocalVideoTrack>;
   }
 
-  Future<LocalTrackPublication<LocalVideoTrack>?> _publishVideoTrack(
+  Future<LocalTrackPublication<LocalVideoTrack>> _publishVideoTrack(
     LocalVideoTrack track, {
     VideoPublishOptions? publishOptions,
-  }) async {
+  }) {
+    Future<LocalTrackPublication<LocalVideoTrack>> publish() => _publishVideo(track, publishOptions);
+    return room.telemetry?.publish(track, publish) ?? publish();
+  }
+
+  Future<LocalTrackPublication<LocalVideoTrack>> _publishVideo(
+    LocalVideoTrack track,
+    VideoPublishOptions? publishOptions,
+  ) async {
     if (videoTrackPublications.any((e) => e.track?.mediaStreamTrack.id == track.mediaStreamTrack.id)) {
       throw TrackPublishException('track already exists');
     }

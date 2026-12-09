@@ -63,7 +63,13 @@ class Hardware {
 
   static final Hardware instance = Hardware._internal();
 
-  final StreamController<List<MediaDevice>> onDeviceChange = StreamController.broadcast();
+  static final _deviceChanges = StreamController<List<MediaDevice>>.broadcast();
+
+  /// Observes existing device changes without initializing WebRTC or enumerating devices.
+  @internal
+  static Stream<List<MediaDevice>> get deviceChanges => _deviceChanges.stream;
+
+  final StreamController<List<MediaDevice>> onDeviceChange = _deviceChanges;
 
   MediaDevice? selectedAudioInput;
 
