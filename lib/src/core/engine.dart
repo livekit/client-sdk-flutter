@@ -223,6 +223,12 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
   lk_models.ServerInfo? get serverInfo => _serverInfo;
 
+  /// Whether unpublish may stop the transceivers of a track. Servers before protocol 19 match
+  /// publisher media sections by position, so a new track in a section a stopped one left behind
+  /// would get the settings of the old one, such as its codec.
+  @internal
+  bool get canStopPublisherTransceivers => (_serverInfo?.protocol ?? 0) >= 19;
+
   final Map<Reliability, bool> _dcBufferStatus = {
     Reliability.reliable: true,
     Reliability.lossy: false,
@@ -2240,6 +2246,7 @@ extension EngineInternalMethods on Engine {
       init: transceiverInit,
     );
     await setPreferredCodec(transceiver, track.kind.toString().toLowerCase(), videoCodec);
+    simulcastTrack.transceiver = transceiver;
     return transceiver.sender;
   }
 

@@ -17,6 +17,7 @@ import 'dart:async';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'datachannel_mock.dart';
+import 'mediastream_mock.dart';
 
 List<MockDataChannel> _dataChannels = [];
 
@@ -129,7 +130,15 @@ class MockPeerConnection extends RTCPeerConnection {
     final error = setLocalDescriptionError;
     if (error != null) throw error;
     _localDescription = description;
+    assignMids();
     _handleIceConnection();
+  }
+
+  /// Gives every transceiver without a mid one, as applying a local offer does.
+  void assignMids() {
+    for (final transceiver in _addedTransceivers) {
+      transceiver.state.mid ??= transceiver._id;
+    }
   }
 
   @override
@@ -246,7 +255,22 @@ class MockPeerConnection extends RTCPeerConnection {
     MediaStreamTrack? track,
     RTCRtpMediaType? kind,
     RTCRtpTransceiverInit? init,
-  }) async => MockRtpTransceiver(MockRtpSender(track));
+  }) async {
+    final transceiver = MockRtpTransceiver(
+      MockRtpSender(track, senderId: 'sender-${_addedTransceivers.length}'),
+      id: 'mid-${_addedTransceivers.length}',
+      kind: track?.kind ?? (kind == RTCRtpMediaType.RTCRtpMediaTypeAudio ? 'audio' : 'video'),
+      direction: init?.direction ?? TransceiverDirection.SendRecv,
+      peerConnection: this,
+    );
+    _addedTransceivers.add(transceiver);
+    return transceiver;
+  }
+
+  final List<MockRtpTransceiver> _addedTransceivers = [];
+
+  /// Offers created so far, so a test can tell whether something happened before an offer.
+  int createdOffers = 0;
 
   @override
   Future<void> close() async {
@@ -271,6 +295,7 @@ a=rtpmap:31 H261/90000
 
   @override
   Future<RTCSessionDescription> createOffer([Map<String, dynamic>? constraints]) async {
+    createdOffers++;
     if (_restartPending || constraints?['iceRestart'] == true) {
       _restartPending = false;
       localUfrag = 'local${++_iceGeneration}';
@@ -383,7 +408,10 @@ a=rtpmap:32 MPV/90000
   String? selectedCandidatePairId;
 
   @override
-  Future<List<RTCRtpTransceiver>> getTransceivers() async => List.empty();
+  /// New objects on every call, as the native platforms return, sharing the state of the
+  /// transceivers [addTransceiver] made. Unlike the ones [addTransceiver] returned they carry
+  /// their transceiver id, see [MockRtpTransceiver.transceiverId].
+  Future<List<RTCRtpTransceiver>> getTransceivers() async => _addedTransceivers.map((t) => t.copy()).toList();
 
   @override
   Future<void> removeStream(MediaStream stream) async {}
@@ -422,7 +450,10 @@ a=rtpmap:32 MPV/90000
 }
 
 class MockRtpSender implements RTCRtpSender {
-  MockRtpSender(this.track);
+  MockRtpSender(this.track, {this.senderId = 'sender'});
+
+  @override
+  final String senderId;
 
   @override
   MediaStreamTrack? track;
@@ -434,11 +465,77 @@ class MockRtpSender implements RTCRtpSender {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// What the copies of one mock transceiver share, as the native objects behind them do.
+class MockTransceiverState {
+  MockTransceiverState(this.direction);
+
+  TransceiverDirection direction;
+  TransceiverDirection? currentDirection;
+
+  /// Set once an offer includes the transceiver.
+  String? mid;
+
+  /// While set, [MockRtpTransceiver.stop] throws it.
+  Object? stopError;
+
+  /// [MockPeerConnection.createdOffers] when the transceiver stopped, null while it runs.
+  int? stoppedAfterOffers;
+}
+
 class MockRtpTransceiver implements RTCRtpTransceiver {
-  MockRtpTransceiver(this.sender);
+  MockRtpTransceiver(
+    RTCRtpSender sender, {
+    String id = 'transceiver',
+    String kind = 'video',
+    TransceiverDirection direction = TransceiverDirection.SendRecv,
+    MockPeerConnection? peerConnection,
+  }) : this._(sender, id, MockRtpReceiver(id, kind), MockTransceiverState(direction), peerConnection, true);
+
+  MockRtpTransceiver._(this.sender, this._id, this.receiver, this.state, this._peerConnection, this._fromAdd);
 
   @override
   final RTCRtpSender sender;
+
+  @override
+  final RTCRtpReceiver receiver;
+
+  final String _id;
+  final bool _fromAdd;
+
+  /// The mid, as on iOS and macOS. Empty until an offer gives the transceiver one, and for good on
+  /// the object addTransceiver returned. Objects from getTransceivers carry the current one.
+  @override
+  String get transceiverId => _fromAdd ? '' : state.mid ?? '';
+
+  final MockTransceiverState state;
+  final MockPeerConnection? _peerConnection;
+
+  /// Another object for the same transceiver, as getTransceivers returns.
+  MockRtpTransceiver copy() => MockRtpTransceiver._(sender, _id, receiver, state, _peerConnection, false);
+
+  @override
+  Future<TransceiverDirection> getDirection() async => state.direction;
+
+  @override
+  Future<TransceiverDirection?> getCurrentDirection() async => state.currentDirection;
+
+  @override
+  Future<void> stop() async {
+    final error = state.stopError;
+    if (error != null) throw error;
+    state.direction = TransceiverDirection.Stopped;
+    state.stoppedAfterOffers = _peerConnection?.createdOffers ?? 0;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class MockRtpReceiver implements RTCRtpReceiver {
+  MockRtpReceiver(String id, String kind) : track = FakeMediaStreamTrack(id: id, kind: kind);
+
+  @override
+  final MediaStreamTrack track;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
