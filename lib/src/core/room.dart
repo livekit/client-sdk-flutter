@@ -44,6 +44,8 @@ import '../support/disposable.dart';
 import '../support/http_client.dart';
 import '../support/platform.dart';
 import '../support/region_url_provider.dart';
+import '../support/sdk_logger.dart';
+import '../telemetry/telemetry.dart';
 import '../track/audio_management.dart';
 import '../track/local/audio.dart';
 import '../track/local/video.dart';
@@ -127,6 +129,38 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
 
   @internal
   final Engine engine;
+
+  /// This Room's telemetry session, a new trace for each connect; null on web and after
+  /// `LiveKitClient.disableTelemetry`.
+  @internal
+  late final RoomTelemetry? telemetry = RoomTelemetry.create(this);
+
+  /// Records an app event in this Room's telemetry, exported as `custom.<name>` next to the SDK's
+  /// own records, with this Room's correlation attributes. A no-op on web.
+  ///
+  /// ```dart
+  /// room.emitTelemetryEvent('checkout.started', attributes: {'cart.items': '3'});
+  /// ```
+  ///
+  /// Names and keys must be 1 to 128 bytes and values at most 1024 bytes (UTF-8), with at most 64
+  /// attributes. Keys the SDK owns are rejected: `lk.*`, `otel.*`, `code.*`, `session.id`,
+  /// `error.type` and `network.connection.type`. An event that breaks any of these rules is
+  /// dropped as a whole, never truncated. Telemetry is not anonymous: keep secrets and unnecessary
+  /// personal data out of event names and attributes.
+  void emitTelemetryEvent(String name, {Map<String, String> attributes = const {}}) =>
+      telemetry?.emitCustom(name, attributes);
+
+  /// Sets a correlation attribute on every telemetry record this Room captures from now on, to
+  /// match them with your own data (an order id, a tenant); `null` removes it. The Room keeps its
+  /// attributes across reconnects and later [connect] calls. Same key and value rules as
+  /// [emitTelemetryEvent], at most 64 per Room: an attribute that breaks them is ignored. A no-op
+  /// on web.
+  ///
+  /// ```dart
+  /// room.setTelemetryAttribute('app.order_id', orderId);
+  /// ```
+  void setTelemetryAttribute(String key, String? value) => telemetry?.setAttribute(key, value);
+
   // suppport for multiple event listeners
   late final EventsListener<EngineEvent> _engineListener;
 
@@ -200,14 +234,18 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
              connectOptions: connectOptions,
              roomOptions: roomOptions,
            ) {
-    //
-    dataStreams = createDataStreams(this);
+    this.engine.telemetry = telemetry;
+    // The Room's handlers run in its telemetry zone: a warning one of them logs lands in this
+    // Room's session even with no span open.
+    telemetry.run(() {
+      dataStreams = createDataStreams(this);
 
-    _engineListener = this.engine.createListener();
-    _setUpEngineListeners();
+      _engineListener = this.engine.createListener();
+      _setUpEngineListeners();
 
-    _signalListener = this.engine.signalClient.createListener();
-    _setUpSignalListeners();
+      _signalListener = this.engine.signalClient.createListener();
+      _setUpSignalListeners();
+    });
 
     _rpcClientManager = RpcClientManager(this);
     _rpcServerManager = RpcServerManager(this);
@@ -225,9 +263,10 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     // Keep a connected flush as a fallback in case tracks arrive pre-connected but before metadata.
     events.on<RoomConnectedEvent>((event) => _flushPendingTracks());
 
-    _setupRpcListeners();
-
-    _setupDataStreamListeners();
+    telemetry.run(() {
+      _setupRpcListeners();
+      _setupDataStreamListeners();
+    });
 
     preConnectAudioBuffer = PreConnectAudioBuffer(this);
 
@@ -294,7 +333,8 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
         await sdkHttpHead(Uri.parse(toHttpUrl(url)), networkOptions: roomOptions.networkOptions);
       }
     } catch (e) {
-      logger.warning('could not prepare connection: $e');
+      // An HTTP error repeats the app's URL: telemetry gets the error's type.
+      logger.warningWithDetails('could not prepare connection (${e.runtimeType})', 'could not prepare connection: $e');
     }
   }
 
@@ -303,6 +343,23 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     String token, {
     ConnectOptions? connectOptions,
     @Deprecated('deprecated, please use roomOptions in Room constructor') RoomOptions? roomOptions,
+    FastConnectOptions? fastConnectOptions,
+  }) {
+    Future<void> connect() => _connect(
+      url,
+      token,
+      connectOptions: connectOptions,
+      roomOptions: roomOptions,
+      fastConnectOptions: fastConnectOptions,
+    );
+    return telemetry?.connect(url, token, connect) ?? connect();
+  }
+
+  Future<void> _connect(
+    String url,
+    String token, {
+    ConnectOptions? connectOptions,
+    RoomOptions? roomOptions,
     FastConnectOptions? fastConnectOptions,
   }) async {
     var effectiveRoomOptions = roomOptions ?? this.roomOptions;
@@ -366,7 +423,12 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
               _regionUrlProvider?.setServerReportedRegions(settings);
             })
             .catchError((e) {
-              logger.warning('could not fetch region settings $e');
+              // A non-200 answer carries the server's body: telemetry gets the type and status.
+              final status = e is ConnectException ? ' ${e.statusCode}' : '';
+              logger.warningWithDetails(
+                'could not fetch region settings (${e.runtimeType}$status)',
+                'could not fetch region settings $e',
+              );
             }),
       );
     }
@@ -397,7 +459,8 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       );
       didConnect = true;
     } catch (e) {
-      logger.warning('could not connect to $url $e');
+      // The URL is the app's, and the error can repeat it: telemetry gets the error's type.
+      logger.warningWithDetails('could not connect (${e.runtimeType})', 'could not connect to $url $e');
       if (_regionUrlProvider != null && canFailOverToAnotherRegion(e)) {
         try {
           String? nextUrl;
@@ -660,6 +723,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       _activeSpeakers.clear();
       for (final participant in participants) {
         _rpcClientManager.onParticipantDisconnected(participant.identity);
+        engine.forgetDecryptFailures(participant.identity);
         events.emit(ParticipantDisconnectedEvent(participant: participant));
         await participant.removeAllPublishedTracks(notify: false);
         await participant.dispose();
@@ -668,8 +732,8 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       notifyListeners();
     })
     ..on<EngineRestartedEvent>((event) async {
-      // re-publish all tracks
-      await localParticipant?.rePublishAllTracks();
+      // re-publish all tracks; an app processor can outlive the call, so its failure stays with this call
+      await telemetry.runInCall(() async => await localParticipant?.rePublishAllTracks());
       // The room may have closed or started another reconnect while the tracks were republished.
       if (engine.isClosed || connectionState != ConnectionState.connected) return;
 
@@ -718,6 +782,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
           disposeLocalParticipant: false,
           preservePreConnectAudio: _connectInProgress && event.reason != DisconnectReason.clientInitiated,
         );
+        telemetry?.disconnected(event.reason);
         events.emit(RoomDisconnectedEvent(reason: event.reason));
         notifyListeners();
       }
@@ -866,6 +931,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     }
     // Reported only once the room is torn down, so a listener that connects
     // again on this event cannot have its new session cleared by the teardown.
+    telemetry?.disconnected(DisconnectReason.clientInitiated);
     events.emit(RoomDisconnectedEvent(reason: DisconnectReason.clientInitiated));
     notifyListeners();
   }
@@ -1159,6 +1225,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     if (participant == null) return false;
 
     _rpcClientManager.onParticipantDisconnected(identity);
+    engine.forgetDecryptFailures(identity);
 
     await validateParticipantHasNoActiveDataStreams(identity);
 
@@ -1474,6 +1541,14 @@ extension RoomHardwareManagementMethods on Room {
       engine.roomOptions = engine.roomOptions.copyWith(
         defaultCameraCaptureOptions: roomOptions.defaultCameraCaptureOptions.copyWith(deviceId: currentDeviceId),
       );
+      // After the rollback, which a failing log call must not skip. The platform error text can
+      // name the device: telemetry gets the error's type.
+      try {
+        logger.warningWithDetails(
+          'Failed to switch camera (${e.runtimeType})',
+          'Failed to switch camera to ${device.deviceId}: $e',
+        );
+      } catch (_) {} // the switch fails quietly, as without the warning
     }
   }
 
@@ -1526,13 +1601,15 @@ extension RoomRPCMethods on Room {
     _engineListener
       ..on<EngineRPCRequestReceivedEvent>((event) async {
         final request = event.request;
-        await _rpcServerManager.handleIncomingV1Request(
-          event.identity,
-          request.id,
-          request.method,
-          request.payload,
-          request.responseTimeoutMs,
-          request.version,
+        await telemetry.runInCall(
+          () => _rpcServerManager.handleIncomingV1Request(
+            event.identity,
+            request.id,
+            request.method,
+            request.payload,
+            request.responseTimeoutMs,
+            request.version,
+          ),
         );
       })
       ..on<EngineRPCAckReceivedEvent>((event) {

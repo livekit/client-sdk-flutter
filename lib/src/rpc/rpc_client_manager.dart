@@ -23,6 +23,7 @@ import '../data_stream/stream_reader.dart';
 import '../logger.dart';
 import '../participant/local.dart';
 import '../proto/livekit_models.pb.dart' as lk_models;
+import '../support/sdk_logger.dart';
 import '../types/data_stream.dart';
 import '../types/other.dart';
 import '../types/rpc.dart';
@@ -220,9 +221,11 @@ class RpcClientManager {
     if (senderIdentity != pending.destinationIdentity) {
       // Identity spoof / cross-talk guard. Do NOT resolve; leave pending entry intact
       // so the legitimate response (or timeout) can still complete it.
-      logger.warning(
+      // Participant identities are app data: the app's log only.
+      logger.warningWithDetails(
+        'v2 RPC response sender does not match the expected destination; ignoring',
         'v2 RPC response sender "$senderIdentity" does not match expected destination '
-        '"${pending.destinationIdentity}" for request $requestId; ignoring',
+            '"${pending.destinationIdentity}" for request $requestId; ignoring',
       );
       return;
     }

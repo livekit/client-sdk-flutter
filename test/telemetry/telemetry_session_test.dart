@@ -1,0 +1,369 @@
+// Copyright 2026 LiveKit, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/// What a Room's session hands the core, against a spy session: stats polling under track churn
+/// and a stuck peer connection, room updates, and SDK warnings whatever the console level.
+@TestOn('vm')
+library;
+
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:logging/logging.dart';
+
+import 'package:livekit_client/livekit_client.dart';
+import 'package:livekit_client/src/ffi/ffi_io.dart' as ffi;
+import 'package:livekit_client/src/internal/events.dart';
+import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
+import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
+import 'package:livekit_client/src/telemetry/telemetry_io.dart' show telemetryScopeFactory;
+import '../mock/e2e_container.dart';
+import '../mock/peerconnection_mock.dart';
+
+void main() {
+  late _SpyScope spy;
+  late E2EContainer container;
+
+  setUp(() async {
+    spy = _SpyScope();
+    final real = telemetryScopeFactory;
+    addTearDown(() => telemetryScopeFactory = real);
+    telemetryScopeFactory = () {
+      final scope = real();
+      if (scope == null) return null;
+      scope.dispose();
+      return spy;
+    };
+    resetMockDataChannels();
+    container = E2EContainer();
+    if (container.room.telemetry == null) {
+      markTestSkipped('no native library');
+      return;
+    }
+    await container.connectRoom(
+      otherParticipants: [
+        lk_models.ParticipantInfo(
+          sid: 'PA_other',
+          identity: 'other',
+          state: lk_models.ParticipantInfo_State.ACTIVE,
+          tracks: [lk_models.TrackInfo(sid: 'TR_other', type: lk_models.TrackType.AUDIO)],
+        ),
+      ],
+    );
+    addTearDown(() {
+      MockPeerConnection.onGetStats = null;
+      return container.dispose();
+    });
+  });
+
+  /// Track signals (a subscribe intent) every 100 ms for [duration].
+  Future<void> churn(Duration duration) async {
+    final publication = container.room.remoteParticipants.values.first.trackPublications.values.first;
+    for (final end = DateTime.now().add(duration); DateTime.now().isBefore(end);) {
+      container.room.telemetry?.subscribeStarted(publication);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+  }
+
+  test('track signals every 100 ms never postpone a 1 s poll', () async {
+    if (container.room.telemetry == null) return;
+    final before = spy.submissions;
+    await churn(const Duration(seconds: 4));
+    expect(spy.submissions - before, greaterThanOrEqualTo(4), reason: 'one poll per second, two peer connections');
+  });
+
+  test('one read at a time, whatever signals arrive meanwhile', () async {
+    if (container.room.telemetry == null) return;
+    var inFlight = 0, most = 0;
+    MockPeerConnection.onGetStats = () async {
+      most = ++inFlight > most ? inFlight : most;
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+      inFlight--;
+    };
+    await churn(const Duration(seconds: 4));
+    expect(most, 1);
+  });
+
+  test('a peer connection that never answers holds no poll', () async {
+    if (container.room.telemetry == null) return;
+    MockPeerConnection.onGetStats = () {
+      MockPeerConnection.onGetStats = null;
+      return Completer<void>().future; // never answers
+    };
+    await Future<void>.delayed(const Duration(seconds: 2));
+    final stuck = spy.submissions;
+    await Future<void>.delayed(const Duration(seconds: 6)); // past the 5 s bound
+    expect(spy.submissions, greaterThan(stuck), reason: 'the next reads go on');
+  });
+
+  test('a read in flight at a terminal disconnect hands nothing over and reads nothing more', () async {
+    if (container.room.telemetry == null) return;
+    final held = Completer<void>(), release = Completer<void>();
+    MockPeerConnection.onGetStats = () async {
+      if (held.isCompleted) return;
+      held.complete();
+      await release.future;
+    };
+    await held.future.timeout(const Duration(seconds: 3));
+    await container.room.disconnect();
+    final reads = MockPeerConnection.statsCalls, submissions = spy.submissions;
+    release.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    expect(container.room.connectionState, ConnectionState.disconnected);
+    expect(MockPeerConnection.statsCalls, reads, reason: 'no other peer connection read');
+    expect(spy.submissions, submissions, reason: 'the held report is dropped');
+  });
+
+  test('a quiet resume rearms a poll that expired during the socket handshake', () async {
+    if (container.room.telemetry == null) return;
+    final ws = container.wsConnector;
+    final gate = Completer<void>();
+    final previous = ws.handlers;
+    ws.connectGate = gate.future;
+    ws.onDispose();
+    while (ws.uri == null || !isResumeUri(ws.uri!)) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(container.room.connectionState, ConnectionState.disconnected);
+    final before = spy.submissions;
+    await Future<void>.delayed(const Duration(milliseconds: 1200));
+    expect(spy.submissions, before);
+    gate.complete();
+    while (identical(ws.handlers, previous)) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    final resumed = container.room.events.waitFor<RoomReconnectedEvent>(duration: const Duration(seconds: 5));
+    ws.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
+    await resumed;
+    await Future<void>.delayed(const Duration(milliseconds: 1200));
+    expect(spy.submissions, greaterThan(before));
+    await container.dispose();
+    final stopped = spy.submissions;
+    await Future<void>.delayed(const Duration(milliseconds: 1200));
+    expect(spy.submissions, stopped);
+  });
+
+  test('a fresh connection starts with an empty identity before routing and opening its span', () async {
+    if (container.room.telemetry == null) return;
+    expect(spy.room?.participantIdentity, isNotEmpty);
+    final previous = spy;
+    final reading = Completer<void>();
+    final finish = Completer<void>();
+    MockPeerConnection.onGetStats = () {
+      MockPeerConnection.onGetStats = null;
+      reading.complete();
+      return finish.future;
+    };
+    addTearDown(() {
+      if (!finish.isCompleted) finish.complete();
+    });
+    await reading.future.timeout(const Duration(seconds: 5));
+    spy = _SpyScope();
+    container.room.setTelemetryAttribute('app.call', 'sentinel');
+    container.room.setTelemetryAttribute('app.removed', 'removed');
+    container.room.setTelemetryAttribute('app.removed', null);
+    previous.calls.clear();
+    // Already submitted by the old socket, still queued on the asynchronous broadcast streams.
+    container.client.events.emit(SignalTokenUpdatedEvent(token: 'old-refresh'));
+    container.client.events.emit(SignalRoomUpdateEvent(room: lk_models.Room(sid: 'old-room')));
+    await expectLater(
+      container.room.telemetry!.connect('wss://next.invalid', 'synthetic', () async => throw StateError('no join')),
+      throwsStateError,
+    );
+    finish.complete();
+    await Future<void>.delayed(Duration.zero);
+    expect(previous.calls, ['dispose']);
+    expect(spy.submissions, 0, reason: 'an old peer report cannot enter the new call');
+    expect(spy.tokens, ['synthetic']);
+    expect(spy.room, isNull);
+    expect(spy.attributes, {'app.call': 'sentinel'});
+    expect(spy.connectionIdentities, [
+      <String?>[null, null, null, null],
+      <String?>[null, null, null, null],
+    ]);
+    container.wsConnector.onData(
+      lk_rtc.SignalResponse(
+        roomUpdate: lk_rtc.RoomUpdate(room: lk_models.Room(name: 'next')),
+      ).writeToBuffer(),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(
+      [spy.room?.name, spy.room?.sid, spy.room?.participantSid, spy.room?.participantIdentity],
+      ['next', null, null, null],
+    );
+  });
+
+  for (final failure in ['scope replacement', 'route']) {
+    test('a failed $failure isolates later events without failing the new join', () async {
+      if (container.room.telemetry == null) return;
+      final room = container.room;
+      final oldUrl = spy.url!;
+      final next = _SpyScope();
+      telemetryScopeFactory = () => failure == 'scope replacement' ? throw StateError('no clean scope') : next;
+      final target = failure == 'scope replacement' ? oldUrl : 'wss://second.invalid';
+      // A cannot be cleared. Neither failure may fall back to it, even on the same host.
+      spy.failClear = failure == 'scope replacement';
+      spy.failRoute = failure == 'route';
+      next.failRoute = failure == 'route';
+      room.setTelemetryAttribute('app.call', 'sentinel');
+      await room.disconnect();
+      spy.calls.clear();
+      final joining = room.connect(target, 'synthetic');
+      await container.answerJoin();
+      await joining;
+      expect(room.connectionState, ConnectionState.connected);
+      room.emitTelemetryEvent('later');
+      room.setTelemetryAttribute('app.later', 'sentinel');
+      container.wsConnector.onData(lk_rtc.SignalResponse(refreshToken: 'synthetic-refresh').writeToBuffer());
+      container.wsConnector.onData(
+        lk_rtc.SignalResponse(
+          roomUpdate: lk_rtc.RoomUpdate(room: lk_models.Room(name: 'later')),
+        ).writeToBuffer(),
+      );
+      container.wsConnector.onData(
+        lk_rtc.SignalResponse(
+          streamStateUpdate: lk_rtc.StreamStateUpdate(
+            streamStates: [lk_rtc.StreamStateInfo(participantSid: 'missing', trackSid: 'missing')],
+          ),
+        ).writeToBuffer(),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 1100));
+      await container.dispose();
+      expect(spy.calls, ['dispose']);
+      expect(next.calls, failure == 'route' ? ['route', 'dispose'] : isEmpty);
+    });
+  }
+
+  test('a room update refreshes the identity', () async {
+    if (container.room.telemetry == null) return;
+    container.wsConnector.onData(
+      lk_rtc.SignalResponse(
+        roomUpdate: lk_rtc.RoomUpdate(room: lk_models.Room(name: 'renamed_room')),
+      ).writeToBuffer(),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(spy.room?.name, 'renamed_room');
+    expect(spy.room?.sid, isNotNull, reason: 'an update without a sid keeps the one from the join');
+    expect(spy.room?.participantIdentity, isNotNull);
+    final url = spy.url;
+    container.wsConnector.onData(lk_rtc.SignalResponse(refreshToken: 'current-refresh').writeToBuffer());
+    await Future<void>.delayed(Duration.zero);
+    expect(spy.tokens.last, 'current-refresh');
+    expect(spy.url, url);
+    expect(spy.room?.name, 'renamed_room');
+  });
+
+  test('SDK warnings reach telemetry whatever the console level', () async {
+    if (container.room.telemetry == null) return;
+    hierarchicalLoggingEnabled = true;
+    final level = logger.level;
+    addTearDown(() => logger.level = level);
+    disableLogging();
+    final console = <LogRecord>[];
+    final listening = logger.onRecord.listen(console.add);
+    addTearDown(listening.cancel);
+    // A warning from one of the Room's handlers: filed under its session.
+    container.wsConnector.onData(
+      lk_rtc.SignalResponse(
+        streamStateUpdate: lk_rtc.StreamStateUpdate(
+          streamStates: [lk_rtc.StreamStateInfo(participantSid: 'nobody', trackSid: 'TR_nobody')],
+        ),
+      ).writeToBuffer(),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(spy.logs.map((r) => r.body), contains('Participant not found for sid nobody'));
+    expect(console, isEmpty, reason: 'the console stays silent');
+  });
+}
+
+/// Records what the session hands the core and asks for a poll every second; everything else is
+/// accepted and ignored (a span it cannot start is skipped).
+class _SpyScope implements ffi.TelemetryScope {
+  var submissions = 0;
+  bool failClear = false, failRoute = false;
+  String? url;
+  final tokens = <String>[];
+  final calls = <String>[];
+  final attributes = <String, String>{};
+
+  @override
+  void setAttribute({required String key, required String? value}) {
+    calls.add('setAttribute');
+    if (value == null) {
+      attributes.remove(key);
+    } else {
+      attributes[key] = value;
+    }
+  }
+
+  ffi.RoomIdentity? room;
+  final connectionIdentities = <List<String?>>[];
+  void recordIdentity() =>
+      connectionIdentities.add([room?.sid, room?.name, room?.participantSid, room?.participantIdentity]);
+
+  @override
+  void setServer({required String url, required String token}) {
+    calls.add('route');
+    if (failRoute) throw StateError('route');
+    this.url = url;
+    tokens.add(token);
+    recordIdentity();
+  }
+
+  @override
+  ffi.TelemetrySpan start({required ffi.SpanName name, required ffi.TelemetrySpan? parent}) {
+    calls.add('start');
+    if (name is ffi.ConnectSpanName) recordIdentity();
+    throw UnsupportedError('spy has no span');
+  }
+
+  final logs = <ffi.LogRecord>[];
+
+  @override
+  int statsPollIntervalMs() {
+    calls.add('poll');
+    return 1000;
+  }
+
+  @override
+  void recordPeerStats({
+    required List<ffi.RtcStat> report,
+    required Map<String, String> tracks,
+    required int? timestampNs,
+  }) {
+    calls.add('stats');
+    submissions++;
+  }
+
+  @override
+  void setRoom({required ffi.RoomIdentity room}) {
+    final clear =
+        room.sid == null && room.name == null && room.participantSid == null && room.participantIdentity == null;
+    calls.add(clear ? 'clear' : 'setRoom');
+    if (clear && failClear) throw StateError('clear');
+    this.room = room;
+  }
+
+  @override
+  void log({required ffi.LogRecord record}) {
+    calls.add('log');
+    logs.add(record);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    calls.add(invocation.memberName == #dispose ? 'dispose' : invocation.memberName.toString());
+    return null;
+  }
+}

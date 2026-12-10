@@ -14,6 +14,8 @@ Pod::Spec.new do |s|
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES', 'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'i386' }
   s.swift_version       = '5.0'
   s.static_framework    = true
+  # What the SDK collects, for the app's privacy report (the same file for iOS and macOS).
+  s.resource_bundles    = { 'livekit_client_privacy' => ['livekit_client/Sources/livekit_client/Resources/PrivacyInfo.xcprivacy'] }
 
   s.dependency 'Flutter'
   s.dependency 'WebRTC-SDK', '150.7871.09'

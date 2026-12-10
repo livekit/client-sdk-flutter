@@ -20,6 +20,7 @@ import '../../extensions.dart';
 import '../../logger.dart';
 import '../../options.dart';
 import '../http_client/io.dart';
+import '../sdk_logger.dart';
 import '../websocket.dart';
 
 Future<LiveKitWebSocketIO> lkWebSocketConnect(
@@ -33,6 +34,8 @@ class LiveKitWebSocketIO extends LiveKitWebSocket {
   final io.WebSocket _ws;
   final WebSocketEventHandlers? options;
   late final StreamSubscription _subscription;
+  // A closing socket can drop a burst of sends before onDone: warn for the first one only.
+  bool _sendDropWarned = false;
 
   LiveKitWebSocketIO._(
     this._ws, [
@@ -69,7 +72,12 @@ class LiveKitWebSocketIO extends LiveKitWebSocket {
     try {
       _ws.add(data);
     } catch (e) {
-      logger.fine('[$objectId] send did throw $e');
+      if (_sendDropWarned) return logger.fine('[$objectId] send did throw $e');
+      _sendDropWarned = true;
+      logger.warningWithDetails(
+        'Signal socket dropped a send (${e.runtimeType})',
+        '[$objectId] send did throw $e (later drops on this socket are logged at fine level)',
+      );
     }
   }
 
@@ -90,7 +98,8 @@ class LiveKitWebSocketIO extends LiveKitWebSocket {
     } on CertificatePinningException {
       rethrow;
     } catch (err) {
-      logger.severe('[WebSocketIO] did throw $err');
+      // The error repeats the URL, with its path and query: telemetry gets the error's type.
+      logger.severeWithDetails('[WebSocketIO] did throw (${err.runtimeType})', '[WebSocketIO] did throw $err');
       throw WebSocketException('Failed to connect', err);
     } finally {
       customClient?.close();

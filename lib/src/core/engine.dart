@@ -25,6 +25,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:meta/meta.dart';
 
+import '../e2ee/decrypt_failure_log.dart';
 import '../e2ee/e2ee_manager.dart';
 import '../e2ee/options.dart';
 import '../events.dart';
@@ -43,7 +44,9 @@ import '../support/disposable.dart';
 import '../support/platform.dart' show lkPlatformIsTest, lkPlatformIs, PlatformType;
 import '../support/region_url_provider.dart';
 import '../support/reusable_completer.dart';
+import '../support/sdk_logger.dart';
 import '../support/websocket.dart';
+import '../telemetry/telemetry.dart';
 import '../track/local/local.dart';
 import '../track/local/video.dart';
 import '../types/internal.dart';
@@ -95,6 +98,7 @@ int reconnectDelayInMs(int retryCount) {
 class Engine extends Disposable with EventsEmittable<EngineEvent> {
   static const _lossyDCLabel = '_lossy';
   static const _reliableDCLabel = '_reliable';
+  static const _dataTrackDCLabel = '_data_track';
   @internal
   final SignalClient signalClient;
 
@@ -209,6 +213,13 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
   bool _attemptingReconnect = false;
 
+  /// The Room's telemetry session, set by the Room.
+  @internal
+  RoomTelemetry? telemetry;
+
+  /// One reconnect cycle = one `lk.reconnect` span; attempts are its checkpoints.
+  TraceSpan? _reconnectSpan;
+
   /// Ends the running reconnect attempt early: a full reconnect request, a signal drop or the
   /// engine closing.
   AbortToken? _attemptAbort;
@@ -242,10 +253,19 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   List<lk_models.Codec>? get enabledPublishCodecs => _enabledPublishCodecs;
 
   E2EEManager? _e2eeManager;
+  var _decryptFailures = DecryptFailureLog();
+
+  /// Forgets the decrypt failure runs of a participant that left.
+  @internal
+  void forgetDecryptFailures(String identity) => _decryptFailures.forget(identity);
+
+  @visibleForTesting
+  DecryptFailureLog get decryptFailures => _decryptFailures;
 
   E2EEManager? get e2eeManager => _e2eeManager;
 
   void setE2eeManager(E2EEManager? e2eeManager) {
+    if (!identical(e2eeManager, _e2eeManager)) _decryptFailures = DecryptFailureLog();
     _e2eeManager = e2eeManager;
   }
 
@@ -401,6 +421,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
           rethrow;
         }
       }
+      telemetry?.step(ConnectStep.signal);
 
       // wait for join response
       await events.waitFor<EngineJoinResponseEvent>(
@@ -424,6 +445,9 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
           'Timed out waiting for PeerConnection to connect, please check your network for ice connectivity',
         ),
       );
+      telemetry
+        ?..step(ConnectStep.engine)
+        ..step(ConnectStep.pcConnected);
       connectStopwatch.stop();
       logger.info('connection setup took ${connectStopwatch.elapsedMilliseconds} ms');
       events.emit(const EngineConnectedEvent());
@@ -469,9 +493,12 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     _reliableDataSequence = 1;
     _reliableMessageBuffer.clear();
     _reliableReceivedState.clear();
+    _decryptFailures = DecryptFailureLog();
     _isReconnecting = false;
 
     _clearPendingReconnect();
+    _reconnectSpan?.cancel();
+    _reconnectSpan = null;
   }
 
   @internal
@@ -1017,6 +1044,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     publisher?.onOffer = (offer, offerId) {
       logger.fine('publisher onOffer (offerId: $offerId)');
       signalClient.sendOffer(offer, offerId);
+      telemetry?.step(ConnectStep.offerSent);
     };
 
     publisher?.onNegotiationError = _onPublisherNegotiationError;
@@ -1150,8 +1178,13 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
           ),
         );
         break;
+      case _dataTrackDCLabel:
+        // The server opens this channel for data tracks, which this SDK does not support yet.
+        logger.warningForApp('Unknown DC label: ${dc.label}');
+        break;
       default:
-        logger.warning('Unknown DC label: ${dc.label}');
+        // The label comes from the remote peer: telemetry gets a fixed body.
+        logger.warningWithDetails('Unknown DC label', 'Unknown DC label: ${dc.label}');
         break;
     }
   }
@@ -1176,20 +1209,44 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     }
     final dp = lk_models.DataPacket.fromBuffer(message.binary);
     if (dp.whichValue() == lk_models.DataPacket_Value.encryptedPacket) {
-      if (_e2eeManager == null) {
+      final e2eeManager = _e2eeManager;
+      if (e2eeManager == null) {
         logger.warning('Received encrypted packet but E2EE not set up');
         return;
       }
-      final decryptedData = await _e2eeManager?.handleEncryptedData(
-        data: Uint8List.fromList(dp.encryptedPacket.encryptedValue),
-        iv: Uint8List.fromList(dp.encryptedPacket.iv),
-        participantIdentity: dp.participantIdentity,
-        keyIndex: dp.encryptedPacket.keyIndex,
-      );
+      // A result that completes after a manager replacement or cleanup lands in the old log, and
+      // one that completes after its sender left does not touch the runs.
+      final failures = _decryptFailures;
+      final token = failures.started(dp.participantIdentity);
+      final (Uint8List?, Object?) result;
+      try {
+        result = await decryptReported(
+          () => e2eeManager.handleEncryptedData(
+            data: Uint8List.fromList(dp.encryptedPacket.encryptedValue),
+            iv: Uint8List.fromList(dp.encryptedPacket.iv),
+            participantIdentity: dp.participantIdentity,
+            keyIndex: dp.encryptedPacket.keyIndex,
+          ),
+        );
+      } catch (_) {
+        // A custom manager that throws: the decrypt ends, and the error propagates as before.
+        failures.release(token, dp.participantIdentity);
+        rethrow;
+      }
+      final (decryptedData, error) = result;
       if (decryptedData == null) {
-        logger.warning('Failed to decrypt data packet');
+        // The SDK's manager reports a decrypt that threw. The native text can name the participant:
+        // telemetry gets the error's type. Any other null result has no error to name.
+        failures.failed(
+          token,
+          dp.participantIdentity,
+          dp.encryptedPacket.keyIndex,
+          error == null ? 'Failed to decrypt data packet' : 'handleEncryptedData error (${error.runtimeType})',
+          'Failed to decrypt data packet',
+        );
         return;
       }
+      failures.recovered(token, dp.participantIdentity, dp.encryptedPacket.keyIndex);
       final decryptedPacketPayload = lk_models.EncryptedPacketPayload.fromBuffer(decryptedData);
       final newDp = asDataPacket(decryptedPacketPayload);
 
@@ -1348,11 +1405,14 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
     if (_reconnectAttempts == 0) {
       _reconnectStart = DateTime.timestamp();
+      _reconnectSpan ??= telemetry?.reconnect(reason, reconnectReason);
     }
 
     if (_reconnectAttempts >= _reconnectCount) {
       logger.fine('reconnectAttempts exceeded, disconnecting...');
-      markClosed();
+      _reconnectSpan?.fail(const TelemetryErrorCode('reconnectAttemptsExceeded'));
+      _reconnectSpan = null;
+      markClosed(reason: DisconnectReason.reconnectAttemptsExceeded);
       await cleanUp();
 
       events.emit(
@@ -1415,6 +1475,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     final fullReconnect = fullReconnectOnNext;
     setFullReconnectOnNext(false);
     _attemptIsFullReconnect = fullReconnect;
+    _reconnectSpan?.attempt(full: fullReconnect);
 
     var succeeded = false;
     final abort = AbortToken();
@@ -1436,15 +1497,15 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         );
       }
 
-      if (fullReconnect) {
-        await restartConnection();
-      } else {
-        await _resumeConnection(reason, reconnectReason, abort);
-      }
+      await _reconnectSpan.run(
+        () => fullReconnect ? restartConnection() : _resumeConnection(reason, reconnectReason, abort),
+      );
       _clearPendingReconnect();
       _attemptingReconnect = false;
       _isReconnecting = false;
       succeeded = true;
+      _reconnectSpan?.end();
+      _reconnectSpan = null;
     } catch (error) {
       // certificate pinning failures are deterministic, retrying would only
       // repeat TLS handshakes against an untrusted endpoint
@@ -1467,16 +1528,19 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         unawaited(handleReconnect(ClientDisconnectReason.reconnectRetry));
       } else {
         logger.fine('attemptReconnect: disconnecting...');
-        markClosed();
+        _reconnectSpan?.fail(error);
+        _reconnectSpan = null;
+        final reason = error is CertificatePinningException
+            ? DisconnectReason.signalingConnectionFailure
+            : DisconnectReason.disconnected;
+        markClosed(reason: reason);
         // clean up before emitting, room's EngineDisconnectedEvent handler
         // drops the event while fullReconnectOnNext is still true and
         // cleanUp() is what resets it
         await cleanUp();
         events.emit(
           EngineDisconnectedEvent(
-            reason: error is CertificatePinningException
-                ? DisconnectReason.signalingConnectionFailure
-                : DisconnectReason.disconnected,
+            reason: reason,
           ),
         );
       }
@@ -1843,6 +1907,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
   void _setUpSignalListeners() => _signalListener
     ..on<SignalJoinResponseEvent>((event) async {
+      telemetry?.step(ConnectStep.joinRecv);
       // create peer connections
       _subscriberPrimary = event.response.subscriberPrimary;
       // Derive single PC mode from the actual signal path, not just the option.
@@ -1871,6 +1936,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
       if (publisher == null && subscriber == null) {
         await _createPeerConnections(rtcConfiguration);
+        telemetry?.step(ConnectStep.pcCreated);
       }
 
       if (_singlePCMode || !_subscriberPrimary || event.response.fastPublish) {
@@ -1936,6 +2002,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     })
     ..on<SignalConnectedEvent>((event) async {
       logger.fine('Signal connected');
+      telemetry?.step(ConnectStep.wsOpen);
       // The attempt counter is not reset here. A resume opens its socket before
       // the peer connections are restored, so a reset on socket connect would
       // let an attempt that fails afterwards start again from zero and never
@@ -1997,6 +2064,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         logger.fine('Created answer');
         logger.finer('sdp: ${answer.sdp}');
         signalClient.sendAnswer(answer, event.offerId);
+        telemetry?.step(ConnectStep.answerSent);
       } catch (_) {
         logger.severe('[$objectId] Failed to createAnswer()');
       }
@@ -2138,20 +2206,20 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   // Announce terminal closure before tearing down transports or event listeners.
   // A full reconnect also disposes transports, but must keep the engine open.
   @internal
-  void markClosed() {
+  void markClosed({DisconnectReason reason = DisconnectReason.clientInitiated}) {
     if (_isClosed) return;
     _isClosed = true;
     _attemptAbort?.abort(
       ConnectException('resumeConnection: engine closed', reason: ConnectionErrorReason.InternalError),
     );
     _sendStateChanged.complete();
-    events.emit(EngineClosingEvent());
+    events.emit(EngineClosingEvent(reason: reason));
   }
 
   Future<void> disconnect({
     DisconnectReason reason = DisconnectReason.clientInitiated,
   }) async {
-    markClosed();
+    markClosed(reason: reason);
     if (connectionState == ConnectionState.connected) {
       // Tell the server, then tear down locally without waiting for its Leave
       // echo, the same as the other SDKs. The echo is not guaranteed: media

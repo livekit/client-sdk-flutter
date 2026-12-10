@@ -28,6 +28,7 @@ import '../options.dart';
 import '../support/disposable.dart';
 import '../support/platform.dart';
 import '../support/reusable_completer.dart';
+import '../support/sdk_logger.dart';
 import '../types/other.dart';
 import '../utils.dart';
 
@@ -880,7 +881,11 @@ class Transport extends Disposable {
         }
         return;
       } catch (e) {
-        logger.warning('not able to set ${sd.type}, falling back to unmodified sdp error: $e, sdp: $munged ');
+        // The SDP carries ICE credentials and candidate addresses: the app's log only.
+        logger.warningWithDetails(
+          'not able to set munged ${sd.type}, falling back to unmodified sdp',
+          'not able to set ${sd.type}, falling back to unmodified sdp error: $e, sdp: $munged ',
+        );
         sd.sdp = originalSdp;
       }
     }
@@ -893,7 +898,7 @@ class Transport extends Disposable {
       }
     } catch (e) {
       // this error cannot always be caught.ght
-      logger.warning('unable to set ${sd.type}, error: $e, sdp: ${sd.sdp}');
+      logger.warningWithDetails('unable to set ${sd.type}', 'unable to set ${sd.type}, error: $e, sdp: ${sd.sdp}');
       rethrow;
     }
   }
