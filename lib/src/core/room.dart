@@ -151,7 +151,6 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
   }
 
   String? _regionUrl;
-  int _prepareGeneration = 0;
 
   // Agents
   final Map<String, DateTime> _transcriptionReceivedTimes = {};
@@ -285,22 +284,24 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       return;
     }
     logger.info('prepareConnection to $url');
-    final generation = ++_prepareGeneration;
+    final ticket = startSignalPrepare();
     try {
       if (isCloudUrl(Uri.parse(url)) && token != null) {
         _regionUrlProvider = RegionUrlProvider(token: token, url: url, networkOptions: roomOptions.networkOptions);
+        // the region of an earlier project must not outlive its provider
+        _regionUrl = null;
         final regionUrl = await _regionUrlProvider!.getNextBestRegionUrl();
-        // a later prepareConnection owns the region and the prepared connection
-        if (generation != _prepareGeneration) return;
+        // a prepareConnection that started later owns the prepared connection
+        if (!isLatestSignalPrepare(ticket)) return;
         // we will not replace the regionUrl if an attempt had already started
         // to avoid overriding regionUrl after a new connection attempt had started
         if (regionUrl != null && connectionState == ConnectionState.disconnected) {
           _regionUrl = regionUrl;
-          await prepareSignalConnection(Uri.parse(toHttpUrl(regionUrl)), roomOptions.networkOptions);
+          await prepareSignalConnection(Uri.parse(toHttpUrl(regionUrl)), roomOptions.networkOptions, ticket: ticket);
           logger.fine('prepared connection to ${regionUrl}');
         }
       } else {
-        await prepareSignalConnection(Uri.parse(toHttpUrl(url)), roomOptions.networkOptions);
+        await prepareSignalConnection(Uri.parse(toHttpUrl(url)), roomOptions.networkOptions, ticket: ticket);
       }
     } catch (e) {
       logger.warning('could not prepare connection: $e');

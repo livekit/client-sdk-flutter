@@ -46,11 +46,20 @@ typedef WebSocketConnector =
       NetworkOptions? networkOptions,
     });
 
-/// Opens the connection that the next signal socket to the same scheme, host
-/// and port takes, so that socket sends its upgrade without a TCP or TLS
-/// handshake. On web, it only warms the browser's caches.
-Future<void> prepareSignalConnection(Uri uri, NetworkOptions networkOptions) =>
-    lkPrepareConnection(uri, networkOptions);
+int _latestPrepare = 0;
+
+/// Starts a prepare. Of the prepares in this isolate, only the one that
+/// started last opens a connection.
+int startSignalPrepare() => ++_latestPrepare;
+
+bool isLatestSignalPrepare(int ticket) => ticket == _latestPrepare;
+
+/// Opens the TLS connection that the next signal socket to the same host and
+/// port takes, so that socket sends its upgrade without a TCP or TLS
+/// handshake. On web, and where the connection cannot be handed off, it only
+/// warms the DNS and TLS caches.
+Future<void> prepareSignalConnection(Uri uri, NetworkOptions networkOptions, {int? ticket}) =>
+    lkPrepareConnection(uri, networkOptions, ticket ?? startSignalPrepare());
 
 abstract class LiveKitWebSocket extends Disposable {
   void send(List<int> data);

@@ -31,109 +31,135 @@ import '../websocket.dart';
 @visibleForTesting
 Duration preparedConnectionLifetime = const Duration(seconds: 30);
 
-/// Opens the prepared connection: TCP, and TLS when [tls] is true.
+/// Opens the TCP connection under a prepared connection.
 @visibleForTesting
-Future<io.ConnectionTask<io.Socket>> Function(String host, int port, bool tls) openPreparedConnection = _open;
-
-Future<io.ConnectionTask<io.Socket>> _open(String host, int port, bool tls) =>
-    tls ? io.SecureSocket.startConnect(host, port) : io.Socket.startConnect(host, port);
+Future<io.ConnectionTask<io.Socket>> Function(String host, int port) openPreparedConnection = io.Socket.startConnect;
 
 bool _isTls(Uri uri) => uri.scheme == 'https' || uri.scheme == 'wss';
 
-int _portOf(Uri uri) => uri.hasPort ? uri.port : (_isTls(uri) ? 443 : 80);
+// Uri.port is 0 for wss without a port.
+int _portOf(Uri uri) => uri.hasPort ? uri.port : 443;
 
-String _connectionKey(Uri uri) => '${_isTls(uri) ? 'tls' : 'tcp'}:${uri.host.toLowerCase()}:${_portOf(uri)}';
+String _keyOf(Uri uri) => '${uri.host}:${_portOf(uri)}';
+
+// A connection that skips HttpClient's own dial must be one that HttpClient
+// would dial directly: TLS, no pinning, no proxy and no overrides.
+bool _canHandOff(Uri uri, NetworkOptions networkOptions) =>
+    _isTls(uri) &&
+    !(networkOptions.certificatePinning?.isEnabled ?? false) &&
+    io.HttpOverrides.current == null &&
+    io.IOOverrides.current == null &&
+    io.HttpClient.findProxyFromEnvironment(uri.replace(scheme: 'https')) == 'DIRECT';
 
 // One slot per isolate: a newer prepare discards the older one.
 _PreparedConnection? _prepared;
 
+// dart:io cannot abort a TLS handshake once TCP is up, so no prepare starts a
+// handshake while an earlier one is unfinished.
+bool _handshaking = false;
+
 class _PreparedConnection {
   final String key;
   final Stopwatch age = Stopwatch()..start();
+  final discarded = Completer<void>();
   Timer? expiry;
-  io.ConnectionTask<io.Socket>? opening;
   io.Socket? socket;
-  // The pending read. Set only once the connection is ready to be taken.
+  // The pending read. Set only once the connection can be taken.
   StreamSubscription<Uint8List>? read;
 
   _PreparedConnection(this.key);
 
   void discard() {
     if (identical(_prepared, this)) _prepared = null;
+    if (!discarded.isCompleted) discarded.complete();
     expiry?.cancel();
-    opening?.cancel();
     unawaited(read?.cancel());
     socket?.destroy();
   }
 }
 
 // Opens the TCP and TLS connection that the next signal socket to the same
-// scheme, host and port takes. Until then one read stays pending: any byte,
-// error or close discards the connection, so a socket never upgrades over a
-// connection that the server already wrote to.
-Future<void> lkPrepareConnection(Uri uri, NetworkOptions networkOptions) async {
+// host and port takes. Until then one read stays pending: any byte, error or
+// close discards the connection, so a socket never upgrades over a connection
+// that the server already wrote to.
+Future<void> lkPrepareConnection(Uri uri, NetworkOptions networkOptions, int ticket) async {
+  if (!isLatestSignalPrepare(ticket)) return;
   _prepared?.discard();
-  final tls = _isTls(uri);
-  final httpUri = uri.replace(scheme: tls ? 'https' : 'http');
-  if ((networkOptions.certificatePinning?.isEnabled ?? false) ||
-      io.HttpOverrides.current != null ||
-      io.HttpClient.findProxyFromEnvironment(httpUri) != 'DIRECT') {
-    // These connections are not handed off: warm DNS and TLS only.
-    await sdkHttpHead(httpUri, networkOptions: networkOptions);
+  if (!_canHandOff(uri, networkOptions)) {
+    // Not handed off: warm DNS and TLS only.
+    await sdkHttpHead(uri, networkOptions: networkOptions);
     return;
   }
-  final prepared = _prepared = _PreparedConnection(_connectionKey(uri));
+  if (_handshaking) return;
+  final prepared = _prepared = _PreparedConnection(_keyOf(uri));
   prepared.expiry = Timer(preparedConnectionLifetime, prepared.discard);
   try {
-    final opening = await openPreparedConnection(uri.host, _portOf(uri), tls);
-    prepared.opening = opening;
-    if (!identical(_prepared, prepared)) return opening.cancel();
-    final socket = await opening.socket;
-    prepared
-      ..opening = null
-      ..socket = socket;
-    if (!identical(_prepared, prepared)) return socket.destroy();
-    prepared.read = socket.listen(
-      (_) => prepared.discard(),
-      onError: (_) => prepared.discard(),
-      onDone: prepared.discard,
+    final opening = await openPreparedConnection(uri.host, _portOf(uri));
+    final tls = opening.socket.then((tcp) {
+      _handshaking = true;
+      return io.SecureSocket.secure(tcp, host: uri.host).whenComplete(() => _handshaking = false);
+    });
+    // Once discarded, cancel the TCP attempt and close a socket that still arrives.
+    unawaited(
+      prepared.discarded.future.then((_) {
+        opening.cancel();
+        return tls.then((socket) => socket.destroy(), onError: (_) {});
+      }),
     );
+    final socket = await Future.any([tls, prepared.discarded.future.then((_) => null)]);
+    if (socket == null || !identical(_prepared, prepared)) return;
+    prepared
+      ..socket = socket
+      ..read = socket.listen(
+        (_) => prepared.discard(),
+        onError: (_) => prepared.discard(),
+        onDone: prepared.discard,
+      );
   } catch (_) {
+    final current = identical(_prepared, prepared);
     prepared.discard();
-    rethrow;
+    if (current) rethrow;
   }
 }
 
-// Returns a client whose first connection is the prepared one, or null when
-// there is none for [uri]. The caller closes the client.
-io.HttpClient? _takePreparedClient(Uri uri, NetworkOptions networkOptions) {
+// The prepared connection for [uri], as a client whose first dial returns it.
+// The caller closes the client, then calls release, which closes the
+// connection when the client never took it.
+({io.HttpClient client, void Function() release})? _takePrepared(Uri uri, NetworkOptions networkOptions) {
   final prepared = _prepared;
-  if (prepared == null || prepared.key != _connectionKey(uri)) return null;
+  if (prepared == null || prepared.key != _keyOf(uri)) return null;
   final socket = prepared.socket;
   final read = prepared.read;
   if (socket == null ||
       read == null ||
       prepared.age.elapsed >= preparedConnectionLifetime ||
-      (networkOptions.certificatePinning?.isEnabled ?? false)) {
+      !_canHandOff(uri, networkOptions)) {
     prepared.discard();
     return null;
   }
+  final client = io.HttpClient()..userAgent = io.WebSocket.userAgent;
   _prepared = null;
   prepared.expiry?.cancel();
   final handedOff = _HandedOffSocket(socket, read);
   var taken = false;
-  return io.HttpClient()
-    ..userAgent = io.WebSocket.userAgent
-    ..connectionFactory = (url, proxyHost, proxyPort) {
-      if (!taken) {
-        taken = true;
-        return Future.value(io.ConnectionTask.fromSocket(Future<io.Socket>.value(handedOff), handedOff.destroy));
-      }
-      // A second request, such as a redirect, opens its own connection.
-      return proxyHost != null
-          ? io.Socket.startConnect(proxyHost, proxyPort!)
-          : _open(url.host, _portOf(url), _isTls(url));
-    };
+  client.connectionFactory = (url, proxyHost, proxyPort) {
+    if (!taken && proxyHost == null) {
+      taken = true;
+      // Later requests, such as a redirect, go through HttpClient's own checks.
+      client.connectionFactory = null;
+      return Future.value(io.ConnectionTask.fromSocket(Future<io.Socket>.value(handedOff), handedOff.destroy));
+    }
+    // HttpClient keeps this factory for the prepared host and port: dial as it does.
+    return proxyHost != null
+        ? io.Socket.startConnect(proxyHost, proxyPort!)
+        : io.SecureSocket.startConnect(url.host, url.port);
+  };
+  return (
+    client: client,
+    release: () {
+      if (!taken) handedOff.destroy();
+    },
+  );
 }
 
 // The prepared socket, with the bytes after the take routed from its pending read.
@@ -261,9 +287,8 @@ class LiveKitWebSocketIO extends LiveKitWebSocket {
     logger.fine('[WebSocketIO] Connecting(uri: ${uri.toString()})...');
     final resolvedNetworkOptions = networkOptions ?? const NetworkOptions();
     final useCustomClient = resolvedNetworkOptions.certificatePinning?.isEnabled ?? false;
-    final customClient =
-        _takePreparedClient(uri, resolvedNetworkOptions) ??
-        (useCustomClient ? createSdkIoHttpClient(resolvedNetworkOptions) : null);
+    final prepared = _takePrepared(uri, resolvedNetworkOptions);
+    final customClient = prepared?.client ?? (useCustomClient ? createSdkIoHttpClient(resolvedNetworkOptions) : null);
     try {
       final ws = await io.WebSocket.connect(uri.toString(), headers: headers, customClient: customClient);
       logger.fine('[WebSocketIO] Connected');
@@ -275,6 +300,7 @@ class LiveKitWebSocketIO extends LiveKitWebSocket {
       throw WebSocketException('Failed to connect', err);
     } finally {
       customClient?.close(force: true);
+      prepared?.release();
     }
   }
 }
