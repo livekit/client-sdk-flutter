@@ -232,7 +232,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
 
       // did publish
       await track.onPublish();
-      await track.processor?.onPublish(room);
+      _runProcessorOnPublish(track);
 
       final listener = track.createListener();
       listener.on((TrackEndedEvent event) async {
@@ -258,6 +258,25 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
       }
       rethrow;
     }
+  }
+
+  /// Runs [TrackProcessor.onPublish] after the track is published, without
+  /// holding [_publishRunner].
+  ///
+  /// The processor is third-party code and the track is already published and
+  /// live when it runs, so a slow one (a noise filter waiting on a server
+  /// round-trip) must not block the publish call, or every later publish,
+  /// unpublish and mute queued behind it.
+  void _runProcessorOnPublish(LocalTrack track) {
+    final processor = track.processor;
+    if (processor == null) return;
+    unawaited(() async {
+      try {
+        await processor.onPublish(room);
+      } catch (error, stackTrace) {
+        logger.warning('TrackProcessor.onPublish() failed: $error', error, stackTrace);
+      }
+    }());
   }
 
   /// Publish a [LocalVideoTrack] to the [Room].
@@ -537,7 +556,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
 
     // did publish
     await track.onPublish();
-    await track.processor?.onPublish(room);
+    _runProcessorOnPublish(track);
 
     final listener = track.createListener();
     listener.on((TrackEndedEvent event) async {
