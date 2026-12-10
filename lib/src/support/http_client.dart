@@ -68,7 +68,9 @@ Future<http.Response> _send(
 http.ClientException _maskAccessToken(http.ClientException error, Uri requestUri) {
   final uri = error.uri;
   final maskedUri = uri?.redactingAccessToken;
-  final message = requestUri.redactingAccessTokenIn(uri?.redactingAccessTokenIn(error.message) ?? error.message);
+  var message = error.message;
+  if (uri != null) message = uri.redactingAccessTokenIn(message);
+  if (uri != requestUri) message = requestUri.redactingAccessTokenIn(message);
   if (identical(maskedUri, uri) && message == error.message) return error;
   if (error is http.RequestAbortedException) return http.RequestAbortedException(maskedUri);
   return http.ClientException(message, maskedUri);
