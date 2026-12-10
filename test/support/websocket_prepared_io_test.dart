@@ -157,27 +157,21 @@ void main() {
     expect(server.firstBytes, [startsWith('GET /rtc ')]);
   });
 
-  test('the signal connect follows the current zone, not the zone of the cached WebSocket client', () async {
+  test('an unprepared connect still uses the WebSocket client that dart:io cached', () async {
     final server = await _SignalServer.start();
-    final cert = localhostCertificatePem;
-    final ports = (server.httpUri.toString(), server.wsUri.toString());
+    final wsUri = server.wsUri.toString();
 
-    final outcome = await Isolate.run(() async {
-      io.SecurityContext.defaultContext.setTrustedCertificatesBytes(ascii.encode(cert));
-      // dart:io builds and caches its WebSocket client under an override that trusts nothing.
+    // A fresh isolate: its default trust does not include the test certificate.
+    await Isolate.run<void>(() async {
       await io.HttpOverrides.runWithHttpOverrides(
-        () => io.WebSocket.connect(ports.$2).then((ws) => ws.close(), onError: (_) {}),
-        _TrustNothing(),
+        () async => (await io.WebSocket.connect(wsUri)).close(),
+        _TrustTestCertificate(),
       );
-      final fresh = await LiveKitWebSocket.connect(Uri.parse(ports.$2));
-      await fresh.dispose();
-      await prepareSignalConnection(Uri.parse(ports.$1), const NetworkOptions());
-      final prepared = await LiveKitWebSocket.connect(Uri.parse(ports.$2));
-      await prepared.dispose();
-      return 'both connected';
+      final ws = await LiveKitWebSocket.connect(Uri.parse(wsUri));
+      await ws.dispose();
     });
 
-    expect(outcome, 'both connected');
+    expect(server.requests, ['GET', 'GET']);
   });
 
   final earlyServerWrites = <String, void Function(io.Socket client)>{
@@ -276,12 +270,18 @@ void main() {
       ),
     );
 
+    final appUserAgent = io.WebSocket.userAgent;
+    io.WebSocket.userAgent = 'set by the app';
+    addTearDown(() => io.WebSocket.userAgent = appUserAgent);
+
     await prepareSignalConnection(server.httpUri, pinned);
     final ws = await LiveKitWebSocket.connect(server.wsUri, networkOptions: pinned);
     addTearDown(ws.dispose);
 
     expect(server.requests, ['HEAD', 'GET']);
     expect(server.connections, 2);
+    // as on main: the pinned client keeps HttpClient's own User-Agent
+    expect(server.userAgents.last, io.HttpClient().userAgent);
   });
 
   test('a prepare under HttpOverrides is not handed off', () async {
@@ -407,10 +407,11 @@ void main() {
   });
 }
 
-class _TrustNothing extends io.HttpOverrides {
+class _TrustTestCertificate extends io.HttpOverrides {
   @override
-  io.HttpClient createHttpClient(io.SecurityContext? context) =>
-      super.createHttpClient(io.SecurityContext(withTrustedRoots: false));
+  io.HttpClient createHttpClient(io.SecurityContext? context) => super.createHttpClient(
+    io.SecurityContext(withTrustedRoots: false)..setTrustedCertificatesBytes(ascii.encode(localhostCertificatePem)),
+  );
 }
 
 // A Room whose signal connects record their URL and fail.
@@ -449,6 +450,7 @@ class _SignalServer {
   final Future<void> Function() _closeFront;
   final io.HttpServer _back;
   final requests = <String>[];
+  final userAgents = <String?>[];
   final firstBytes = <String>[];
   final _messages = StreamController<List<int>>.broadcast();
   final _sockets = <io.Socket>[];
@@ -479,6 +481,7 @@ class _SignalServer {
     addTearDown(server.close);
     server._back.listen((request) async {
       server.requests.add(request.method);
+      server.userAgents.add(request.headers.value('user-agent'));
       if (request.method != 'GET') {
         await request.response.close();
       } else if (upgrade != null) {

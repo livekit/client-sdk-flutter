@@ -141,7 +141,7 @@ Future<void> lkPrepareConnection(Uri uri, NetworkOptions networkOptions, int tic
     prepared.discard();
     return null;
   }
-  final client = _signalHttpClient(networkOptions);
+  final client = io.HttpClient()..userAgent = io.WebSocket.userAgent;
   _prepared = null;
   prepared.expiry?.cancel();
   final handedOff = _HandedOffSocket(socket, read);
@@ -231,12 +231,6 @@ class _HandedOffSocket extends StreamView<Uint8List> implements io.Socket {
   void writeCharCode(int charCode) => _socket.writeCharCode(charCode);
 }
 
-// The signal socket's client, built in the current zone, so its proxy and
-// overrides are the ones the hand-off checks. The client that WebSocket.connect
-// caches keeps the zone it was first built in.
-io.HttpClient _signalHttpClient(NetworkOptions networkOptions) =>
-    createSdkIoHttpClient(networkOptions)..userAgent = io.WebSocket.userAgent;
-
 Future<LiveKitWebSocketIO> lkWebSocketConnect(
   Uri uri, {
   WebSocketEventHandlers? options,
@@ -296,8 +290,9 @@ class LiveKitWebSocketIO extends LiveKitWebSocket {
   }) async {
     logger.fine('[WebSocketIO] Connecting(uri: ${uri.toString()})...');
     final resolvedNetworkOptions = networkOptions ?? const NetworkOptions();
+    final useCustomClient = resolvedNetworkOptions.certificatePinning?.isEnabled ?? false;
     final prepared = _takePrepared(uri, resolvedNetworkOptions);
-    final customClient = prepared?.client ?? _signalHttpClient(resolvedNetworkOptions);
+    final customClient = prepared?.client ?? (useCustomClient ? createSdkIoHttpClient(resolvedNetworkOptions) : null);
     try {
       final ws = await io.WebSocket.connect(uri.toString(), headers: headers, customClient: customClient);
       logger.fine('[WebSocketIO] Connected');
@@ -308,7 +303,7 @@ class LiveKitWebSocketIO extends LiveKitWebSocket {
       logger.severe('[WebSocketIO] did throw $err');
       throw WebSocketException('Failed to connect', err);
     } finally {
-      customClient.close(force: true);
+      customClient?.close(force: prepared != null);
       prepared?.release();
     }
   }
