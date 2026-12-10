@@ -390,22 +390,10 @@ void main() {
       expect(dialed.first.host, 'a-region.livekit.cloud');
     });
 
-    test('a connect during a same-project refresh lookup uses the kept region', () async {
-      final dialed = <Uri>[];
-      final room = _recordingRoom(dialed);
-
-      await room.prepareConnection('wss://a.livekit.cloud', 'token');
-      final refresh = heldLookups['a'] = Completer<void>();
-      final prepare = room.prepareConnection('wss://a.livekit.cloud', 'token');
-      await room.connect('wss://a.livekit.cloud', 'token').then((_) {}, onError: (_) {});
-      refresh.complete();
-      await prepare;
-
-      expect(dialed.first.host, 'a-region.livekit.cloud');
-    });
-
     for (final (first, refresh) in [
+      ('wss://a.livekit.cloud', 'wss://a.livekit.cloud'),
       ('wss://a.livekit.cloud', 'wss://a.livekit.cloud/'),
+      ('wss://a.livekit.cloud/', 'wss://a.livekit.cloud//'),
       ('https://a.livekit.cloud', 'wss://a.livekit.cloud'),
     ]) {
       test('a connect during a refresh lookup spelled $refresh after $first uses the kept region', () async {
