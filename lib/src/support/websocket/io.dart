@@ -35,17 +35,16 @@ Duration preparedConnectionLifetime = const Duration(seconds: 30);
 @visibleForTesting
 Future<io.ConnectionTask<io.Socket>> Function(String host, int port) openPreparedConnection = io.Socket.startConnect;
 
-bool _isTls(Uri uri) => uri.scheme == 'https' || uri.scheme == 'wss';
-
 // Uri.port is 0 for wss without a port.
 int _portOf(Uri uri) => uri.hasPort ? uri.port : 443;
 
 String _keyOf(Uri uri) => '${uri.host}:${_portOf(uri)}';
 
-// A connection that skips HttpClient's own dial must be one that HttpClient
-// would dial directly: TLS, no pinning, no proxy and no overrides.
+// A connection that skips HttpClient's own dial must be one that an
+// HttpClient built in this zone would dial directly: TLS, no pinning, no proxy
+// and no overrides.
 bool _canHandOff(Uri uri, NetworkOptions networkOptions) =>
-    _isTls(uri) &&
+    (uri.scheme == 'https' || uri.scheme == 'wss') &&
     !(networkOptions.certificatePinning?.isEnabled ?? false) &&
     io.HttpOverrides.current == null &&
     io.IOOverrides.current == null &&
@@ -95,7 +94,12 @@ Future<void> lkPrepareConnection(Uri uri, NetworkOptions networkOptions, int tic
   prepared.expiry = Timer(preparedConnectionLifetime, prepared.discard);
   try {
     final opening = await openPreparedConnection(uri.host, _portOf(uri));
-    final tls = opening.socket.then((tcp) {
+    final tls = opening.socket.then<io.Socket?>((tcp) {
+      // Discarded, or another handshake started while TCP was opening.
+      if (!identical(_prepared, prepared) || _handshaking) {
+        tcp.destroy();
+        return null;
+      }
       _handshaking = true;
       return io.SecureSocket.secure(tcp, host: uri.host).whenComplete(() => _handshaking = false);
     });
@@ -103,11 +107,11 @@ Future<void> lkPrepareConnection(Uri uri, NetworkOptions networkOptions, int tic
     unawaited(
       prepared.discarded.future.then((_) {
         opening.cancel();
-        return tls.then((socket) => socket.destroy(), onError: (_) {});
+        return tls.then((socket) => socket?.destroy(), onError: (_) {});
       }),
     );
     final socket = await Future.any([tls, prepared.discarded.future.then((_) => null)]);
-    if (socket == null || !identical(_prepared, prepared)) return;
+    if (socket == null || !identical(_prepared, prepared)) return prepared.discard();
     prepared
       ..socket = socket
       ..read = socket.listen(
@@ -137,7 +141,7 @@ Future<void> lkPrepareConnection(Uri uri, NetworkOptions networkOptions, int tic
     prepared.discard();
     return null;
   }
-  final client = io.HttpClient()..userAgent = io.WebSocket.userAgent;
+  final client = _signalHttpClient(networkOptions);
   _prepared = null;
   prepared.expiry?.cancel();
   final handedOff = _HandedOffSocket(socket, read);
@@ -227,6 +231,12 @@ class _HandedOffSocket extends StreamView<Uint8List> implements io.Socket {
   void writeCharCode(int charCode) => _socket.writeCharCode(charCode);
 }
 
+// The signal socket's client, built in the current zone, so its proxy and
+// overrides are the ones the hand-off checks. The client that WebSocket.connect
+// caches keeps the zone it was first built in.
+io.HttpClient _signalHttpClient(NetworkOptions networkOptions) =>
+    createSdkIoHttpClient(networkOptions)..userAgent = io.WebSocket.userAgent;
+
 Future<LiveKitWebSocketIO> lkWebSocketConnect(
   Uri uri, {
   WebSocketEventHandlers? options,
@@ -286,9 +296,8 @@ class LiveKitWebSocketIO extends LiveKitWebSocket {
   }) async {
     logger.fine('[WebSocketIO] Connecting(uri: ${uri.toString()})...');
     final resolvedNetworkOptions = networkOptions ?? const NetworkOptions();
-    final useCustomClient = resolvedNetworkOptions.certificatePinning?.isEnabled ?? false;
     final prepared = _takePrepared(uri, resolvedNetworkOptions);
-    final customClient = prepared?.client ?? (useCustomClient ? createSdkIoHttpClient(resolvedNetworkOptions) : null);
+    final customClient = prepared?.client ?? _signalHttpClient(resolvedNetworkOptions);
     try {
       final ws = await io.WebSocket.connect(uri.toString(), headers: headers, customClient: customClient);
       logger.fine('[WebSocketIO] Connected');
@@ -299,7 +308,7 @@ class LiveKitWebSocketIO extends LiveKitWebSocket {
       logger.severe('[WebSocketIO] did throw $err');
       throw WebSocketException('Failed to connect', err);
     } finally {
-      customClient?.close(force: true);
+      customClient.close(force: true);
       prepared?.release();
     }
   }

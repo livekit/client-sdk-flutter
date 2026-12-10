@@ -15,6 +15,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' as io;
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -35,10 +36,10 @@ final _defaultOpener = openPreparedConnection;
 
 void main() {
   setUpAll(() => io.SecurityContext.defaultContext.setTrustedCertificatesBytes(ascii.encode(localhostCertificatePem)));
+  tearDown(() => openPreparedConnection = _defaultOpener);
 
   test('socket opens over the prepared connection', () async {
     final server = await _SignalServer.start();
-    addTearDown(server.close);
 
     await prepareSignalConnection(server.httpUri, _noOptions);
     await server.accepted(1);
@@ -61,7 +62,6 @@ void main() {
 
   test('a server message in the same read as the 101 is delivered once', () async {
     final server = await _SignalServer.start(upgrade: _upgradeAndSend([7, 8, 9]));
-    addTearDown(server.close);
     final received = <List<int>>[];
 
     await prepareSignalConnection(server.httpUri, _noOptions);
@@ -82,8 +82,6 @@ void main() {
   test('socket to another endpoint leaves the prepared connection', () async {
     final prepared = await _SignalServer.start();
     final other = await _SignalServer.start();
-    addTearDown(prepared.close);
-    addTearDown(other.close);
 
     await prepareSignalConnection(prepared.httpUri, _noOptions);
     final otherWs = await LiveKitWebSocket.connect(other.wsUri);
@@ -97,7 +95,6 @@ void main() {
 
   test('a second prepare closes the first connection', () async {
     final server = await _SignalServer.start();
-    addTearDown(server.close);
 
     await prepareSignalConnection(server.httpUri, _noOptions);
     await prepareSignalConnection(server.httpUri, _noOptions);
@@ -116,9 +113,7 @@ void main() {
       if (calls++ == 0) await hold.future;
       return io.Socket.startConnect(host, port);
     };
-    addTearDown(() => openPreparedConnection = _defaultOpener);
     final server = await _SignalServer.start();
-    addTearDown(server.close);
 
     final older = prepareSignalConnection(server.httpUri, _noOptions);
     await prepareSignalConnection(server.httpUri, _noOptions);
@@ -133,6 +128,58 @@ void main() {
     expect(server.connections, before);
   });
 
+  test('a TCP connection that opens after its prepare was discarded is closed before TLS', () async {
+    final peer = await io.ServerSocket.bind('127.0.0.1', 0);
+    addTearDown(peer.close);
+    final peerSaw = Completer<List<int>>();
+    peer.listen((socket) {
+      final bytes = <int>[];
+      socket.listen(bytes.addAll, onDone: () => peerSaw.complete(bytes));
+    });
+    final hold = Completer<void>();
+    var calls = 0;
+    openPreparedConnection = (host, port) async {
+      if (calls++ > 0) return _defaultOpener(host, port);
+      final opening = await io.Socket.startConnect('127.0.0.1', peer.port);
+      return io.ConnectionTask.fromSocket(opening.socket.then((s) => hold.future.then((_) => s)), opening.cancel);
+    };
+    final server = await _SignalServer.start();
+
+    final older = prepareSignalConnection(server.httpUri, _noOptions);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await prepareSignalConnection(server.httpUri, _noOptions);
+    hold.complete();
+    await older;
+
+    expect(await peerSaw.future.timeout(const Duration(seconds: 5)), isEmpty);
+    final ws = await LiveKitWebSocket.connect(server.wsUri);
+    addTearDown(ws.dispose);
+    expect(server.firstBytes, [startsWith('GET /rtc ')]);
+  });
+
+  test('the signal connect follows the current zone, not the zone of the cached WebSocket client', () async {
+    final server = await _SignalServer.start();
+    final cert = localhostCertificatePem;
+    final ports = (server.httpUri.toString(), server.wsUri.toString());
+
+    final outcome = await Isolate.run(() async {
+      io.SecurityContext.defaultContext.setTrustedCertificatesBytes(ascii.encode(cert));
+      // dart:io builds and caches its WebSocket client under an override that trusts nothing.
+      await io.HttpOverrides.runWithHttpOverrides(
+        () => io.WebSocket.connect(ports.$2).then((ws) => ws.close(), onError: (_) {}),
+        _TrustNothing(),
+      );
+      final fresh = await LiveKitWebSocket.connect(Uri.parse(ports.$2));
+      await fresh.dispose();
+      await prepareSignalConnection(Uri.parse(ports.$1), const NetworkOptions());
+      final prepared = await LiveKitWebSocket.connect(Uri.parse(ports.$2));
+      await prepared.dispose();
+      return 'both connected';
+    });
+
+    expect(outcome, 'both connected');
+  });
+
   final earlyServerWrites = <String, void Function(io.Socket client)>{
     'a close': (client) => client.destroy(),
     'one byte': (client) => client.add([0x78]),
@@ -142,7 +189,6 @@ void main() {
   earlyServerWrites.forEach((name, write) {
     test('$name before the take discards the prepared connection', () async {
       final server = await _SignalServer.start(onFirstAccept: write);
-      addTearDown(server.close);
 
       await prepareSignalConnection(server.httpUri, _noOptions);
       await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -158,7 +204,6 @@ void main() {
     preparedConnectionLifetime = const Duration(milliseconds: 50);
     addTearDown(() => preparedConnectionLifetime = const Duration(seconds: 30));
     final server = await _SignalServer.start();
-    addTearDown(server.close);
 
     await prepareSignalConnection(server.httpUri, _noOptions);
     await server.firstConnectionDone;
@@ -174,9 +219,7 @@ void main() {
       await hold.future;
       return io.Socket.startConnect(host, port);
     };
-    addTearDown(() => openPreparedConnection = _defaultOpener);
     final server = await _SignalServer.start();
-    addTearDown(server.close);
 
     final prepare = prepareSignalConnection(server.httpUri, _noOptions);
     final ws = await LiveKitWebSocket.connect(server.wsUri);
@@ -211,7 +254,6 @@ void main() {
 
   test('plain ws is not prepared', () async {
     final server = await _SignalServer.start(tls: false);
-    addTearDown(server.close);
 
     await prepareSignalConnection(server.httpUri, _noOptions);
     final ws = await LiveKitWebSocket.connect(server.wsUri);
@@ -223,7 +265,6 @@ void main() {
 
   test('certificate pinning skips the hand-off', () async {
     final server = await _SignalServer.start();
-    addTearDown(server.close);
     final pinned = NetworkOptions(
       certificatePinning: CertificatePinningOptions(
         rules: [
@@ -245,7 +286,6 @@ void main() {
 
   test('a prepare under HttpOverrides is not handed off', () async {
     final server = await _SignalServer.start();
-    addTearDown(server.close);
 
     await io.HttpOverrides.runZoned(() => prepareSignalConnection(server.httpUri, _noOptions));
     final ws = await LiveKitWebSocket.connect(server.wsUri);
@@ -257,7 +297,6 @@ void main() {
 
   test('a connect under IOOverrides does not take the prepared connection', () async {
     final server = await _SignalServer.start();
-    addTearDown(server.close);
 
     await prepareSignalConnection(server.httpUri, _noOptions);
     final ws = await io.IOOverrides.runZoned(() => LiveKitWebSocket.connect(server.wsUri));
@@ -272,7 +311,6 @@ void main() {
     final server = await _SignalServer.start(
       upgrade: (request) => request.response.redirect(Uri.parse('ftp://127.0.0.1/rtc')),
     );
-    addTearDown(server.close);
     Future<Object?> connectError() =>
         LiveKitWebSocket.connect(server.wsUri).then<Object?>((_) => null, onError: (Object e) => e);
 
@@ -297,7 +335,6 @@ void main() {
     final (upgrade, status) = failure;
     test('failure after the upgrade is sent is not retried: $name', () async {
       final server = await _SignalServer.start(upgrade: upgrade);
-      addTearDown(server.close);
 
       await prepareSignalConnection(server.httpUri, _noOptions);
       await server.accepted(1);
@@ -337,34 +374,26 @@ void main() {
         throw const io.SocketException('not opened in this test');
       };
     });
-    tearDown(() {
-      sdkHttpClientFactoryForTesting = null;
-      openPreparedConnection = _defaultOpener;
-    });
+    tearDown(() => sdkHttpClientFactoryForTesting = null);
 
-    test('a region lookup that ends after a newer prepare in another Room opens nothing', () async {
+    test('a region lookup that ends after a newer prepare in another Room keeps its region', () async {
       final olderLookup = heldLookups['a'] = Completer<void>();
+      final dialed = <Uri>[];
+      final roomA = _recordingRoom(dialed);
 
-      final older = Room().prepareConnection('wss://a.livekit.cloud', 'token');
+      final older = roomA.prepareConnection('wss://a.livekit.cloud', 'token');
       await Room().prepareConnection('wss://b.livekit.cloud', 'token');
       olderLookup.complete();
       await older;
+      await roomA.connect('wss://a.livekit.cloud', 'token').then((_) {}, onError: (_) {});
 
       expect(opened, ['b-region.livekit.cloud']);
+      expect(dialed.first.host, 'a-region.livekit.cloud');
     });
 
     test('a connect during a new project lookup does not use the old region', () async {
       final dialed = <Uri>[];
-      final room = Room(
-        engine: Engine(
-          connectOptions: const ConnectOptions(),
-          roomOptions: const RoomOptions(),
-          signalClient: SignalClient((uri, {options, headers, networkOptions}) async {
-            dialed.add(uri);
-            throw const WebSocketException('refused in this test');
-          }),
-        ),
-      );
+      final room = _recordingRoom(dialed);
 
       await room.prepareConnection('wss://a.livekit.cloud', 'token');
       final lookup = heldLookups['b'] = Completer<void>();
@@ -377,6 +406,24 @@ void main() {
     });
   });
 }
+
+class _TrustNothing extends io.HttpOverrides {
+  @override
+  io.HttpClient createHttpClient(io.SecurityContext? context) =>
+      super.createHttpClient(io.SecurityContext(withTrustedRoots: false));
+}
+
+// A Room whose signal connects record their URL and fail.
+Room _recordingRoom(List<Uri> dialed) => Room(
+  engine: Engine(
+    connectOptions: const ConnectOptions(),
+    roomOptions: const RoomOptions(),
+    signalClient: SignalClient((uri, {options, headers, networkOptions}) async {
+      dialed.add(uri);
+      throw const WebSocketException('refused in this test');
+    }),
+  ),
+);
 
 // Answers the upgrade and sends one binary message in the same write.
 Future<void> Function(io.HttpRequest) _upgradeAndSend(List<int> message) => (request) async {
@@ -429,6 +476,7 @@ class _SignalServer {
       (front, port, closeFront) = (socket, socket.port, socket.close);
     }
     final server = _SignalServer._(port, tls, closeFront, await io.HttpServer.bind('127.0.0.1', 0));
+    addTearDown(server.close);
     server._back.listen((request) async {
       server.requests.add(request.method);
       if (request.method != 'GET') {

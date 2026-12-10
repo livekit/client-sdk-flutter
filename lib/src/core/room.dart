@@ -271,10 +271,12 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
   /// - perform DNS resolution and pre-warm the DNS cache
   /// - establish TLS connection and cache TLS keys
   ///
-  /// On native platforms, the next [connect] to the same server within 30
-  /// seconds sends its signal upgrade over the connection opened here, without
-  /// a new TCP or TLS handshake. This is best effort: when the connection is
-  /// gone or the server differs, [connect] opens its own.
+  /// On native platforms, for an eligible `wss` server, the next [connect] to
+  /// the same server within 30 seconds sends its signal upgrade over the
+  /// connection opened here, without a new TCP or TLS handshake. A server is
+  /// eligible without certificate pinning, an HTTP proxy, or IO or HTTP
+  /// overrides. This is best effort: when the connection is gone or the server
+  /// differs, [connect] opens its own.
   ///
   /// With LiveKit Cloud, it will also determine the best edge data center for
   /// the current client to connect to if a token is provided.
@@ -287,12 +289,16 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     final ticket = startSignalPrepare();
     try {
       if (isCloudUrl(Uri.parse(url)) && token != null) {
-        _regionUrlProvider = RegionUrlProvider(token: token, url: url, networkOptions: roomOptions.networkOptions);
+        final provider = _regionUrlProvider = RegionUrlProvider(
+          token: token,
+          url: url,
+          networkOptions: roomOptions.networkOptions,
+        );
         // the region of an earlier project must not outlive its provider
         _regionUrl = null;
-        final regionUrl = await _regionUrlProvider!.getNextBestRegionUrl();
-        // a prepareConnection that started later owns the prepared connection
-        if (!isLatestSignalPrepare(ticket)) return;
+        final regionUrl = await provider.getNextBestRegionUrl();
+        // the Room moved on to another provider while this lookup ran
+        if (!identical(provider, _regionUrlProvider)) return;
         // we will not replace the regionUrl if an attempt had already started
         // to avoid overriding regionUrl after a new connection attempt had started
         if (regionUrl != null && connectionState == ConnectionState.disconnected) {
