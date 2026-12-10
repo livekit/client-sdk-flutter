@@ -112,13 +112,22 @@ void main() {
     return manager;
   }
 
-  List<(Level, String)> decryptLogs() => [
-    for (final r in records)
-      if (r.message.startsWith('handleEncryptedData error') || r.message.startsWith('Failed to decrypt data packet'))
-        (r.level, r.message),
-  ];
+  // Every null result produces the engine warning. A caught native error also produces
+  // the manager warning with the original detail. Only selected engine records are exported.
+  List<LogRecord> decryptLogs() {
+    final logs = records
+        .where((r) => r.message.startsWith('handleEncryptedData error') || r.message == 'Failed to decrypt data packet')
+        .toList();
+    expect(logs.map((r) => r.level), everyElement(Level.WARNING));
+    return logs;
+  }
 
-  test('a native decrypt that throws: one warning per run of failures, again after a packet decrypts', () async {
+  bool exported(LogRecord record) => record.zone?[telemetryLogBodyKey] is String;
+  List<bool> packetExports() =>
+      decryptLogs().where((r) => r.message == 'Failed to decrypt data packet').map(exported).toList();
+  List<LogRecord> nativeWarnings() => decryptLogs().where((r) => r.message.startsWith('handleEncryptedData')).toList();
+
+  test('a native decrypt that throws: one export per run of failures, again after a packet decrypts', () async {
     const sentinel = 'peer-native-text';
     var failing = true;
     const channel = MethodChannel('FlutterWebRTC.Method');
@@ -135,25 +144,44 @@ void main() {
     await manager.setup(container.room);
     container.engine.setE2eeManager(manager);
 
-    await receive([1, 2, 3, 4, 5]); // a burst: one warning, the rest at fine
+    await receive([1, 2, 3, 4, 5]); // a burst: one export, five app warnings at each call site
     failing = false;
     await receive([6, 7]); // recovery
     failing = true;
     await receive([8, 9]); // a new run warns again
 
-    final logs = decryptLogs();
-    expect(logs.map((l) => l.$1), [
-      Level.WARNING, Level.FINE, Level.FINE, Level.FINE, Level.FINE, // 1-5
-      Level.WARNING, Level.FINE, // 8-9
-    ]);
-    // The app keeps the native text; the manager reported it, so the engine adds nothing.
-    expect(logs.every((l) => l.$2.startsWith('handleEncryptedData error: ') && l.$2.contains(sentinel)), isTrue);
-    final warnings = records.where((r) => r.level == Level.WARNING && r.message.startsWith('handleEncryptedData'));
-    expect(warnings.map((r) => r.zone?[telemetryLogBodyKey]).toSet(), {'handleEncryptedData error (_Exception)'});
+    expect(packetExports(), [true, false, false, false, false, true, false]);
+    final native = nativeWarnings();
+    expect(native, hasLength(7));
+    expect(
+      native.every((r) => r.message.startsWith('handleEncryptedData error: ') && r.message.contains(sentinel)),
+      isTrue,
+    );
+    expect(native.where(exported), isEmpty);
+    expect(decryptLogs().where(exported).map((r) => r.zone?[telemetryLogBodyKey]).toSet(), {
+      'handleEncryptedData error (_Exception)',
+    });
     expect(delivered, hasLength(2), reason: 'the packets that decrypt are delivered');
   });
 
-  test('a manager that returns null without an error: the engine warns once per run of failures', () async {
+  test('a direct manager call keeps its warning and only exports the error type', () async {
+    final manager = await sdkManager({('private-peer', 0)});
+    expect(
+      await manager.handleEncryptedData(
+        data: Uint8List(1),
+        iv: Uint8List(12),
+        participantIdentity: 'private-peer',
+        keyIndex: 0,
+      ),
+      isNull,
+    );
+    final warning = nativeWarnings().single;
+    expect(warning.message, contains('native private-peer key 0'));
+    expect(warning.zone?[telemetryLogBodyKey], 'handleEncryptedData error (_Exception)');
+    expect(packetExports(), isEmpty);
+  });
+
+  test('a manager that returns null without an error: the engine exports once per run of failures', () async {
     final manager = NullingE2EEManager();
     await manager.setup(container.room);
     container.engine.setE2eeManager(manager);
@@ -164,14 +192,8 @@ void main() {
     manager.failing = true;
     await receive([6, 7]);
 
-    expect(decryptLogs(), [
-      (Level.WARNING, 'Failed to decrypt data packet'),
-      (Level.FINE, 'Failed to decrypt data packet'),
-      (Level.FINE, 'Failed to decrypt data packet'),
-      (Level.FINE, 'Failed to decrypt data packet'),
-      (Level.WARNING, 'Failed to decrypt data packet'),
-      (Level.FINE, 'Failed to decrypt data packet'),
-    ]);
+    expect(packetExports(), [true, false, false, false, true, false]);
+    expect(nativeWarnings(), isEmpty);
     expect(delivered, hasLength(1));
   });
 
@@ -186,19 +208,16 @@ void main() {
     failing.add(('B', 0));
     await receiveFrom([('B', 0, 9)]); // B's key 0 run ended, so it warns again
 
-    // The app's log keeps the native text of each failure; the engine adds nothing.
-    final logs = [for (final (level, message) in decryptLogs()) (level, RegExp('native . key .').stringMatch(message))];
-    expect(logs, [
-      (Level.WARNING, 'native A key 0'),
-      (Level.WARNING, 'native B key 0'),
-      (Level.WARNING, 'native B key 1'),
-      (Level.FINE, 'native A key 0'),
-      (Level.FINE, 'native A key 0'),
-      (Level.FINE, 'native B key 1'),
-      (Level.WARNING, 'native B key 0'),
+    expect(packetExports(), [true, true, true, false, false, false, true]);
+    expect(nativeWarnings().map((r) => RegExp('native . key .').stringMatch(r.message)), [
+      'native A key 0',
+      'native B key 0',
+      'native B key 1',
+      'native A key 0',
+      'native A key 0',
+      'native B key 1',
+      'native B key 0',
     ]);
-    final warnings = records.where((r) => r.level == Level.WARNING && r.message.startsWith('handleEncryptedData'));
-    expect(warnings.map((r) => r.zone?[telemetryLogBodyKey]).toSet(), {'handleEncryptedData error (_Exception)'});
     expect(delivered, hasLength(2));
   });
 
@@ -212,12 +231,12 @@ void main() {
     container.engine.setE2eeManager(nulling); // a new manager: its first failures warn
     await receiveFrom([('A', 0, 7), ('B', 0, 8), ('A', 0, 9)]);
 
-    expect(decryptLogs().map((l) => l.$1), [
-      Level.WARNING, Level.WARNING, Level.FINE, Level.WARNING, Level.FINE, // A, B, A, B key 1, B
-      Level.FINE, // A, same manager
-      Level.WARNING, Level.WARNING, Level.FINE, // A, B, A after the replacement
+    expect(packetExports(), [
+      true, true, false, true, false, // A, B, A, B key 1, B
+      false, // A, same manager
+      true, true, false, // A, B, A after the replacement
     ]);
-    expect(decryptLogs().every((l) => l.$2 == 'Failed to decrypt data packet'), isTrue);
+    expect(nativeWarnings(), isEmpty);
   });
 
   test('replacing a custom manager with the SDK manager warns on its first failure', () async {
@@ -226,12 +245,8 @@ void main() {
     await sdkManager({('remote', 0)});
     await receive([3, 4]);
 
-    expect(decryptLogs().map((l) => (l.$1, l.$2.split(':').first)), [
-      (Level.WARNING, 'Failed to decrypt data packet'),
-      (Level.FINE, 'Failed to decrypt data packet'),
-      (Level.WARNING, 'handleEncryptedData error'),
-      (Level.FINE, 'handleEncryptedData error'),
-    ]);
+    expect(packetExports(), [true, false, true, false]);
+    expect(nativeWarnings(), hasLength(2));
   });
 
   for (final custom in [false, true]) {
@@ -243,7 +258,7 @@ void main() {
       await container.simulateRemoteParticipantJoin('remote');
       await receive([3]);
 
-      expect(decryptLogs().map((l) => l.$1), [Level.WARNING, Level.FINE, Level.WARNING]);
+      expect(packetExports(), [true, false, true]);
     });
   }
 
@@ -256,7 +271,7 @@ void main() {
     expect(container.engine.e2eeManager, same(manager));
     await receive([3]);
 
-    expect(decryptLogs().map((l) => l.$1), [Level.WARNING, Level.FINE, Level.WARNING]);
+    expect(packetExports(), [true, false, true]);
   });
 
   /// Waits until the SDK opens a new signal socket after [previous].
@@ -283,7 +298,7 @@ void main() {
     await container.simulateRemoteParticipantJoin('remote', sid: 'second');
     await receive([3]);
 
-    expect(decryptLogs().map((l) => l.$1), [Level.WARNING, Level.FINE, Level.WARNING]);
+    expect(packetExports(), [true, false, true]);
   });
 
   test('a quick resume keeps the runs', () async {
@@ -298,7 +313,7 @@ void main() {
     await resumed;
     await receive([2]);
 
-    expect(decryptLogs().map((l) => l.$1), [Level.WARNING, Level.FINE]);
+    expect(packetExports(), [true, false]);
   });
 
   test('a failure that completes after its peer left does not hide the returning peer\'s first failure', () async {
@@ -323,9 +338,8 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 10));
     await receive([2, 3]);
 
-    final logs = decryptLogs();
-    expect(logs.map((l) => l.$1), [Level.WARNING, Level.WARNING, Level.FINE]);
-    expect(logs.map((l) => RegExp(r'native call \d').stringMatch(l.$2)), [
+    expect(packetExports(), [true, true, false]);
+    expect(nativeWarnings().map((r) => RegExp(r'native call \d').stringMatch(r.message)), [
       'native call 1',
       'native call 2',
       'native call 3',
@@ -365,7 +379,7 @@ void main() {
     await inFlightWhileBystanderLeaves(1, decrypts: true);
     await inFlightWhileBystanderLeaves(2, decrypts: false);
 
-    expect(decryptLogs().map((l) => l.$1), [Level.WARNING, Level.FINE, Level.FINE, Level.WARNING, Level.FINE]);
+    expect(packetExports(), [true, false, false, true, false]);
     expect(delivered, hasLength(1));
   });
 
@@ -382,10 +396,10 @@ void main() {
     log.failed(survivor[1], 'survivor', 0, 'body', 'second');
 
     expect(log.pendingSenders, 0);
-    expect(records.where((r) => {'late', 'first', 'second'}.contains(r.message)).map((r) => (r.level, r.message)), [
-      (Level.WARNING, 'late'),
-      (Level.WARNING, 'first'),
-      (Level.FINE, 'second'),
+    expect(records.where((r) => {'late', 'first', 'second'}.contains(r.message)).map((r) => (exported(r), r.message)), [
+      (true, 'late'),
+      (true, 'first'),
+      (false, 'second'),
     ]);
   });
 
@@ -406,13 +420,13 @@ void main() {
     expect(
       records
           .where((r) => r.message.startsWith('late') || r.message.startsWith('fresh'))
-          .map((r) => (r.level, r.message)),
+          .map((r) => (exported(r), r.message)),
       [
         for (final departure in [0, 1]) ...[
-          (Level.WARNING, 'late $departure'),
-          (Level.FINE, 'late $departure'),
-          (Level.FINE, 'late $departure'),
-          (Level.WARNING, 'fresh $departure'),
+          (true, 'late $departure'),
+          (false, 'late $departure'),
+          (false, 'late $departure'),
+          (true, 'fresh $departure'),
         ],
       ],
     );
@@ -427,9 +441,9 @@ void main() {
     }
     log.failed(log.started('leaver'), 'leaver', 0, 'body', 'fresh');
 
-    final late = records.where((r) => r.message == 'late').map((r) => r.level);
-    expect(late, [...List.filled(DecryptFailureLog.maxFailing, Level.WARNING), Level.FINE]);
-    expect(records.where((r) => r.message == 'fresh').map((r) => r.level), [Level.WARNING]);
+    final late = records.where((r) => r.message == 'late').map(exported);
+    expect(late, [...List.filled(DecryptFailureLog.maxFailing, true), false]);
+    expect(records.where((r) => r.message == 'fresh').map(exported), [true]);
     expect(log.pendingSenders, 0);
   });
 
@@ -461,14 +475,10 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
 
-      List<Level> levelsOf(String peer) => [
-        for (final (level, message) in decryptLogs())
-          if (message.contains('native $peer')) level,
-      ];
-      expect(levelsOf('leaver'), [
-        for (var departure = 0; departure < 3; departure++) ...[Level.WARNING, ...List.filled(7, Level.FINE)],
-      ]);
-      expect(levelsOf('stayer'), [Level.WARNING, Level.FINE, Level.FINE]);
+      expect(nativeWarnings().where((r) => r.message.contains('native leaver')), hasLength(24));
+      expect(nativeWarnings().where((r) => r.message.contains('native stayer')), hasLength(3));
+      expect(packetExports(), hasLength(27));
+      expect(packetExports().where((send) => send), hasLength(4));
       expect(container.engine.decryptFailures.pendingSenders, 0);
     },
   );
@@ -503,7 +513,7 @@ void main() {
     old.result.complete(null);
     await receive([2]);
 
-    expect(decryptLogs().map((l) => l.$1), [Level.WARNING, Level.WARNING]);
+    expect(packetExports(), [true, true]);
   });
 
   test('more failing pairs than the log tracks: one notice, no eviction churn', () async {
@@ -514,13 +524,11 @@ void main() {
         for (final (peer, key) in pairs) (peer, key, round),
     ]);
 
-    final warnings = records.where((r) => r.level >= Level.WARNING).toList();
+    final warnings = decryptLogs().where(exported);
     expect(warnings, hasLength(DecryptFailureLog.maxFailing + 1));
-    expect(warnings.where((r) => r.message.contains('native peer-0 key 0')), hasLength(1), reason: 'not evicted');
-    final notice = warnings.last;
-    expect(notice.message, contains('native peer-${DecryptFailureLog.maxFailing} key 0'));
-    expect(notice.zone?[telemetryLogBodyKey], 'Data packet decrypt failures from more than 64 senders and keys');
-    expect(decryptLogs(), hasLength(pairs.length * 5), reason: 'every failure keeps its local record');
+    expect(warnings.last.zone?[telemetryLogBodyKey], 'Data packet decrypt failures from more than 64 senders and keys');
+    expect(nativeWarnings(), hasLength(pairs.length * 5));
+    expect(packetExports(), hasLength(pairs.length * 5));
   });
 }
 

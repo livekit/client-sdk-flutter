@@ -24,7 +24,7 @@ import '../mock/datachannel_mock.dart';
 import '../mock/e2e_container.dart';
 
 void main() {
-  test('the server\'s _data_track channel logs at fine, any other unknown label warns', () async {
+  test('unsupported and unknown channels keep their app warnings; only unknown labels are exported', () async {
     hierarchicalLoggingEnabled = true;
     final level = logger.level;
     logger.level = Level.ALL;
@@ -37,13 +37,17 @@ void main() {
     await container.connectRoom(singlePeerConnection: false); // the server opens channels on the subscriber
     records.clear(); // the labels the connect opened
 
+    container.engine.subscriber!.pc.onDataChannel!(MockDataChannel(76, '_reliable'));
+    container.engine.subscriber!.pc.onDataChannel!(MockDataChannel(77, '_lossy'));
     container.engine.subscriber!.pc.onDataChannel!(MockDataChannel(78, '_data_track'));
     container.engine.subscriber!.pc.onDataChannel!(MockDataChannel(79, 'remote-label'));
     await Future<void>.delayed(const Duration(milliseconds: 100));
 
     final labels = records.where((r) => r.message.contains('DC label')).toList();
     expect(labels.map((r) => (r.level, r.message)), [
-      (Level.FINE, 'Ignoring DC label: _data_track'),
+      (Level.FINE, 'Server opened DC label: _reliable'),
+      (Level.FINE, 'Server opened DC label: _lossy'),
+      (Level.WARNING, 'Unknown DC label: _data_track'),
       (Level.WARNING, 'Unknown DC label: remote-label'),
     ]);
     expect(labels.last.zone?[telemetryLogBodyKey], 'Unknown DC label');

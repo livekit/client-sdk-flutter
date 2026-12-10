@@ -1180,7 +1180,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         break;
       case _dataTrackDCLabel:
         // The server opens this channel for data tracks, which this SDK does not support yet.
-        logger.fine('Ignoring DC label: ${dc.label}');
+        logger.warningForApp('Unknown DC label: ${dc.label}');
         break;
       default:
         // The label comes from the remote peer: telemetry gets a fixed body.
@@ -1242,7 +1242,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
           dp.participantIdentity,
           dp.encryptedPacket.keyIndex,
           error == null ? 'Failed to decrypt data packet' : 'handleEncryptedData error (${error.runtimeType})',
-          error == null ? 'Failed to decrypt data packet' : 'handleEncryptedData error: $error',
+          'Failed to decrypt data packet',
         );
         return;
       }

@@ -24,13 +24,14 @@ import 'package:livekit_client/src/audio/audio_frame_capture.dart';
 import 'package:livekit_client/src/audio/audio_frame_capture_native.dart';
 import 'package:livekit_client/src/logger.dart';
 import 'package:livekit_client/src/support/native.dart';
+import 'package:livekit_client/src/support/sdk_logger.dart' show telemetryLogBodyKey;
 import '../mock/media_stream_mock.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
-  test('a malformed frame stream warns once per episode', () async {
+  test('a malformed frame stream warns for every parse failure', () async {
     messenger.setMockMethodCallHandler(Native.channel, (call) async => true);
     addTearDown(() => messenger.setMockMethodCallHandler(Native.channel, null));
     final events = [
@@ -80,8 +81,8 @@ void main() {
         '[AudioFrameCapture] Error parsing native event',
       ),
     );
-    expect(parsing.where((r) => r.level == Level.WARNING), hasLength(1));
-    expect(parsing.where((r) => r.level == Level.FINE), hasLength(4));
+    expect(parsing.map((r) => r.level), List.filled(5, Level.WARNING));
+    expect(parsing.first.message, isNot(contains('repeats')));
     expect(frames, hasLength(1), reason: 'a good frame still arrives');
     await capture.stop();
   });
@@ -113,8 +114,8 @@ void main() {
       addTearDown(listening.cancel);
     });
 
-    /// Feeds [events] to a new capture and returns the levels of its parse failure logs.
-    Future<List<String>> levels(List<Map<String, Object>> events) async {
+    /// Feeds [events] to a new capture and returns which parse warnings are marked for export.
+    Future<List<bool>> exports(List<Map<String, Object>> events) async {
       final id = 'episodes-${renderer++}';
       final channel = EventChannel('io.livekit.audio.renderer/channel-$id');
       messenger.setMockStreamHandler(
@@ -146,13 +147,9 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 10));
       expect(frames, expected, reason: 'every good frame is delivered');
       await capture.stop();
-      return [
-        for (final r in records)
-          if (r.message.startsWith(
-            '[AudioFrameCapture] Error parsing native event',
-          ))
-            r.level.name,
-      ];
+      final failures = records.where((r) => r.message.startsWith('[AudioFrameCapture] Error parsing native event'));
+      expect(failures.map((r) => r.level), everyElement(Level.WARNING));
+      return [for (final r in failures) r.zone?[telemetryLogBodyKey] is String];
     }
 
     List<Map<String, Object>> goods(int n) => List.filled(n, good);
@@ -160,11 +157,11 @@ void main() {
     test(
       'healthy frames before the first failure do not delay its warning',
       () async {
-        expect(await levels([...goods(50), badRate(0)]), ['WARNING']);
+        expect(await exports([...goods(50), badRate(0)]), [true]);
         // A long healthy start does not raise the bar for the next episode.
-        expect(await levels([...goods(5000), badRate(0), ...goods(recovery), noData]), ['WARNING', 'WARNING']);
+        expect(await exports([...goods(5000), badRate(0), ...goods(recovery), noData]), [true, true]);
         expect(
-          await levels([
+          await exports([
             ...goods(50),
             badRate(0),
             ...goods(50),
@@ -172,7 +169,7 @@ void main() {
             ...goods(50),
             noData,
           ]),
-          ['WARNING', 'FINE', 'FINE'],
+          [true, false, false],
         );
       },
     );
@@ -181,7 +178,7 @@ void main() {
       final events = [
         for (var i = 0; i < 10; i++) ...[...goods(5000), badRate(i)],
       ];
-      expect(await levels(events), List.filled(10, 'WARNING'));
+      expect(await exports(events), List.filled(10, true));
     });
 
     test('every episode needs the same recovery, however many came before', () async {
@@ -189,7 +186,7 @@ void main() {
         badRate(0),
         for (var i = 1; i <= 10; i++) ...[...goods(recovery), badRate(i)],
       ];
-      expect(await levels(events), List.filled(11, 'WARNING'));
+      expect(await exports(events), List.filled(11, true));
     });
 
     test('an episode ends after exactly the recovery frames', () async {
@@ -200,30 +197,30 @@ void main() {
         ...goods(recovery),
         noData,
       ];
-      final logged = await levels(events);
-      expect(logged, ['WARNING', 'FINE', 'WARNING']);
+      final logged = await exports(events);
+      expect(logged, [true, false, true]);
       expect(
         records.where((r) => r.level == Level.WARNING).last.message,
         contains("type 'Null'"),
       );
     });
 
-    test('sustained and alternating failures warn once', () async {
-      expect(await levels([for (var i = 0; i < 2000; i++) badRate(i)]), [
-        'WARNING',
-        ...List.filled(1999, 'FINE'),
+    test('sustained and alternating failures export once', () async {
+      expect(await exports([for (var i = 0; i < 2000; i++) badRate(i)]), [
+        true,
+        ...List.filled(1999, false),
       ]);
       expect(
-        await levels([
+        await exports([
           for (var i = 0; i < 1000; i++) ...[badRate(i), good],
         ]),
-        ['WARNING', ...List.filled(999, 'FINE')],
+        [true, ...List.filled(999, false)],
       );
       expect(
-        await levels([
+        await exports([
           for (var i = 0; i < 20; i++) ...[badRate(i), ...goods(recovery - 1)],
         ]),
-        ['WARNING', ...List.filled(19, 'FINE')],
+        [true, ...List.filled(19, false)],
       );
     });
   });

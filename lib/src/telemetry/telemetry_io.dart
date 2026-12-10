@@ -343,6 +343,7 @@ class _LogCapture implements _Instrument {
     // Errors are dropped silently, never logged: this runs inside a log call or the logger's own
     // delivery, which a record logged from here would re-enter.
     try {
+      if (record.zone?[telemetryLogBodyKey] == appOnlyLogBody) return;
       if (_optedOut()) return; // an opt-out in another isolate: stops capture here too
       _capture(record);
     } catch (_) {}

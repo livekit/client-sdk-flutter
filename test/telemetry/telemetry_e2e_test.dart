@@ -34,7 +34,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart' show MockClient;
-import 'package:logging/logging.dart' show Level, LogRecord;
+import 'package:logging/logging.dart' show Level, Logger, LogRecord;
 
 import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/audio/audio_frame_capture_native.dart';
@@ -47,6 +47,7 @@ import 'package:livekit_client/src/support/disposable.dart';
 import 'package:livekit_client/src/support/http_client.dart' show sdkHttpClientFactoryForTesting;
 import 'package:livekit_client/src/support/native.dart';
 import 'package:livekit_client/src/support/websocket/io.dart';
+import 'package:livekit_client/src/telemetry/telemetry.dart' show RoomTelemetryZone;
 import 'package:livekit_client/src/telemetry/telemetry_io.dart' show exportTimeout, sendExport, storageDirectory;
 import 'package:livekit_client/src/types/internal.dart';
 import '../core/signal_client_test.dart';
@@ -472,6 +473,15 @@ Future<void> main() async {
     await receiveEncrypted(1);
     decryptFails = true;
     await receiveEncrypted(3);
+    // A caller's scoped callback with app logging off: two failures still export one warning
+    // in the call, while neither the private native detail nor the generic packet warning leaks.
+    final previousLevel = Logger.root.level;
+    try {
+      Logger.root.level = Level.OFF;
+      await crypto.room.telemetry.runInCall(() => receiveEncrypted(2, peer: 'scoped-$marker'));
+    } finally {
+      Logger.root.level = previousLevel;
+    }
     final nulling = NullingE2EEManager();
     await nulling.setup(crypto.room);
     crypto.engine.setE2eeManager(nulling);
@@ -516,7 +526,7 @@ Future<void> main() async {
     await crypto.dispose();
     await expectLater(LiveKitWebSocketIO.connect(Uri.parse('ws://127.0.0.1:1/after-burst')), throwsA(anything));
 
-    // Malformed native audio frames: one warning per episode, the repeats at fine. A stream that
+    // Malformed native audio frames: one exported warning per episode. A stream that
     // recovers warns again; failures between good frames do not start a new episode.
     const audioChannel = EventChannel('io.livekit.audio.renderer/channel-e2e');
     final goodFrame = {'sampleRate': 48000, 'channels': 1, 'data': Uint8List(4), 'commonFormat': 'int16'};
@@ -706,9 +716,11 @@ Future<void> main() async {
     // Fixed bodies, with the error's runtime type where there is one.
     final mine = otlp.logs.where((l) => ours.contains(l.traceId)).map((l) => l.body ?? '').toList();
     expect(mine.where((b) => b == 'Unknown DC label'), hasLength(dualPC ? 1 : 0));
-    // `_data_track` is not a failure: below the app's default level, and not exported
-    // (test/core/data_channel_label_test.dart checks its fine record).
-    expect(appLog.where((r) => r.message.contains('_data_track')), isEmpty);
+    // A normal server channel the SDK ignores still has its historical local diagnostic.
+    expect(
+      appLog.where((r) => r.message == 'Unknown DC label: _data_track').map((r) => r.level),
+      dualPC ? [Level.WARNING] : isEmpty,
+    );
     expect(exported.contains('_data_track'), isFalse);
     expect(mine.where((b) => b.startsWith('could not connect (')), hasLength(1));
     expect(mine.where((b) => b.startsWith('could not prepare connection (')), hasLength(1));
@@ -735,18 +747,18 @@ Future<void> main() async {
     if (dualPC) sameLevel('Unknown DC label', labelSentinel, Level.WARNING);
     sameLevel('error during dispose', disposeSentinel, Level.WARNING);
     sameLevel('handleEncryptedData error (', decryptSentinel, Level.WARNING);
-    // The app's log, at its default level, sees the warnings: one per run, with the native text.
+    // The app's log, at its default level, sees every caught native error and every packet that returned null.
     final decryptWarnings = appLog.where((r) => r.message.startsWith('handleEncryptedData error')).toList();
-    expect(decryptWarnings.map((r) => r.level), [Level.WARNING, Level.WARNING, Level.WARNING]);
+    expect(decryptWarnings.map((r) => r.level), List.filled(9, Level.WARNING));
     expect(decryptWarnings.every((r) => r.message.contains(decryptSentinel)), isTrue);
     expect(
       appLog.where((r) => r.message == 'Failed to decrypt data packet').map((r) => r.level),
-      List.filled(2 + DecryptFailureLog.maxFailing + departures + 1, Level.WARNING),
+      List.filled(9 + 6 + 5 * (DecryptFailureLog.maxFailing + 1) + 9 * departures, Level.WARNING),
     );
-    // Audio parse failures: two episodes, two warnings in the app's log and in the export.
+    // Audio parse failures: 14 bad frames across two exported episodes.
     expect(
       appLog.where((r) => r.message.startsWith('[AudioFrameCapture] Error parsing native event')).map((r) => r.level),
-      [Level.WARNING, Level.WARNING],
+      List.filled(14, Level.WARNING),
     );
     expect(
       otlp.logs
@@ -754,13 +766,25 @@ Future<void> main() async {
           .map((l) => (l.traceId, l.severity, l.attributes['lk.log.source'], l.body)),
       List.filled(2, (processTrace, 13, 'sdk', '[AudioFrameCapture] Error parsing native event')),
     );
-    // Decrypt failures: one warning per run of failures in the export too. Like every data channel
-    // callback of this story (`Unknown DC label`), they are filed under the process trace.
+    // The scoped callback exports under its call even with app logging off. Ordinary mock
+    // data channel callbacks run in the process scope, just like the unknown label callback.
     final decryptTrace = processTrace;
-    expect(decryptTrace, isNot(otlp.logs.singleWhere((l) => marked(l, 'decrypt')).traceId));
+    final cryptoTrace = otlp.logs.singleWhere((l) => marked(l, 'decrypt')).traceId;
+    expect(decryptTrace, isNot(cryptoTrace));
+    final decryptRows = otlp.logs.where(
+      (l) => l.body == 'Failed to decrypt data packet' || (l.body ?? '').startsWith('handleEncryptedData'),
+    );
     expect(
-      otlp.logs
-          .where((l) => l.body == 'Failed to decrypt data packet' || (l.body ?? '').startsWith('handleEncryptedData'))
+      decryptRows
+          .where((l) => l.traceId != decryptTrace)
+          .map((l) => (l.traceId, l.severity, l.attributes['lk.log.source'], l.body)),
+      [
+        (cryptoTrace, 13, 'sdk', 'handleEncryptedData error (_Exception)'),
+      ],
+    );
+    expect(
+      decryptRows
+          .where((l) => l.traceId == decryptTrace)
           .map((l) => (l.traceId, l.severity, l.attributes['lk.log.source'], l.body)),
       [
         (decryptTrace, 13, 'sdk', 'handleEncryptedData error (_Exception)'),

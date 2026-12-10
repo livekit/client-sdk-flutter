@@ -21,24 +21,23 @@ import '../logger.dart';
 import '../support/sdk_logger.dart';
 import 'e2ee_manager.dart';
 
-/// Logs data packet decrypt failures per sender and key index: the first failure of a run warns,
-/// the rest log at fine until a packet from that sender and key decrypts or the sender leaves. One
+/// Exports the first decrypt warning per sender and key index, until a packet from that sender
+/// and key decrypts or the sender leaves. Every failure still warns in the app log. One
 /// peer's failures or successes do not hide another's. Failures that complete after their sender
-/// left start no run: the first of each departure warns, the rest log at fine. The engine owns one
+/// left start no run: only the first of each departure is exported. The engine owns one
 /// log per manager and session, and replaces it on manager replacement and cleanup, so a late
 /// result of an old call lands in the old log.
 class DecryptFailureLog {
   /// The most failing (sender, key index) pairs tracked. A run is never evicted: once this many
-  /// are failing, one fixed notice warns and failures of further new pairs log at fine, until
+  /// are failing, one fixed notice is exported and further new pairs only warn locally, until
   /// the tracked pairs all recover or leave.
   static const maxFailing = 64;
 
   final _failing = <(String, int)>{};
   bool _overflowed = false;
 
-  /// Warnings for failures that completed after their sender left.
-  // ponytail: a sender that keeps leaving with decrypts in flight warns at most [maxFailing] times
-  // per log, then at fine without a notice. Its fresh runs after it rejoins still warn.
+  /// At most [maxFailing] warnings for departed senders are exported per log.
+  /// A sender that rejoins can still start a fresh run.
   int _lateWarnings = 0;
 
   /// The decrypts in flight per sender: one entry per sender, removed when its last decrypt
@@ -68,12 +67,12 @@ class DecryptFailureLog {
   void failed(Object token, String participantIdentity, int keyIndex, String telemetryBody, String details) {
     final current = release(token, participantIdentity);
     final pair = (participantIdentity, keyIndex);
-    if (_failing.contains(pair)) return logger.fine(details);
+    if (_failing.contains(pair)) return logger.warningForApp(details);
     if (!current) {
       // The peer left during the decrypt and can since have rejoined. Its token keeps the episode
-      // of decrypts that were in flight: one warning for all of them, and no run.
+      // of decrypts that were in flight: one export for all of them, and no run.
       final episode = token as _Pending;
-      if (episode.warned || _lateWarnings >= maxFailing) return logger.fine(details);
+      if (episode.warned || _lateWarnings >= maxFailing) return logger.warningForApp(details);
       episode.warned = true;
       _lateWarnings++;
       return logger.warningWithDetails(telemetryBody, details);
@@ -82,11 +81,11 @@ class DecryptFailureLog {
       _failing.add(pair);
       return logger.warningWithDetails(telemetryBody, details);
     }
-    if (_overflowed) return logger.fine(details);
+    if (_overflowed) return logger.warningForApp(details);
     _overflowed = true;
     logger.warningWithDetails(
       'Data packet decrypt failures from more than $maxFailing senders and keys',
-      '$details (more than $maxFailing senders and keys are failing: new ones are logged at fine level)',
+      details,
     );
   }
 
@@ -95,7 +94,7 @@ class DecryptFailureLog {
     if (release(token, participantIdentity) && _failing.remove((participantIdentity, keyIndex))) _rearm();
   }
 
-  /// Forgets [participantIdentity], so its failures warn again if it rejoins. Its decrypts in
+  /// Forgets [participantIdentity], so a new failure is exported if it rejoins. Its decrypts in
   /// flight complete as late results, and no other sender's do.
   void forget(String participantIdentity) {
     _pending.remove(participantIdentity);
@@ -121,7 +120,7 @@ class _DecryptReport {
 const _decryptReportKey = #livekitDecryptReport;
 
 /// Called by [E2EEManager.handleEncryptedData] for a decrypt that threw. Returns whether the
-/// engine's [decryptReported] call takes it over; if not, the manager logs it itself.
+/// engine's [decryptReported] call handles its export alongside the packet warning.
 bool reportDecryptFailure(Object error) {
   final report = Zone.current[_decryptReportKey] as _DecryptReport?;
   report?.error = error;

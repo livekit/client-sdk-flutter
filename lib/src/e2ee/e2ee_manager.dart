@@ -268,8 +268,10 @@ class E2EEManager {
       return decryptedData;
     } catch (e) {
       // The native error text can name the participant: telemetry gets the error's type.
-      // The engine logs it with its other decrypt failures. A direct caller gets the warning here.
-      if (!reportDecryptFailure(e)) {
+      // For an engine decrypt the packet warning carries the bounded export. Direct calls export here.
+      if (reportDecryptFailure(e)) {
+        logger.warningForApp('handleEncryptedData error: $e');
+      } else {
         logger.warningWithDetails('handleEncryptedData error (${e.runtimeType})', 'handleEncryptedData error: $e');
       }
       return null;

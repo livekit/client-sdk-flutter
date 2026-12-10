@@ -29,14 +29,14 @@ import 'audio_frame_capture.dart';
 class AudioFrameCaptureNative implements AudioFrameCapture {
   EventChannel? _eventChannel;
   StreamSubscription? _streamSubscription;
-  // An episode is a run of parse failures. Its first failure warns and the rest log at fine. It ends
+  // An episode is a run of parse failures. Only its first warning is exported. It ends
   // after [recoveryFrames] good frames in a row. Only frames inside an episode are counted, so a
   // healthy stream costs one bool check per frame and no counter grows past [recoveryFrames].
   bool _failing = false;
   int _goodFrames = 0;
 
-  /// The good frames in a row that end an episode, so the next parse failure warns again. About
-  /// 5 s at the usual 10 ms frame: a stream that fails periodically warns at most once per 5 s.
+  /// The good frames in a row that end an episode, so the next warning is exported. About
+  /// 5 s at the usual 10 ms frame: a stream that fails periodically exports at most one warning per 5 s.
   @visibleForTesting
   static const recoveryFrames = 500;
   final _controller = StreamController<AudioFrame>.broadcast();
@@ -87,16 +87,13 @@ class AudioFrameCaptureNative implements AudioFrameCapture {
         );
         if (_failing && ++_goodFrames >= recoveryFrames) _failing = false;
       } catch (e) {
-        // One warning per episode: a malformed stream would otherwise warn on every frame.
+        final details = '[AudioFrameCapture] Error parsing native event: $e';
         _goodFrames = 0;
         if (!_failing) {
           _failing = true;
-          logger.warningWithDetails(
-            '[AudioFrameCapture] Error parsing native event',
-            '[AudioFrameCapture] Error parsing native event: $e (repeats are logged at fine level until the stream recovers)',
-          );
+          logger.warningWithDetails('[AudioFrameCapture] Error parsing native event', details);
         } else {
-          logger.fine('[AudioFrameCapture] Error parsing native event: $e');
+          logger.warningForApp(details);
         }
       }
     });

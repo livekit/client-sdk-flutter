@@ -24,12 +24,22 @@ void Function(LogRecord record)? sdkFilteredWarningCapture;
 /// subscription: called before the SDK logger emits a warning or error, and after it clears.
 void Function()? sdkWarningListen;
 
-/// A diagnostic with application-controlled details can supply a fixed body to the telemetry sink.
+/// Overrides the exported body for diagnostics with private details, or skips export with [appOnlyLogBody].
 const telemetryLogBodyKey = #livekitTelemetryLogBody;
+
+/// Marks a warning that belongs only in the application log.
+const appOnlyLogBody = #livekitAppOnlyLogBody;
 
 /// The app's logger gets the details (with the error and stack trace); telemetry gets only the
 /// fixed telemetry body, so application text, payloads or network secrets stay on the device.
 extension SdkWarning on Logger {
+  /// Emits the original warning to app listeners without exporting a duplicate or a non-error.
+  void warningForApp(String details) {
+    if (isLoggable(Level.WARNING)) {
+      log(Level.WARNING, details, null, null, Zone.current.fork(zoneValues: {telemetryLogBodyKey: appOnlyLogBody}));
+    }
+  }
+
   void warningWithDetails(String telemetryBody, String details, [Object? error, StackTrace? stackTrace]) =>
       _withDetails(Level.WARNING, telemetryBody, details, error, stackTrace);
 
