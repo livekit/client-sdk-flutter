@@ -46,6 +46,12 @@ typedef WebSocketConnector =
       NetworkOptions? networkOptions,
     });
 
+/// Opens the connection that the next signal socket to the same scheme, host
+/// and port takes, so that socket sends its upgrade without a TCP or TLS
+/// handshake. On web, it only warms the browser's caches.
+Future<void> prepareSignalConnection(Uri uri, NetworkOptions networkOptions) =>
+    lkPrepareConnection(uri, networkOptions);
+
 abstract class LiveKitWebSocket extends Disposable {
   void send(List<int> data);
 

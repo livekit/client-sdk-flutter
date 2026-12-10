@@ -21,9 +21,14 @@ import 'package:web/web.dart' as web;
 import '../../extensions.dart';
 import '../../logger.dart';
 import '../../options.dart';
+import '../http_client.dart';
 import '../websocket.dart';
 
 // ignore: avoid_web_libraries_in_flutter
+
+// The browser owns the socket, so a HEAD only warms its DNS and TLS caches.
+Future<void> lkPrepareConnection(Uri uri, NetworkOptions networkOptions) =>
+    sdkHttpHead(uri, networkOptions: networkOptions);
 
 Future<LiveKitWebSocketWeb> lkWebSocketConnect(
   Uri uri, {

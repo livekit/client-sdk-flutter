@@ -41,9 +41,9 @@ import '../proto/livekit_rtc.pb.dart' as lk_rtc;
 import '../rpc/rpc_client_manager.dart';
 import '../rpc/rpc_server_manager.dart';
 import '../support/disposable.dart';
-import '../support/http_client.dart';
 import '../support/platform.dart';
 import '../support/region_url_provider.dart';
+import '../support/websocket.dart';
 import '../track/audio_management.dart';
 import '../track/local/audio.dart';
 import '../track/local/video.dart';
@@ -271,6 +271,11 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
   /// - perform DNS resolution and pre-warm the DNS cache
   /// - establish TLS connection and cache TLS keys
   ///
+  /// On native platforms, the next [connect] to the same server within 30
+  /// seconds sends its signal upgrade over the connection opened here, without
+  /// a new TCP or TLS handshake. This is best effort: when the connection is
+  /// gone or the server differs, [connect] opens its own.
+  ///
   /// With LiveKit Cloud, it will also determine the best edge data center for
   /// the current client to connect to if a token is provided.
 
@@ -287,11 +292,11 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
         // to avoid overriding regionUrl after a new connection attempt had started
         if (regionUrl != null && connectionState == ConnectionState.disconnected) {
           _regionUrl = regionUrl;
-          await sdkHttpHead(Uri.parse(toHttpUrl(regionUrl)), networkOptions: roomOptions.networkOptions);
+          await prepareSignalConnection(Uri.parse(toHttpUrl(regionUrl)), roomOptions.networkOptions);
           logger.fine('prepared connection to ${regionUrl}');
         }
       } else {
-        await sdkHttpHead(Uri.parse(toHttpUrl(url)), networkOptions: roomOptions.networkOptions);
+        await prepareSignalConnection(Uri.parse(toHttpUrl(url)), roomOptions.networkOptions);
       }
     } catch (e) {
       logger.warning('could not prepare connection: $e');
