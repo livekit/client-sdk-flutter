@@ -21,6 +21,7 @@ import 'package:web/web.dart' as web;
 import '../../extensions.dart';
 import '../../logger.dart';
 import '../../options.dart';
+import '../../utils.dart';
 import '../websocket.dart';
 
 // ignore: avoid_web_libraries_in_flutter
@@ -82,7 +83,18 @@ class LiveKitWebSocketWeb extends LiveKitWebSocket {
     }
 
     final completer = Completer<LiveKitWebSocketWeb>();
-    final ws = web.WebSocket(uri.toString());
+    final web.WebSocket ws;
+    try {
+      ws = web.WebSocket(uri.toString());
+    } catch (error, stackTrace) {
+      // The browser can reject the URL right away, with an error that repeats it. On web the
+      // access token is a query parameter of that URL, and the SDK logs this error and throws it
+      // to the app, so only a description of it with the token masked is kept.
+      Error.throwWithStackTrace(
+        WebSocketException('Failed to connect', uri.redactingAccessTokenIn('$error')),
+        stackTrace,
+      );
+    }
     ws.onOpen.listen((_) => completer.complete(LiveKitWebSocketWeb._(ws, options)));
     // A socket that fails after opening also fires `error`; the close listener handles that case.
     ws.onError.listen((e) {
