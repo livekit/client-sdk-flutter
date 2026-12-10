@@ -23,6 +23,8 @@ const _token = 'header.payload.signature';
 // The validate request a failed connect makes on web, with the token in the query.
 final _validateUri = Uri.parse('https://example.com/rtc/validate?access_token=$_token&auto_subscribe=1');
 
+Never _failRequest(Uri url) => throw http.ClientException('Failed to fetch', url);
+
 void main() {
   tearDown(() => sdkHttpClientFactoryForTesting = null);
 
@@ -108,6 +110,41 @@ void main() {
 
     expect(error, isA<http.RequestAbortedException>());
     expect(error.toString(), isNot(contains(_token)));
+    expect(error.uri?.queryParameters['access_token'], '<redacted>');
+  });
+
+  test('the message is masked when the error carries the URL of a redirect', () async {
+    final redirect = Uri.parse('https://other.example.com/rtc/validate');
+    failWith((request) => http.ClientException('could not reach ${request.url}', redirect));
+
+    final error = await caught(() => sdkHttpGet(_validateUri));
+
+    expect(error.message, isNot(contains(_token)));
+    expect(error.uri, redirect);
+  });
+
+  test('the token of a redirect URL is masked when the request URL has none', () async {
+    final uri = Uri.parse('https://example.com/rtc/validate');
+    final redirect = Uri.parse('https://other.example.com/rtc/validate?access_token=$_token');
+    failWith((_) => http.ClientException('could not reach $redirect', redirect));
+
+    final error = await caught(() => sdkHttpGet(uri));
+
+    expect(error.toString(), isNot(contains(_token)));
+    expect(error.uri?.queryParameters['access_token'], '<redacted>');
+  });
+
+  test('a masked error keeps the stack trace of the failed request', () async {
+    sdkHttpClientFactoryForTesting = (_) => MockClient((request) async => _failRequest(request.url));
+
+    StackTrace? stackTrace;
+    try {
+      await sdkHttpGet(_validateUri);
+    } on http.ClientException catch (_, st) {
+      stackTrace = st;
+    }
+
+    expect(stackTrace.toString(), contains('_failRequest'));
   });
 
   test('an error whose URL carries no token is rethrown as it is', () async {
