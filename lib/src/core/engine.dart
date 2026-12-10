@@ -2194,12 +2194,19 @@ extension EnginePrivateMethods on Engine {
 }
 
 extension EngineInternalMethods on Engine {
+  /// Creates the transceiver for [track].
+  ///
+  /// [attachTrack] false creates the transceiver for the track's kind without a
+  /// track, for a track whose capture is stopped (a microphone muted with
+  /// `stopAudioCaptureOnMute`) and that cannot be attached before it is
+  /// unmuted.
   @internal
   Future<rtc.RTCRtpTransceiver> createTransceiverRTCRtpSender(
     LocalTrack track,
     PublishOptions opts,
-    List<rtc.RTCRtpEncoding>? encodings,
-  ) async {
+    List<rtc.RTCRtpEncoding>? encodings, {
+    bool attachTrack = true,
+  }) async {
     final publisher = this.publisher;
     if (publisher == null) {
       throw UnexpectedConnectionState('publisher is closed');
@@ -2216,11 +2223,15 @@ extension EngineInternalMethods on Engine {
     final codecPreferences = videoCodec != null && lkBrowser() != BrowserType.firefox
         ? await preferredCodecs('video', videoCodec)
         : null;
+    final kind = track is LocalVideoTrack
+        ? rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo
+        : rtc.RTCRtpMediaType.RTCRtpMediaTypeAudio;
+    // A track whose capture is stopped (a microphone muted with
+    // `stopAudioCaptureOnMute`) cannot be attached before it is unmuted, so its
+    // transceiver is created from the kind alone.
     return publisher.addTransceiver(
-      track: track.mediaStreamTrack,
-      kind: track is LocalVideoTrack
-          ? rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo
-          : rtc.RTCRtpMediaType.RTCRtpMediaTypeAudio,
+      track: attachTrack ? track.mediaStreamTrack : null,
+      kind: kind,
       init: transceiverInit,
       codecPreferences: codecPreferences,
     );

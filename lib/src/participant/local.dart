@@ -168,11 +168,21 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     final audioEncoding = publishOptions.encoding ?? AudioEncoding.presetMusic;
     final List<rtc.RTCRtpEncoding> encodings = [audioEncoding.toRTCRtpEncoding()];
 
+    // A microphone muted with stopAudioCaptureOnMute has had its capture
+    // stopped, so it has no live media track: starting capture again would open
+    // the microphone while the track is muted, and a stopped track cannot be
+    // attached to a transceiver. Publish it in the muted state without a track
+    // instead and let unmute start a new capture on the sender, which is what
+    // client-sdk-js does by not restarting muted tracks.
+    final captureStopped = track.muted && !track.isActive;
+
     final shouldStopOnFailure = !track.isActive;
     try {
-      // Start capture before signaling so create-time audio processing failures
-      // abort publish without creating a server-side publication.
-      await track.start();
+      if (!captureStopped) {
+        // Start capture before signaling so create-time audio processing failures
+        // abort publish without creating a server-side publication.
+        await track.start();
+      }
 
       final req = lk_rtc.AddTrackRequest(
         cid: track.getCid(),
@@ -193,7 +203,12 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
       ]);
 
       Future<lk_models.TrackInfo> negotiate(AudioPublishOptions options) async {
-        track.transceiver = await room.engine.createTransceiverRTCRtpSender(track, options, encodings);
+        track.transceiver = await room.engine.createTransceiverRTCRtpSender(
+          track,
+          options,
+          encodings,
+          attachTrack: !captureStopped,
+        );
         await room.engine.negotiate();
         return lk_models.TrackInfo();
       }
@@ -210,11 +225,13 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
           sendEncodings: encodings,
         );
         // addTransceiver cannot pass in a kind parameter due to a bug in flutter-webrtc (web)
-        track.transceiver = await room.engine.publisher?.pc.addTransceiver(
-          track: track.mediaStreamTrack,
-          kind: rtc.RTCRtpMediaType.RTCRtpMediaTypeAudio,
-          init: transceiverInit,
-        );
+        track.transceiver = captureStopped
+            ? await room.engine.createTransceiverRTCRtpSender(track, publishOptions, encodings, attachTrack: false)
+            : await room.engine.publisher?.pc.addTransceiver(
+                track: track.mediaStreamTrack,
+                kind: rtc.RTCRtpMediaType.RTCRtpMediaTypeAudio,
+                init: transceiverInit,
+              );
 
         await room.engine.negotiate();
       }
