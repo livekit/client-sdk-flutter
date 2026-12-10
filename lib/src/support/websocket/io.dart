@@ -31,6 +31,10 @@ import '../websocket.dart';
 @visibleForTesting
 Duration preparedConnectionLifetime = const Duration(seconds: 30);
 
+/// Reads the wall clock that bounds the age of a prepared connection.
+@visibleForTesting
+DateTime Function() preparedConnectionClock = DateTime.now;
+
 /// Opens the TCP connection under a prepared connection.
 @visibleForTesting
 Future<io.ConnectionTask<io.Socket>> Function(String host, int port) openPreparedConnection = io.Socket.startConnect;
@@ -60,6 +64,7 @@ bool _handshaking = false;
 class _PreparedConnection {
   final String key;
   final Stopwatch age = Stopwatch()..start();
+  final DateTime preparedAt = preparedConnectionClock();
   final discarded = Completer<void>();
   Timer? expiry;
   io.Socket? socket;
@@ -67,6 +72,13 @@ class _PreparedConnection {
   StreamSubscription<Uint8List>? read;
 
   _PreparedConnection(this.key);
+
+  // The stopwatch and the expiry timer can stop while the device sleeps, and the wall clock
+  // does not. A wall clock set back can lag instead, so either clock past the lifetime expires
+  // the connection.
+  bool get expired =>
+      age.elapsed >= preparedConnectionLifetime ||
+      preparedConnectionClock().difference(preparedAt) >= preparedConnectionLifetime;
 
   void discard() {
     if (identical(_prepared, this)) _prepared = null;
@@ -134,10 +146,7 @@ Future<void> lkPrepareConnection(Uri uri, NetworkOptions networkOptions, int tic
   if (prepared == null || prepared.key != _keyOf(uri)) return null;
   final socket = prepared.socket;
   final read = prepared.read;
-  if (socket == null ||
-      read == null ||
-      prepared.age.elapsed >= preparedConnectionLifetime ||
-      !_canHandOff(uri, networkOptions)) {
+  if (socket == null || read == null || prepared.expired || !_canHandOff(uri, networkOptions)) {
     prepared.discard();
     return null;
   }

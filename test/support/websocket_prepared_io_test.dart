@@ -207,6 +207,22 @@ void main() {
     expect(server.connections, 2);
   });
 
+  test('a connection the device slept past its lifetime is not taken', () async {
+    // The stopwatch and the expiry timer can stop during sleep, while the wall clock moves on.
+    var now = DateTime.now();
+    preparedConnectionClock = () => now;
+    addTearDown(() => preparedConnectionClock = DateTime.now);
+    final server = await _SignalServer.start();
+
+    await prepareSignalConnection(server.httpUri, _noOptions);
+    await server.accepted(1);
+    now = now.add(const Duration(minutes: 5));
+    final ws = await LiveKitWebSocket.connect(server.wsUri);
+    addTearDown(ws.dispose);
+
+    expect(server.connections, 2);
+  });
+
   test('connect while the prepare is still opening uses its own connection', () async {
     final hold = Completer<void>();
     openPreparedConnection = (host, port) async {
