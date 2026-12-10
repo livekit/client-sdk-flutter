@@ -2184,12 +2184,19 @@ extension EnginePrivateMethods on Engine {
 }
 
 extension EngineInternalMethods on Engine {
+  /// Creates the transceiver for [track].
+  ///
+  /// [attachTrack] false creates the transceiver for the track's kind without a
+  /// track, for a track whose capture is stopped (a microphone muted with
+  /// `stopAudioCaptureOnMute`) and that cannot be attached before it is
+  /// unmuted.
   @internal
   Future<rtc.RTCRtpTransceiver> createTransceiverRTCRtpSender(
     LocalTrack track,
     PublishOptions opts,
-    List<rtc.RTCRtpEncoding>? encodings,
-  ) async {
+    List<rtc.RTCRtpEncoding>? encodings, {
+    bool attachTrack = true,
+  }) async {
     if (publisher == null) {
       throw UnexpectedConnectionState('publisher is closed');
     }
@@ -2203,14 +2210,25 @@ extension EngineInternalMethods on Engine {
     if (encodings != null) {
       transceiverInit.sendEncodings = encodings;
     }
-    final transceiver = await publisher!.pc.addTransceiver(
-      track: track.mediaStreamTrack,
-      kind: track is LocalVideoTrack
-          ? rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo
-          : rtc.RTCRtpMediaType.RTCRtpMediaTypeAudio,
+    final kind = track is LocalVideoTrack
+        ? rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo
+        : rtc.RTCRtpMediaType.RTCRtpMediaTypeAudio;
+    if (attachTrack) {
+      return publisher!.pc.addTransceiver(
+        track: track.mediaStreamTrack,
+        kind: kind,
+        init: transceiverInit,
+      );
+    }
+    // webrtc_interface declares addTransceiver's track as non-nullable, but both
+    // implementations create a transceiver from the kind alone when it is
+    // omitted, which is how a muted microphone is republished before its
+    // capture starts again.
+    final transceiver = await (publisher!.pc as dynamic).addTransceiver(
+      kind: kind,
       init: transceiverInit,
     );
-    return transceiver;
+    return transceiver as rtc.RTCRtpTransceiver;
   }
 
   @internal
