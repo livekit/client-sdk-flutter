@@ -48,10 +48,12 @@ void main() {
     final uri = Uri.parse('ws://127.0.0.1:99999/rtc?access_token=$token');
 
     Object? error;
+    StackTrace? stackTrace;
     try {
       await LiveKitWebSocketWeb.connect(uri);
-    } catch (e) {
+    } catch (e, st) {
       error = e;
+      stackTrace = st;
     }
 
     expect(error, isA<WebSocketException>());
@@ -59,5 +61,7 @@ void main() {
     // The browser repeats the URL, which is why the token has to be masked.
     expect(description, contains('access_token=<redacted>'));
     expect(description, isNot(contains(token)));
+    // A stack trace taken from the browser's error starts with its message, URL included.
+    expect('$stackTrace', isNot(contains(token)));
   });
 }
