@@ -107,8 +107,9 @@ Future<void> lkPrepareConnection(Uri uri, NetworkOptions networkOptions, int tic
   try {
     final opening = await openPreparedConnection(uri.host, _portOf(uri));
     final tls = opening.socket.then<io.Socket?>((tcp) async {
-      // Discarded, or another handshake started while TCP was opening.
-      if (!identical(_prepared, prepared) || _handshaking) {
+      // Discarded, expired while the device slept, or another handshake started while TCP was
+      // opening. A handshake cannot be aborted, so none starts on a connection already of no use.
+      if (!identical(_prepared, prepared) || _handshaking || prepared.expired) {
         tcp.destroy();
         return null;
       }
