@@ -151,6 +151,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
   }
 
   String? _regionUrl;
+  int _prepareGeneration = 0;
 
   // Agents
   final Map<String, DateTime> _transcriptionReceivedTimes = {};
@@ -284,10 +285,13 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       return;
     }
     logger.info('prepareConnection to $url');
+    final generation = ++_prepareGeneration;
     try {
       if (isCloudUrl(Uri.parse(url)) && token != null) {
         _regionUrlProvider = RegionUrlProvider(token: token, url: url, networkOptions: roomOptions.networkOptions);
         final regionUrl = await _regionUrlProvider!.getNextBestRegionUrl();
+        // a later prepareConnection owns the region and the prepared connection
+        if (generation != _prepareGeneration) return;
         // we will not replace the regionUrl if an attempt had already started
         // to avoid overriding regionUrl after a new connection attempt had started
         if (regionUrl != null && connectionState == ConnectionState.disconnected) {
