@@ -31,6 +31,10 @@ import '../websocket.dart';
 @visibleForTesting
 Duration preparedConnectionLifetime = const Duration(seconds: 30);
 
+/// Reads the wall clock that bounds the age of a prepared connection.
+@visibleForTesting
+DateTime Function() preparedConnectionClock = DateTime.now;
+
 /// Opens the TCP connection under a prepared connection.
 @visibleForTesting
 Future<io.ConnectionTask<io.Socket>> Function(String host, int port) openPreparedConnection = io.Socket.startConnect;
@@ -60,6 +64,7 @@ bool _handshaking = false;
 class _PreparedConnection {
   final String key;
   final Stopwatch age = Stopwatch()..start();
+  final DateTime preparedAt = preparedConnectionClock();
   final discarded = Completer<void>();
   Timer? expiry;
   io.Socket? socket;
@@ -67,6 +72,13 @@ class _PreparedConnection {
   StreamSubscription<Uint8List>? read;
 
   _PreparedConnection(this.key);
+
+  // The stopwatch and the expiry timer can stop while the device sleeps, and the wall clock
+  // does not. A wall clock set back can lag instead, so either clock past the lifetime expires
+  // the connection.
+  bool get expired =>
+      age.elapsed >= preparedConnectionLifetime ||
+      preparedConnectionClock().difference(preparedAt) >= preparedConnectionLifetime;
 
   void discard() {
     if (identical(_prepared, this)) _prepared = null;
@@ -94,14 +106,20 @@ Future<void> lkPrepareConnection(Uri uri, NetworkOptions networkOptions, int tic
   prepared.expiry = Timer(preparedConnectionLifetime, prepared.discard);
   try {
     final opening = await openPreparedConnection(uri.host, _portOf(uri));
-    final tls = opening.socket.then<io.Socket?>((tcp) {
-      // Discarded, or another handshake started while TCP was opening.
-      if (!identical(_prepared, prepared) || _handshaking) {
+    final tls = opening.socket.then<io.Socket?>((tcp) async {
+      // Discarded, expired while the device slept, or another handshake started while TCP was
+      // opening. A handshake cannot be aborted, so none starts on a connection already of no use.
+      if (!identical(_prepared, prepared) || _handshaking || prepared.expired) {
         tcp.destroy();
         return null;
       }
       _handshaking = true;
-      return io.SecureSocket.secure(tcp, host: uri.host).whenComplete(() => _handshaking = false);
+      try {
+        return await io.SecureSocket.secure(tcp, host: uri.host);
+      } finally {
+        // Also when secure throws before it returns a future, or no prepare could start again.
+        _handshaking = false;
+      }
     });
     // Once discarded, cancel the TCP attempt and close a socket that still arrives.
     unawaited(
@@ -111,7 +129,8 @@ Future<void> lkPrepareConnection(Uri uri, NetworkOptions networkOptions, int tic
       }),
     );
     final socket = await Future.any([tls, prepared.discarded.future.then((_) => null)]);
-    if (socket == null || !identical(_prepared, prepared)) return prepared.discard();
+    // The expiry timer can be late after the device slept through the opening, so check here too.
+    if (socket == null || !identical(_prepared, prepared) || prepared.expired) return prepared.discard();
     prepared
       ..socket = socket
       ..read = socket.listen(
@@ -134,10 +153,7 @@ Future<void> lkPrepareConnection(Uri uri, NetworkOptions networkOptions, int tic
   if (prepared == null || prepared.key != _keyOf(uri)) return null;
   final socket = prepared.socket;
   final read = prepared.read;
-  if (socket == null ||
-      read == null ||
-      prepared.age.elapsed >= preparedConnectionLifetime ||
-      !_canHandOff(uri, networkOptions)) {
+  if (socket == null || read == null || prepared.expired || !_canHandOff(uri, networkOptions)) {
     prepared.discard();
     return null;
   }

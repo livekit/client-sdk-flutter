@@ -207,6 +207,65 @@ void main() {
     expect(server.connections, 2);
   });
 
+  test('a connection the device slept past its lifetime is not taken', () async {
+    // The stopwatch and the expiry timer can stop during sleep, while the wall clock moves on.
+    var now = DateTime.now();
+    preparedConnectionClock = () => now;
+    addTearDown(() => preparedConnectionClock = DateTime.now);
+    final server = await _SignalServer.start();
+
+    await prepareSignalConnection(server.httpUri, _noOptions);
+    await server.accepted(1);
+    now = now.add(const Duration(minutes: 5));
+    final ws = await LiveKitWebSocket.connect(server.wsUri);
+    addTearDown(ws.dispose);
+
+    expect(server.connections, 2);
+  });
+
+  test('a connection that the device slept past its lifetime during TLS is closed', () async {
+    var now = DateTime.now();
+    preparedConnectionClock = () => now;
+    addTearDown(() => preparedConnectionClock = DateTime.now);
+    openPreparedConnection = (host, port) async {
+      final opening = await io.Socket.startConnect(host, port);
+      final tcp = opening.socket.then((socket) {
+        // The device sleeps once TCP is up, while the TLS handshake runs.
+        scheduleMicrotask(() => now = now.add(const Duration(minutes: 5)));
+        return socket;
+      });
+      return io.ConnectionTask.fromSocket(tcp, opening.cancel);
+    };
+    final server = await _SignalServer.start();
+
+    await prepareSignalConnection(server.httpUri, _noOptions);
+
+    await server.firstConnectionDone;
+  });
+
+  test('no TLS handshake starts on a connection that the device slept past its lifetime', () async {
+    final peer = await io.ServerSocket.bind('127.0.0.1', 0);
+    addTearDown(peer.close);
+    final peerSaw = Completer<List<int>>();
+    peer.listen((socket) {
+      final bytes = <int>[];
+      socket.listen(bytes.addAll, onDone: () => peerSaw.complete(bytes));
+    });
+    var now = DateTime.now();
+    preparedConnectionClock = () => now;
+    addTearDown(() => preparedConnectionClock = DateTime.now);
+    openPreparedConnection = (host, port) {
+      // The device sleeps while the TCP connection opens.
+      now = now.add(const Duration(minutes: 5));
+      return io.Socket.startConnect('127.0.0.1', peer.port);
+    };
+
+    await prepareSignalConnection(Uri.parse('https://127.0.0.1:${peer.port}/'), _noOptions);
+
+    // A ClientHello would be the first bytes.
+    expect(await peerSaw.future.timeout(const Duration(seconds: 5)), isEmpty);
+  });
+
   test('connect while the prepare is still opening uses its own connection', () async {
     final hold = Completer<void>();
     openPreparedConnection = (host, port) async {
