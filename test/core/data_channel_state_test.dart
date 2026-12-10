@@ -36,7 +36,8 @@ void main() {
     test('emit the subscriber channel state with the correct reliability type', () async {
       final container = E2EContainer();
       addTearDown(container.dispose);
-      await container.connectRoom();
+      // The server opens subscriber channels only for two peer connections.
+      await container.connectRoom(singlePeerConnection: false);
 
       final engine = container.room.engine;
       final events = <SubscriberDataChannelStateUpdatedEvent>[];
@@ -64,7 +65,8 @@ void main() {
     test('repeated state changes do not multiply events', () async {
       final container = E2EContainer();
       addTearDown(container.dispose);
-      await container.connectRoom();
+      // The server opens subscriber channels only for two peer connections.
+      await container.connectRoom(singlePeerConnection: false);
 
       final engine = container.room.engine;
       final events = <SubscriberDataChannelStateUpdatedEvent>[];

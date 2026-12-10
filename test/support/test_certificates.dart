@@ -1,0 +1,73 @@
+// Copyright 2026 LiveKit, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/// A certificate for 127.0.0.1 and localhost, and its key, for local TLS test servers.
+library;
+
+const localhostCertificatePem = '''
+-----BEGIN CERTIFICATE-----
+MIIDxzCCAq+gAwIBAgIUGhRL7309IUNTm6hvItsQIT62H2gwDQYJKoZIhvcNAQEL
+BQAwVzELMAkGA1UEBhMCVVMxCzAJBgNVBAgMAkNBMRAwDgYDVQQKDAdMaXZlS2l0
+MQ0wCwYDVQQLDARUZXN0MRowGAYDVQQDDBFMaXZlS2l0IFRlc3QgQ0EgNjAeFw0y
+NjA1MDUwMjA0MzNaFw0yNzA1MDUwMjA0MzNaME8xCzAJBgNVBAYTAlVTMQswCQYD
+VQQIDAJDQTEQMA4GA1UECgwHTGl2ZUtpdDENMAsGA1UECwwEVGVzdDESMBAGA1UE
+AwwJbG9jYWxob3N0MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvYrq
+bAiPJeD0XiRzQ5R1sc5nXAkD0H/OetANRi/UzLu7CxyjhqUltGxKuIHLBdDi/s7Y
+EYB2rb3ZP83NDVrgwaQo0doMcDg75DxT4/XgLst9yqAVH85UvvKC/RqR4TUtjZm8
+omKma7/E8DBk7fswydWigMV9x/xMZmPi3v+U9oTo20xrx33z14DhMS8H5VqAoLf8
+cHJRiRv/LU69ZWzSxjRSYlQS95/KmmfWYdEAu+oDmhEBtQ5ipD/7GeUt7QcziGyU
+SBrma62Oun6m60UABR4DoMpJh2dhfmEaTF5owYpw5UpwIDDNDecrncbShe/TJGb7
+b4Q4PwRbuhKR4IfyiQIDAQABo4GSMIGPMBoGA1UdEQQTMBGCCWxvY2FsaG9zdIcE
+fwAAATAMBgNVHRMBAf8EAjAAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMA4GA1UdDwEB
+/wQEAwIFoDAdBgNVHQ4EFgQUuGJ7ZDy7LJqU1pk1gC8ml05KgWcwHwYDVR0jBBgw
+FoAUg+7Hk3BurDFOTGImSR9YV2czA74wDQYJKoZIhvcNAQELBQADggEBAELuskBJ
+vmvmtwVgQBjV+XP5cMAo9K0niLEtiSTVbIb82Zn8td5paIHLtdCUWo47FsXGcEka
+xjHF7F+c+xSmLcmyscwIoueMlMznCMV9pd2Q9VKbGt/2H/YJKFkq151l3+DVrRNN
+CxyX1bjWBvpPpwVVVtz9Ydrp5Uvmzd4IrtYJRz/Ty62y2YKmqEVmsfBqBvdxbF5R
+/3Ss8AN3k/+SeRj2LFDg+0ekEAkzx08wG2Zhoj6kS98fldpao90JCOiSEn2DHcv6
+jOt2XQ4kR0oSVkU+KyVyGtMhNjjQnWjJOuVpo/rdhtEKz4/9B4ofKYgoaeATqoQg
+Jioy3puXYIMud+Y=
+-----END CERTIFICATE-----
+''';
+
+const localhostPrivateKeyPem = '''
+-----BEGIN PRIVATE KEY-----
+MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQC9iupsCI8l4PRe
+JHNDlHWxzmdcCQPQf8560A1GL9TMu7sLHKOGpSW0bEq4gcsF0OL+ztgRgHatvdk/
+zc0NWuDBpCjR2gxwODvkPFPj9eAuy33KoBUfzlS+8oL9GpHhNS2NmbyiYqZrv8Tw
+MGTt+zDJ1aKAxX3H/ExmY+Le/5T2hOjbTGvHffPXgOExLwflWoCgt/xwclGJG/8t
+Tr1lbNLGNFJiVBL3n8qaZ9Zh0QC76gOaEQG1DmKkP/sZ5S3tBzOIbJRIGuZrrY66
+fqbrRQAFHgOgykmHZ2F+YRpMXmjBinDlSnAgMM0N5yudxtKF79MkZvtvhDg/BFu6
+EpHgh/KJAgMBAAECggEACWn34KvAKFp26KIY03dxLQaaXZjZBqcCY1kn/59qi0yb
+qp6ehJZ5O+/Q+j8ADWblj1BIrP3bZx+xxZh8IbisxxFXMa0Jxx0T5G8Wn5DbtJdI
+xSKUSgMedGlpFhcWvb+9ZnYHR21s5Jceues9aBB8yNmCe7DTYXZneQJnBzpcdK3p
+QH5h+w5H3Eol9aT0omaOcuJNUGW1YtOBHyiJT0HIccI4rwBr++E/w/WjNoAghuFK
+RDQEs4kj8uj3A85QfFZSwAlYO6kPKaqvGKglLzinrmW5aj98FGufzUWLoI2MPPhK
+5yDBbgD052Coql0TgvDFItHAXtSLt4WX2Wgi0dL0zQKBgQDzvBlbgJgtYgBW4CdO
+Sy6XaDkSJBRAXbZtqUbOvXKpzF2BBbBA8cXhZF9vFrQJQf8+rh+c+OuCzdMqtvBc
+BGOnb3A0RouyKaSrrXJgJjcMnKueB/opcEUAKxpEzF0+Jg6CiJDuGyQ7KbrVqIfR
+tu8fhIlb5V6ttBWEJLVd3jLU7wKBgQDHFLB4X2pN2K1FhAA7Q+Eg3naQHMiS5aT2
+hs+BMa7WqtLt5MWPxv4yGgCaj6rss2xeuANBEE1ijAfV6PJwBON7PRPyw2eALM/O
+k1wyDnIoBQDsFmwPHBzHVxpn200oNQrYTsCK2OWlcsv9AUyyoYWcdJ43wcHt8uGt
+vhriiF3gBwKBgCetrn8b7yosMxvxf9SaHqqdV/UhFH7qAqHVleZgJwOHdo1jjK71
+7R3lRjgCfSqoqNHebN0UFNsFgOQKRhTkzgha9uw7s9A8QUeFhAItFnciJjoi2FHY
+qhL98VfT4TYV4fTUIKvylTJgd78CoaG9Yy5BWE8yhvhGQd5yT2hJnQLXAoGAR0eA
+G8lF/ZNsDqzBjHa0X5lnaBf2NKpmkyIXn9FTIWdOWIEFv4HnN7cZqj1wXImtboiC
+GcSlgHhUweFDFJqbfF+VCeGu6DSjPvqCEyYa93s7Jkys6ggNwc3NFYxupsu/E023
+IL+iEcf1g6P4eyjb9vXGRH5qWjERXqznYV6kBfcCgYAnl/r8/ysuIuiUQ9d1CMAq
+F6n8iC9IWl51SvrZZV85FgsR2MifmajE9AxiDHlROK5Cx0hWdDUEqkNXOX4iEhNW
+aUeJreqbZQNpNjs5DeG2PydwP0anBkQKr3T0g4Uwt+CdRo1qBvX0uNprgthbsKy0
+R86q1fzRj1MGMGbJ/r6Xeg==
+-----END PRIVATE KEY-----
+''';
