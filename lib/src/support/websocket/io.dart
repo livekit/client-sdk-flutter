@@ -106,14 +106,19 @@ Future<void> lkPrepareConnection(Uri uri, NetworkOptions networkOptions, int tic
   prepared.expiry = Timer(preparedConnectionLifetime, prepared.discard);
   try {
     final opening = await openPreparedConnection(uri.host, _portOf(uri));
-    final tls = opening.socket.then<io.Socket?>((tcp) {
+    final tls = opening.socket.then<io.Socket?>((tcp) async {
       // Discarded, or another handshake started while TCP was opening.
       if (!identical(_prepared, prepared) || _handshaking) {
         tcp.destroy();
         return null;
       }
       _handshaking = true;
-      return io.SecureSocket.secure(tcp, host: uri.host).whenComplete(() => _handshaking = false);
+      try {
+        return await io.SecureSocket.secure(tcp, host: uri.host);
+      } finally {
+        // Also when secure throws before it returns a future, or no prepare could start again.
+        _handshaking = false;
+      }
     });
     // Once discarded, cancel the TCP attempt and close a socket that still arrives.
     unawaited(
