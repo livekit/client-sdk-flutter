@@ -51,7 +51,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha || inputs.ref }}
       - id: verwalter
-        uses: livekit/verwalter@9da894a1e4f7d298095a961be60c818afd47905b # v0.32.0-rc.1
+        uses: livekit/verwalter@3f40b4e107e10a378283c7399ca72323b2e78e1f # v0.32.0-rc.1
         with:
           command: gate
 
@@ -91,7 +91,7 @@ jobs:
           ref: ${{ github.event.pull_request.merge_commit_sha || inputs.ref }}
           fetch-depth: 0
       - id: verwalter
-        uses: livekit/verwalter@9da894a1e4f7d298095a961be60c818afd47905b # v0.32.0-rc.1
+        uses: livekit/verwalter@3f40b4e107e10a378283c7399ca72323b2e78e1f # v0.32.0-rc.1
         with:
           command: release
 
@@ -149,7 +149,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha || inputs.ref }}
           fetch-depth: 0
-      - uses: livekit/verwalter@9da894a1e4f7d298095a961be60c818afd47905b # v0.32.0-rc.1
+      - uses: livekit/verwalter@3f40b4e107e10a378283c7399ca72323b2e78e1f # v0.32.0-rc.1
         with:
           command: status
           args: --check
