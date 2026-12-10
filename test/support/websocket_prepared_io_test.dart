@@ -280,7 +280,6 @@ void main() {
 
     expect(server.requests, ['HEAD', 'GET']);
     expect(server.connections, 2);
-    // as on main: the pinned client keeps HttpClient's own User-Agent
     expect(server.userAgents.last, io.HttpClient().userAgent);
   });
 

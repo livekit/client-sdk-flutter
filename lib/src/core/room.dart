@@ -280,11 +280,12 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
   ///
   /// The hand-off is skipped whenever an `HttpOverrides` or `IOOverrides` is
   /// active, including a global one. Otherwise the prepared connection follows
-  /// the current zone: system trust and the environment proxy. If an app's
-  /// first WebSocket connect ran inside a scoped
-  /// `HttpOverrides.runWithHttpOverrides`, and a later prepare and connect run
-  /// outside it, the prepared connect does not use the policy that `dart:io`
-  /// kept in its cached WebSocket client. TLS verification always runs.
+  /// the current zone: trust from `SecurityContext.defaultContext` and the
+  /// environment proxy. If `dart:io` initialized its cached WebSocket client
+  /// inside a scoped `HttpOverrides.runWithHttpOverrides` (reading or setting
+  /// `WebSocket.userAgent` also initializes it), and a later prepare and
+  /// connect run outside it, the prepared connect does not use the policy that
+  /// the cached client kept. TLS verification always runs.
   ///
   /// With LiveKit Cloud, it will also determine the best edge data center for
   /// the current client to connect to if a token is provided.
