@@ -223,6 +223,22 @@ void main() {
     expect(server.connections, 2);
   });
 
+  test('a connection that the device slept past its lifetime while opening is closed', () async {
+    var now = DateTime.now();
+    preparedConnectionClock = () => now;
+    addTearDown(() => preparedConnectionClock = DateTime.now);
+    openPreparedConnection = (host, port) {
+      // The device sleeps while the TCP connection opens.
+      now = now.add(const Duration(minutes: 5));
+      return io.Socket.startConnect(host, port);
+    };
+    final server = await _SignalServer.start();
+
+    await prepareSignalConnection(server.httpUri, _noOptions);
+
+    await server.firstConnectionDone;
+  });
+
   test('connect while the prepare is still opening uses its own connection', () async {
     final hold = Completer<void>();
     openPreparedConnection = (host, port) async {

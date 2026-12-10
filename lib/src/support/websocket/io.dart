@@ -123,7 +123,8 @@ Future<void> lkPrepareConnection(Uri uri, NetworkOptions networkOptions, int tic
       }),
     );
     final socket = await Future.any([tls, prepared.discarded.future.then((_) => null)]);
-    if (socket == null || !identical(_prepared, prepared)) return prepared.discard();
+    // The expiry timer can be late after the device slept through the opening, so check here too.
+    if (socket == null || !identical(_prepared, prepared) || prepared.expired) return prepared.discard();
     prepared
       ..socket = socket
       ..read = socket.listen(
