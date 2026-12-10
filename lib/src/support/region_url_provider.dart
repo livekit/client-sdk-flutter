@@ -152,6 +152,17 @@ bool isCloudUrl(Uri uri) {
   return host.endsWith('.livekit.cloud') || host.endsWith('.livekit.run');
 }
 
+/// Whether [a] and [b] name the same server: TLS or not, host, effective port, and path
+/// without a trailing slash. `wss` matches `https`, and `ws` matches `http`.
+bool isSameServer(Uri? a, Uri b) => a != null && _endpointOf(a) == _endpointOf(b);
+
+String _endpointOf(Uri uri) {
+  final secure = uri.isScheme('https') || uri.isScheme('wss');
+  final port = uri.hasPort ? uri.port : (secure ? 443 : 80);
+  final path = uri.path.endsWith('/') ? uri.path.substring(0, uri.path.length - 1) : uri.path;
+  return '$secure ${uri.host} $port $path';
+}
+
 /// Whether [url] is a region URL the SDK may fail over to.
 ///
 /// A region list arrives over the network — from `/settings/regions` and from the regions the

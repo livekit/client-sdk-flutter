@@ -298,14 +298,13 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     final ticket = startSignalPrepare();
     try {
       if (isCloudUrl(Uri.parse(url)) && token != null) {
-        final sameProject = _regionUrlProvider?.getServerUrl().toString() == url;
+        // the region of an earlier project must not outlive its provider
+        if (!isSameServer(_regionUrlProvider?.getServerUrl(), Uri.parse(url))) _regionUrl = null;
         final provider = _regionUrlProvider = RegionUrlProvider(
           token: token,
           url: url,
           networkOptions: roomOptions.networkOptions,
         );
-        // the region of an earlier project must not outlive its provider
-        if (!sameProject) _regionUrl = null;
         final regionUrl = await provider.getNextBestRegionUrl();
         // the Room moved on to another provider while this lookup ran
         if (!identical(provider, _regionUrlProvider)) return;
