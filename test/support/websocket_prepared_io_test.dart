@@ -390,6 +390,20 @@ void main() {
       expect(dialed.first.host, 'a-region.livekit.cloud');
     });
 
+    test('a connect during a same-project refresh lookup uses the kept region', () async {
+      final dialed = <Uri>[];
+      final room = _recordingRoom(dialed);
+
+      await room.prepareConnection('wss://a.livekit.cloud', 'token');
+      final refresh = heldLookups['a'] = Completer<void>();
+      final prepare = room.prepareConnection('wss://a.livekit.cloud', 'token');
+      await room.connect('wss://a.livekit.cloud', 'token').then((_) {}, onError: (_) {});
+      refresh.complete();
+      await prepare;
+
+      expect(dialed.first.host, 'a-region.livekit.cloud');
+    });
+
     test('a connect during a new project lookup does not use the old region', () async {
       final dialed = <Uri>[];
       final room = _recordingRoom(dialed);
