@@ -63,13 +63,18 @@ extension UriExt on Uri {
   }
 
   /// [text] with the `access_token` query parameter of this URL masked, in its plain and in its
-  /// percent-encoded form, for text that may repeat this URL. Returns [text] as it is when this
+  /// percent-encoded forms, for text that may repeat this URL. Returns [text] as it is when this
   /// URL has no token.
   @internal
   String redactingAccessTokenIn(String text) {
     final token = queryParameters[_accessTokenParam];
     if (token == null || token.isEmpty) return text;
-    return text.replaceAll(token, _redacted).replaceAll(Uri.encodeQueryComponent(token), _redacted);
+    // The encoded forms go first, because the plain token can be the start of one of them.
+    return [
+      Uri.encodeQueryComponent(token),
+      Uri.encodeComponent(token),
+      token,
+    ].fold(text, (masked, form) => masked.replaceAll(form, _redacted));
   }
 }
 
