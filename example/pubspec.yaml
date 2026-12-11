@@ -37,7 +37,7 @@ dependency_overrides:
   flutter_webrtc:
     git:
       url: https://github.com/flutter-webrtc/flutter-webrtc
-      ref: a284da26264787088f91fe0bbc30e32b9d25189a
+      ref: fc1ace2fbc325826d10ae3632eca017f2b881604
 
 # The following section is specific to Flutter.
 flutter:
