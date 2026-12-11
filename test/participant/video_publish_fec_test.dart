@@ -337,11 +337,13 @@ void main() {
     });
 
     test('removes FlexFEC from a simulcast backup codec sender', () async {
+      // An SVC primary keeps simulcast on with a single encoding, so the
+      // backup is sent with simulcast layers.
       final pub = await participant().publishVideoTrack(
         _videoTrack(),
         publishOptions: const VideoPublishOptions(
-          videoCodec: 'h264',
-          simulcast: false,
+          videoCodec: 'vp9',
+          simulcast: true,
           fecProtection: FecProtection.fixed(FecProtectionLevel.medium),
           backupVideoCodec: BackupVideoCodec(codec: 'vp8', simulcast: true),
         ),
@@ -350,8 +352,28 @@ void main() {
       await participant().publishAdditionalCodecForPublication(pub, 'vp8');
       final backupSender = pub.track!.simulcastCodecs['vp8']!.sender!;
 
+      expect(backupSender.parameters.encodings!.length, greaterThan(1), reason: 'the backup should be simulcast');
       expect(transceiverOf(backupSender).codecPreferences, isNot(contains(_flexFec)));
       expect(transceiverOf(pub.track!.sender).codecPreferences, contains(_flexFec));
+    });
+
+    test('sends the backup codec as a single stream when the primary track has no simulcast', () async {
+      final pub = await participant().publishVideoTrack(
+        _videoTrack(),
+        publishOptions: const VideoPublishOptions(
+          videoCodec: 'h264',
+          simulcast: false,
+          fecProtection: FecProtection.fixed(FecProtectionLevel.medium),
+          backupVideoCodec: BackupVideoCodec(codec: 'vp8'),
+        ),
+      );
+
+      await participant().publishAdditionalCodecForPublication(pub, 'vp8');
+      final backupSender = pub.track!.simulcastCodecs['vp8']!.sender!;
+
+      expect(backupSender.parameters.encodings!.length, 1);
+      expect(protectionOf(backupSender.senderId), {'mode': 'fixed', 'protectionFactor': 0.25});
+      expect(transceiverOf(backupSender).codecPreferences, contains(_flexFec));
     });
 
     test('applies the protection again when the track is republished', () async {
