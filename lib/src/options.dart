@@ -426,6 +426,9 @@ class BackupVideoCodec {
   final String codec;
   // optional, when unset, it'll be computed based on dimensions and codec
   final VideoEncoding? encoding;
+
+  /// Whether the backup codec is sent with simulcast layers. Only used when
+  /// the primary publish options also enable simulcast.
   final bool simulcast;
   BackupVideoCodec copyWith({
     bool? enabled,

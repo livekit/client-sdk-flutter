@@ -976,10 +976,15 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     }
     final track = publication.track as LocalVideoTrack;
 
-    final backupCodecOpts = publication.backupVideoCodec;
-    if (backupCodecOpts == null) {
+    final backupVideoCodec = publication.backupVideoCodec;
+    if (backupVideoCodec == null) {
       throw Exception('backupCodec settings not specified');
     }
+    // The backup only uses simulcast when the primary track does too. An SVC
+    // primary leaves simulcast on with a single encoding, so the backup's own
+    // setting is what keeps it to a single stream, which FlexFEC needs.
+    final primarySimulcast = (track.lastPublishOptions ?? room.roomOptions.defaultVideoPublishOptions).simulcast;
+    final backupCodecOpts = backupVideoCodec.copyWith(simulcast: primarySimulcast && backupVideoCodec.simulcast);
 
     var options = room.roomOptions.defaultVideoPublishOptions;
     options = options.copyWith(simulcast: backupCodecOpts.simulcast);
