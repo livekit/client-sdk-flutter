@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## 2.16.0
+
+### Minor Changes
+
+- Emit `ParticipantPermissionsUpdatedEvent` for remote participants, and only when the permissions actually change - [#1338](https://github.com/livekit/client-sdk-flutter/pull/1338) ([@Ghon4](https://github.com/Ghon4))
+
+### Patch Changes
+
+- On native platforms, for an eligible `wss` server, `connect` sends the signal upgrade over the connection that `prepareConnection` opened, without a new TCP and TLS handshake - [#1359](https://github.com/livekit/client-sdk-flutter/pull/1359) ([@pblazej](https://github.com/pblazej))
+- Stop `connect` from using a prepared connection that has outlived its 30 seconds while the device slept - [#1362](https://github.com/livekit/client-sdk-flutter/pull/1362) ([@hiroshihorie](https://github.com/hiroshihorie))
+- Bump proto to v1.56.0 - [#1364](https://github.com/livekit/client-sdk-flutter/pull/1364) ([@hiroshihorie](https://github.com/hiroshihorie))
+- Keep the access token out of the error of a failed connect on web, where the validate request or a WebSocket URL the browser rejected repeated it in SDK logs and in the exception thrown to the app - [#1343](https://github.com/livekit/client-sdk-flutter/pull/1343) ([@hiroshihorie](https://github.com/hiroshihorie))
+
 ## 2.15.0
 
 ### Minor Changes
