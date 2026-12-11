@@ -509,7 +509,7 @@ class VideoPublishOptions extends PublishOptions {
   /// with [simulcast] set to false, or with an SVC codec. A backup codec uses the same protection when it is sent
   /// as a single stream.
   ///
-  /// Supported on Android, iOS and macOS. It is ignored on the web, and logged as unsupported on Windows and Linux.
+  /// Supported on Android, iOS, macOS, Windows and Linux. It is ignored on the web.
   ///
   /// ```dart
   /// await room.localParticipant?.publishVideoTrack(
