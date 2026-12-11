@@ -174,7 +174,13 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     // attached to a transceiver. Publish it in the muted state without a track
     // instead and let unmute start a new capture on the sender, which is what
     // client-sdk-js does by not restarting muted tracks.
-    final captureStopped = track.muted && !track.isActive;
+    //
+    // Not in an encrypted room. The frame cryptor is set up when the track is
+    // published, from the sender's track, and nothing sets it up again when
+    // unmute attaches a new capture, so a publication that goes out without a
+    // track would keep no cryptor and its audio would reach peers unencrypted.
+    // Encrypted rooms keep the track attached until the cryptor follows it.
+    final captureStopped = track.muted && !track.isActive && room.e2eeManager == null;
 
     final shouldStopOnFailure = !track.isActive;
     try {
