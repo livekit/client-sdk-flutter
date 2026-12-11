@@ -2239,11 +2239,26 @@ extension EngineInternalMethods on Engine {
       kind: rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo,
       init: transceiverInit,
     );
-    await setPreferredCodec(transceiver, track.kind.toString().toLowerCase(), videoCodec);
+    await setPreferredCodec(
+      transceiver,
+      'video',
+      videoCodec,
+      removeFlexFec: isSimulcastEncodings(encodings),
+    );
     return transceiver.sender;
   }
 
-  Future<void> setPreferredCodec(rtc.RTCRtpTransceiver transceiver, String kind, String videoCodec) async {
+  /// Puts [videoCodec] first in the codec preferences of [transceiver].
+  ///
+  /// [removeFlexFec] also stops offering FlexFEC (`flexfec-03`), keeping the order of the other codecs. Pass it for
+  /// simulcast senders: WebRTC allocates them no FlexFEC SSRC, and builds without the fix for livekit/libwebrtc#351
+  /// abort on a stats lookup when such a sender negotiates FlexFEC anyway.
+  Future<void> setPreferredCodec(
+    rtc.RTCRtpTransceiver transceiver,
+    String kind,
+    String videoCodec, {
+    bool removeFlexFec = false,
+  }) async {
     // when setting codec preferences, the capabilites need to be read from
     // the RTCRtpReceiver
     final caps = await rtc.getRtpReceiverCapabilities(kind);
@@ -2256,6 +2271,9 @@ extension EngineInternalMethods on Engine {
     final List<rtc.RTCRtpCodecCapability> unmatched = [];
     for (var c in caps.codecs!) {
       final codec = c.mimeType.toLowerCase();
+      if (removeFlexFec && codec == _flexFecMimeType) {
+        continue;
+      }
       if (codec == 'audio/opus') {
         matched.add(c);
         continue;
@@ -2300,6 +2318,14 @@ extension EngineInternalMethods on Engine {
     }
   }
 }
+
+const _flexFecMimeType = 'video/flexfec-03';
+
+/// Whether a sender with [encodings] sends simulcast, which never offers FlexFEC.
+///
+/// SVC sends a single encoding, so it is not simulcast here.
+@internal
+bool isSimulcastEncodings(List<rtc.RTCRtpEncoding>? encodings) => (encodings?.length ?? 0) > 1;
 
 Future<String?> getConnectedAddress(rtc.RTCPeerConnection pc) async {
   var selectedCandidatePairId = '';

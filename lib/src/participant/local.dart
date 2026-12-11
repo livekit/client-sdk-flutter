@@ -45,6 +45,7 @@ import '../track/local/video.dart';
 import '../track/options.dart';
 import '../types/audio_encoding.dart';
 import '../types/data_stream.dart';
+import '../types/fec_protection.dart';
 import '../types/other.dart';
 import '../types/video_dimensions.dart';
 import 'participant.dart';
@@ -387,12 +388,14 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
           track.transceiver!,
           'video',
           options.videoCodec,
+          removeFlexFec: isSimulcastEncodings(encodings),
         );
       }
 
       await track.setDegradationPreference(
         options.degradationPreference ?? getDefaultDegradationPreference(track.source),
       );
+      await _applyFecProtection(track, options, encodings);
 
       if (kIsWeb && lkBrowser() == BrowserType.firefox && track.kind == TrackType.AUDIO) {
         //TOOD:
@@ -493,12 +496,14 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
           track.transceiver!,
           'video',
           publishOptions.videoCodec,
+          removeFlexFec: isSimulcastEncodings(encodings),
         );
       }
 
       await track.setDegradationPreference(
         publishOptions.degradationPreference ?? getDefaultDegradationPreference(track.source),
       );
+      await _applyFecProtection(track, publishOptions, encodings);
 
       if (kIsWeb && lkBrowser() == BrowserType.firefox && track.kind == TrackType.AUDIO) {
         //TOOD:
@@ -553,6 +558,22 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     );
 
     return pub;
+  }
+
+  /// Applies the FlexFEC protection of [options] to the senders of [track], warning when a simulcast sender, which
+  /// does not offer FlexFEC, makes it ineffective.
+  Future<void> _applyFecProtection(
+    LocalVideoTrack track,
+    VideoPublishOptions options,
+    List<rtc.RTCRtpEncoding>? encodings,
+  ) async {
+    if (isSimulcastEncodings(encodings) && options.fecProtection != FecProtection.disabled) {
+      logger.warning(
+        'fecProtection ${options.fecProtection} is ignored, a simulcast track does not offer FlexFEC; '
+        'publish with simulcast disabled to send FlexFEC',
+      );
+    }
+    await track.setFecProtection(options.fecProtection);
   }
 
   Future<void> removePublishedTrack(String trackSid, {bool notify = true}) async {
@@ -955,10 +976,15 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     }
     final track = publication.track as LocalVideoTrack;
 
-    final backupCodecOpts = publication.backupVideoCodec;
-    if (backupCodecOpts == null) {
+    final backupVideoCodec = publication.backupVideoCodec;
+    if (backupVideoCodec == null) {
       throw Exception('backupCodec settings not specified');
     }
+    // The backup only uses simulcast when the primary track does too. An SVC
+    // primary leaves simulcast on with a single encoding, so the backup's own
+    // setting is what keeps it to a single stream, which FlexFEC needs.
+    final primarySimulcast = (track.lastPublishOptions ?? room.roomOptions.defaultVideoPublishOptions).simulcast;
+    final backupCodecOpts = backupVideoCodec.copyWith(simulcast: primarySimulcast && backupVideoCodec.simulcast);
 
     var options = room.roomOptions.defaultVideoPublishOptions;
     options = options.copyWith(simulcast: backupCodecOpts.simulcast);
@@ -994,8 +1020,15 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     );
 
     // the backup codec publishes over its own sender, so it needs the same
-    // degradation preference the primary sender resolved to.
+    // degradation preference and FlexFEC protection the primary sender uses.
     await track.applyDegradationPreference(simulcastTrack.sender);
+    await track.applyFecProtection(simulcastTrack.sender);
+    if (isSimulcastEncodings(encodings) && track.fecProtection != FecProtection.disabled) {
+      logger.warning(
+        'fecProtection ${track.fecProtection} is ignored for backup codec $backupCodec, a simulcast track does not '
+        'offer FlexFEC; set BackupVideoCodec.simulcast to false to send FlexFEC',
+      );
+    }
 
     final cid = simulcastTrack.sender!.senderId;
 

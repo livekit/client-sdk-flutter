@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:meta/meta.dart';
 
 import '../proto/livekit_rtc.pb.dart' as lk_rtc;
@@ -47,7 +48,13 @@ enum FecProtectionLevel {
   high,
 }
 
-/// FlexFEC protection for a video track, see [RemoteTrackPublication.setFecProtection].
+/// FlexFEC protection for a video track.
+///
+/// The same setting controls both legs:
+/// - Subscribing: the protection the server adds towards this client, see
+///   [RemoteTrackPublication.setFecProtection].
+/// - Publishing: the protection this client adds towards the server, see
+///   [VideoPublishOptions.fecProtection].
 @immutable
 class FecProtection {
   /// How the amount of repair packets is derived.
@@ -96,4 +103,33 @@ extension FecProtectionPBExt on FecProtection {
       FecProtectionLevel.high => lk_rtc.FECProtectionLevel.FEC_LEVEL_HIGH,
     },
   );
+}
+
+/// Conversion to the flutter_webrtc sender type; not exported from the package.
+@internal
+extension FecProtectionRTCExt on FecProtection {
+  /// The sender policy for this protection. Levels map to the same ratios the server uses for subscribers.
+  rtc.RTCRtpFecProtection toRTCType() => switch (mode) {
+    FecProtectionMode.disabled => const rtc.RTCRtpFecProtection(mode: rtc.RTCFecProtectionMode.disabled),
+    FecProtectionMode.adaptive => const rtc.RTCRtpFecProtection(mode: rtc.RTCFecProtectionMode.adaptive),
+    FecProtectionMode.fixed => rtc.RTCRtpFecProtection(
+      mode: rtc.RTCFecProtectionMode.fixed,
+      protectionFactor: level.protectionFactor,
+    ),
+    FecProtectionMode.minimum => rtc.RTCRtpFecProtection(
+      mode: rtc.RTCFecProtectionMode.minimum,
+      protectionFactor: level.protectionFactor,
+    ),
+  };
+}
+
+/// Repair packets per media packet for each level; not exported from the package.
+@internal
+extension FecProtectionLevelRTCExt on FecProtectionLevel {
+  /// Repair packets per media packet, matching the levels the server uses for subscribers.
+  double get protectionFactor => switch (this) {
+    FecProtectionLevel.low => 0.15,
+    FecProtectionLevel.medium => 0.25,
+    FecProtectionLevel.high => 0.35,
+  };
 }

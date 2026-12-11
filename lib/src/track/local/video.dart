@@ -27,6 +27,7 @@ import '../../proto/livekit_models.pb.dart' as lk_models;
 import '../../proto/livekit_rtc.pb.dart' as lk_rtc;
 import '../../stats/stats.dart';
 import '../../support/platform.dart';
+import '../../types/fec_protection.dart';
 import '../../types/other.dart';
 import '../../utils.dart' show isSVCCodec;
 import '../options.dart';
@@ -72,6 +73,13 @@ class LocalVideoTrack extends LocalTrack with VideoTrack {
   Map<(String, int), rtc.RTCRtpEncoding> encodingBackups = {};
 
   DegradationPreference? _degradationPreference;
+
+  /// FlexFEC protection applied to every sender of this track, see [VideoPublishOptions.fecProtection].
+  FecProtection _fecProtection = FecProtection.disabled;
+
+  /// FlexFEC protection applied to every sender of this track.
+  @internal
+  FecProtection get fecProtection => _fecProtection;
 
   @internal
   List<lk_rtc.SubscribedCodec> subscribedCodecs = [];
@@ -585,6 +593,42 @@ extension LocalVideoTrackExt on LocalVideoTrack {
       await sender.setParameters(params);
     } catch (e) {
       logger.warning('Failed to set degradation preference on sender $e');
+    }
+  }
+
+  /// Sets the FlexFEC protection of every sender publishing this track and applies it.
+  @internal
+  Future<void> setFecProtection(FecProtection protection) async {
+    _fecProtection = protection;
+    await applyFecProtection(sender);
+    for (final simulcastCodec in simulcastCodecs.values.toList()) {
+      await applyFecProtection(simulcastCodec.sender);
+    }
+  }
+
+  /// Applies the FlexFEC protection of this track to [sender].
+  ///
+  /// Like the degradation preference, FlexFEC protection is a property of the sender, so a backup codec's sender
+  /// needs it applied separately. It is applied even when disabled, because a sender that negotiated FlexFEC
+  /// otherwise protects adaptively. Never throws: publishing must not fail because the platform cannot set it.
+  @internal
+  Future<void> applyFecProtection(rtc.RTCRtpSender? sender) async {
+    // Browsers have no FEC protection API.
+    if (kIsWeb || sender == null) {
+      return;
+    }
+    final protection = _fecProtection;
+    try {
+      await rtc.Helper.setFecProtection(sender, protection.toRTCType());
+    } on UnsupportedError catch (e) {
+      // A platform flutter_webrtc has no FEC protection API for.
+      if (protection == FecProtection.disabled) {
+        logger.fine('FlexFEC protection is not supported on this platform: ${e.message}');
+      } else {
+        logger.warning('fecProtection $protection is ignored, it is not supported on this platform: ${e.message}');
+      }
+    } catch (e) {
+      logger.warning('Failed to set FlexFEC protection on sender: $e');
     }
   }
 }

@@ -77,6 +77,14 @@ dev_dependencies:
   # whose successor needs Dart 3.12, above this package's floor
   source_helper: ">=1.3.10 <1.4.0"
 
+# TODO: remove before release. flutter-webrtc/flutter-webrtc#2304 (FlexFEC) is not released yet, so the commit is
+# pinned here; switch the flutter_webrtc dependency to the release that includes it.
+dependency_overrides:
+  flutter_webrtc:
+    git:
+      url: https://github.com/flutter-webrtc/flutter-webrtc
+      ref: 196b9a268d6d60b82b7c6aa1763529d1a1ec8e71
+
 import_sorter:
   comments: false
   ignored_files:

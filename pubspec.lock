@@ -291,10 +291,11 @@ packages:
   flutter_webrtc:
     dependency: "direct main"
     description:
-      name: flutter_webrtc
-      sha256: be21e23bface65e18ed01ee912c6f2d5619f3fcee630755a2d76a2c22509d1af
-      url: "https://pub.dev"
-    source: hosted
+      path: "."
+      ref: "196b9a268d6d60b82b7c6aa1763529d1a1ec8e71"
+      resolved-ref: "196b9a268d6d60b82b7c6aa1763529d1a1ec8e71"
+      url: "https://github.com/flutter-webrtc/flutter-webrtc"
+    source: git
     version: "1.7.0"
   glob:
     dependency: transitive
