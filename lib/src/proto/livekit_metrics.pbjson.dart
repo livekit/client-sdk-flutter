@@ -193,6 +193,7 @@ const MetricsRecordingHeader$json = {
     {'1': 'job_id', '3': 8, '4': 1, '5': 9, '10': 'jobId'},
     {'1': 'simulated', '3': 9, '4': 1, '5': 8, '10': 'simulated'},
     {'1': 'redaction_enabled', '3': 10, '4': 1, '5': 8, '10': 'redactionEnabled'},
+    {'1': 'session_summary', '3': 11, '4': 1, '5': 9, '10': 'sessionSummary'},
   ],
   '3': [MetricsRecordingHeader_RoomTagsEntry$json],
   '9': [
@@ -219,5 +220,6 @@ final $typed_data.Uint8List metricsRecordingHeaderDescriptor =
         'cxIbCglyb29tX25hbWUYBiABKAlSCHJvb21OYW1lEkIKD3Jvb21fc3RhcnRfdGltZRgHIAEoCz'
         'IaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXBSDXJvb21TdGFydFRpbWUSFQoGam9iX2lkGAgg'
         'ASgJUgVqb2JJZBIcCglzaW11bGF0ZWQYCSABKAhSCXNpbXVsYXRlZBIrChFyZWRhY3Rpb25fZW'
-        '5hYmxlZBgKIAEoCFIQcmVkYWN0aW9uRW5hYmxlZBo7Cg1Sb29tVGFnc0VudHJ5EhAKA2tleRgB'
-        'IAEoCVIDa2V5EhQKBXZhbHVlGAIgASgJUgV2YWx1ZToCOAFKBAgCEAM=');
+        '5hYmxlZBgKIAEoCFIQcmVkYWN0aW9uRW5hYmxlZBInCg9zZXNzaW9uX3N1bW1hcnkYCyABKAlS'
+        'DnNlc3Npb25TdW1tYXJ5GjsKDVJvb21UYWdzRW50cnkSEAoDa2V5GAEgASgJUgNrZXkSFAoFdm'
+        'FsdWUYAiABKAlSBXZhbHVlOgI4AUoECAIQAw==');

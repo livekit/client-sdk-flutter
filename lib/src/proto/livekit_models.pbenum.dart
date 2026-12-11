@@ -93,6 +93,22 @@ class BackupCodecPolicy extends $pb.ProtobufEnum {
   const BackupCodecPolicy._(super.value, super.name);
 }
 
+/// LiveKit Cloud delivers data of a class only to participants whose can_receive_sensitive_data lists it.
+class SensitivityClass extends $pb.ProtobufEnum {
+  static const SensitivityClass SC_NONE = SensitivityClass._(0, _omitEnumNames ? '' : 'SC_NONE');
+  static const SensitivityClass SC_CALL_INPUT = SensitivityClass._(1, _omitEnumNames ? '' : 'SC_CALL_INPUT');
+
+  static const $core.List<SensitivityClass> values = <SensitivityClass>[
+    SC_NONE,
+    SC_CALL_INPUT,
+  ];
+
+  static final $core.List<SensitivityClass?> _byValue = $pb.ProtobufEnum.$_initByValueList(values, 1);
+  static SensitivityClass? valueOf($core.int value) => value < 0 || value >= _byValue.length ? null : _byValue[value];
+
+  const SensitivityClass._(super.value, super.name);
+}
+
 class TrackType extends $pb.ProtobufEnum {
   static const TrackType AUDIO = TrackType._(0, _omitEnumNames ? '' : 'AUDIO');
   static const TrackType VIDEO = TrackType._(1, _omitEnumNames ? '' : 'VIDEO');
@@ -409,6 +425,49 @@ class PacketTrailerFeature extends $pb.ProtobufEnum {
       value < 0 || value >= _byValue.length ? null : _byValue[value];
 
   const PacketTrailerFeature._(super.value, super.name);
+}
+
+class SensitiveInputErrorReason extends $pb.ProtobufEnum {
+  static const SensitiveInputErrorReason SIE_UNKNOWN =
+      SensitiveInputErrorReason._(0, _omitEnumNames ? '' : 'SIE_UNKNOWN');
+
+  /// Sensitive input is turned off. Start only.
+  static const SensitiveInputErrorReason SIE_DISABLED =
+      SensitiveInputErrorReason._(1, _omitEnumNames ? '' : 'SIE_DISABLED');
+
+  /// The sensitive input ID was already stopped. Start only.
+  static const SensitiveInputErrorReason SIE_INPUT_STOPPED =
+      SensitiveInputErrorReason._(2, _omitEnumNames ? '' : 'SIE_INPUT_STOPPED');
+  static const SensitiveInputErrorReason SIE_CALL_NOT_ANSWERED =
+      SensitiveInputErrorReason._(3, _omitEnumNames ? '' : 'SIE_CALL_NOT_ANSWERED');
+
+  /// The call did not negotiate RFC 4733 telephone events, so its digits exist only in the audio.
+  static const SensitiveInputErrorReason SIE_NO_TELEPHONE_EVENTS =
+      SensitiveInputErrorReason._(4, _omitEnumNames ? '' : 'SIE_NO_TELEPHONE_EVENTS');
+
+  /// The project has no call with this ID in a room.
+  static const SensitiveInputErrorReason SIE_CALL_NOT_FOUND =
+      SensitiveInputErrorReason._(5, _omitEnumNames ? '' : 'SIE_CALL_NOT_FOUND');
+
+  /// The call has no sensitive input with this ID. Stop only.
+  static const SensitiveInputErrorReason SIE_INPUT_NOT_FOUND =
+      SensitiveInputErrorReason._(6, _omitEnumNames ? '' : 'SIE_INPUT_NOT_FOUND');
+
+  static const $core.List<SensitiveInputErrorReason> values = <SensitiveInputErrorReason>[
+    SIE_UNKNOWN,
+    SIE_DISABLED,
+    SIE_INPUT_STOPPED,
+    SIE_CALL_NOT_ANSWERED,
+    SIE_NO_TELEPHONE_EVENTS,
+    SIE_CALL_NOT_FOUND,
+    SIE_INPUT_NOT_FOUND,
+  ];
+
+  static final $core.List<SensitiveInputErrorReason?> _byValue = $pb.ProtobufEnum.$_initByValueList(values, 6);
+  static SensitiveInputErrorReason? valueOf($core.int value) =>
+      value < 0 || value >= _byValue.length ? null : _byValue[value];
+
+  const SensitiveInputErrorReason._(super.value, super.name);
 }
 
 class ParticipantInfo_State extends $pb.ProtobufEnum {
