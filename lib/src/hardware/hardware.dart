@@ -32,16 +32,18 @@ class MediaDevice {
   final String? groupId;
 
   @override
-  bool operator ==(covariant MediaDevice other) {
+  bool operator ==(Object other) {
     if (identical(this, other)) return true;
 
-    return other.deviceId == deviceId && other.kind == kind && other.label == label && other.groupId == groupId;
+    return other is MediaDevice &&
+        other.deviceId == deviceId &&
+        other.kind == kind &&
+        other.label == label &&
+        other.groupId == groupId;
   }
 
   @override
-  int get hashCode {
-    return deviceId.hashCode ^ kind.hashCode ^ label.hashCode;
-  }
+  int get hashCode => Object.hash(deviceId, kind, label, groupId);
 
   @override
   String toString() {
