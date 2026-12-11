@@ -24,5 +24,6 @@ enum ClientDisconnectReason {
   reconnect,
   reconnectRetry,
   leaveReconnect,
+  networkSwitch,
   reconnectAttemptsExceeded,
 }
