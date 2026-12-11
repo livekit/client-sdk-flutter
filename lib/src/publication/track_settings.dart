@@ -121,6 +121,7 @@ lk_rtc.UpdateTrackSettings buildUpdateTrackSettings({
   VideoDimensions? dimensions,
   lk_models.VideoQuality? quality,
   int? fps,
+  lk_rtc.FECProtection? fecProtection,
 }) {
   final settings = lk_rtc.UpdateTrackSettings(
     trackSids: [sid],
@@ -133,5 +134,7 @@ lk_rtc.UpdateTrackSettings buildUpdateTrackSettings({
     settings.quality = quality;
   }
   if (fps != null) settings.fps = fps;
+  // Unlike the other fields, the server keeps the previous protection when this is omitted.
+  if (fecProtection != null) settings.fec = fecProtection;
   return settings;
 }

@@ -29,6 +29,7 @@ import '../proto/livekit_rtc.pb.dart' as lk_rtc;
 import '../track/local/local.dart';
 import '../track/remote/remote.dart';
 import '../track/remote/video.dart';
+import '../types/fec_protection.dart';
 import '../types/other.dart';
 import '../types/video_dimensions.dart';
 import '../utils.dart';
@@ -71,6 +72,12 @@ class RemoteTrackPublication<T extends RemoteTrack> extends TrackPublication<T> 
 
   VideoQuality get videoQuality => _userPreference?.quality ?? VideoQuality.HIGH;
   VideoDimensions? get videoDimensions => _userPreference?.dimensions;
+
+  // Last protection requested through setFecProtection, null if never requested.
+  FecProtection? _fecProtection;
+
+  /// FlexFEC protection last requested through [setFecProtection].
+  FecProtection get fecProtection => _fecProtection ?? FecProtection.disabled;
 
   /// The server may pause the track when they are bandwidth limitations and resume
   /// when there is more capacity. This property will be updated when the track is
@@ -242,6 +249,10 @@ class RemoteTrackPublication<T extends RemoteTrack> extends TrackPublication<T> 
       _adaptiveStreamDimensions = null;
       _adaptiveStreamVisible = true;
 
+      // A protection requested before the track arrived, or kept from an earlier
+      // subscription, is sent with the first settings for the new track.
+      final resendFecProtection = newValue != null && _fecProtection != null;
+
       final roomOptions = participant.room.roomOptions;
       if (roomOptions.adaptiveStream && newValue is RemoteVideoTrack) {
         _adaptiveStreamActive = true;
@@ -260,9 +271,11 @@ class RemoteTrackPublication<T extends RemoteTrack> extends TrackPublication<T> 
           }
         };
 
+        if (resendFecProtection) _lastSentTrackSettings = null;
         _computeVideoViewVisibility(quick: true);
       } else {
         _adaptiveStreamActive = false;
+        if (resendFecProtection) _emitTrackUpdate();
       }
 
       if (newValue != null) {
@@ -330,6 +343,27 @@ class RemoteTrackPublication<T extends RemoteTrack> extends TrackPublication<T> 
     if (!_isManualOperationAllowed()) return;
     _fps = newValue;
     _emitTrackUpdate();
+  }
+
+  /// Requests FlexFEC repair packets from the server for this video track.
+  ///
+  /// The server only sends repair packets when downstream FlexFEC is enabled on
+  /// the server and `flexfec-03` was negotiated for the subscription; otherwise
+  /// the request has no effect. Receiving FlexFEC needs no client option.
+  ///
+  /// The setting can be made before the track is subscribed, is kept across
+  /// resubscriptions, and changes without renegotiation.
+  /// [FecProtection.disabled], the default, stops the repair packets.
+  ///
+  /// Throws an [UnsupportedError] for a non-video track.
+  Future<void> setFecProtection(FecProtection protection) async {
+    if (kind != TrackType.VIDEO) {
+      throw UnsupportedError('FEC protection is only supported for video tracks');
+    }
+    if (protection == _fecProtection) return;
+    _fecProtection = protection;
+    // Without a track the subscription is not active yet; updateTrack sends it once it is.
+    if (subscribed) _emitTrackUpdate();
   }
 
   Future<void> enable() async {
@@ -416,6 +450,7 @@ class RemoteTrackPublication<T extends RemoteTrack> extends TrackPublication<T> 
       dimensions: resolved.dimensions,
       quality: resolved.quality?.toPBType(),
       fps: _fps,
+      fecProtection: _fecProtection?.toPBType(),
     );
   }
 

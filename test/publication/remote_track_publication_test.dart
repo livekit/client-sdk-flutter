@@ -206,6 +206,120 @@ void main() {
       expect(manualSettings.quality, lk_models.VideoQuality.LOW);
     });
   });
+
+  group('setFecProtection', () {
+    RemoteTrackPublication<RemoteVideoTrack> videoPublication(String sid) {
+      final pub = RemoteTrackPublication<RemoteVideoTrack>(
+        participant: room.remoteParticipants.values.first,
+        info: lk_models.TrackInfo(
+          sid: sid,
+          name: 'video',
+          type: lk_models.TrackType.VIDEO,
+        ),
+      );
+      addTearDown(() async => await pub.dispose());
+      return pub;
+    }
+
+    Future<void> attachTrack(RemoteTrackPublication<RemoteVideoTrack> pub) async {
+      final stream = _FakeMediaStream('stream-${pub.sid}');
+      final track = _FakeMediaStreamTrack(id: pub.sid, kind: 'video');
+      await stream.addTrack(track);
+      await pub.updateTrack(RemoteVideoTrack(TrackSource.camera, stream, track));
+    }
+
+    test('is sent with the rest of the track settings once subscribed', () async {
+      const sid = 'TR_remote_pub_fec';
+      final pub = videoPublication(sid);
+
+      // Not subscribed yet: kept, not sent.
+      await pub.setFecProtection(const FecProtection.fixed(FecProtectionLevel.medium));
+      expect(pub.fecProtection, const FecProtection.fixed(FecProtectionLevel.medium));
+      expect(lastSettingsFor(sid), isNull);
+
+      await attachTrack(pub);
+      final attached = lastSettingsFor(sid);
+      expect(attached, isNotNull, reason: 'attaching the track should send the requested protection');
+      expect(attached!.fec.mode, lk_rtc.FECProtectionMode.FEC_MODE_FIXED);
+      expect(attached.fec.level, lk_rtc.FECProtectionLevel.FEC_LEVEL_MEDIUM);
+      expect(attached.quality, lk_models.VideoQuality.HIGH);
+
+      await pub.setFecProtection(FecProtection.adaptive);
+      expect(lastSettingsFor(sid)!.fec.mode, lk_rtc.FECProtectionMode.FEC_MODE_ADAPTIVE);
+
+      // Other settings repeat the protection, since the server replaces them on every update.
+      await pub.setVideoQuality(VideoQuality.LOW);
+      final quality = lastSettingsFor(sid)!;
+      expect(quality.quality, lk_models.VideoQuality.LOW);
+      expect(quality.fec.mode, lk_rtc.FECProtectionMode.FEC_MODE_ADAPTIVE);
+
+      await pub.setFecProtection(FecProtection.disabled);
+      final disabled = lastSettingsFor(sid)!;
+      expect(disabled.hasFec(), isTrue, reason: 'disabled must be sent explicitly to stop the repairs');
+      expect(disabled.fec.mode, lk_rtc.FECProtectionMode.FEC_MODE_DISABLED);
+    });
+
+    test('is omitted until requested', () async {
+      const sid = 'TR_remote_pub_fec_unset';
+      final pub = videoPublication(sid);
+      await attachTrack(pub);
+
+      await pub.disable();
+      expect(lastSettingsFor(sid)!.hasFec(), isFalse);
+      expect(pub.fecProtection, FecProtection.disabled);
+    });
+
+    test('is sent again for a new subscription', () async {
+      const sid = 'TR_remote_pub_fec_resubscribe';
+      final pub = videoPublication(sid);
+      await attachTrack(pub);
+      await pub.setFecProtection(const FecProtection.minimum(FecProtectionLevel.high));
+
+      await pub.updateTrack(null);
+      container.wsConnector.sentData.clear();
+      await attachTrack(pub);
+
+      final resubscribed = lastSettingsFor(sid);
+      expect(resubscribed, isNotNull);
+      expect(resubscribed!.fec.mode, lk_rtc.FECProtectionMode.FEC_MODE_MINIMUM);
+      expect(resubscribed.fec.level, lk_rtc.FECProtectionLevel.FEC_LEVEL_HIGH);
+    });
+
+    test('is sent again for a new subscription with adaptive stream', () async {
+      await room.dispose();
+      await connectTestRoom(roomOptions: const RoomOptions(adaptiveStream: true));
+
+      const sid = 'TR_remote_pub_fec_adaptive';
+      final pub = videoPublication(sid);
+      await attachTrack(pub);
+      await pub.setFecProtection(FecProtection.adaptive);
+
+      await pub.updateTrack(null);
+      container.wsConnector.sentData.clear();
+      await attachTrack(pub);
+
+      final resubscribed = lastSettingsFor(sid);
+      expect(resubscribed, isNotNull);
+      expect(resubscribed!.fec.mode, lk_rtc.FECProtectionMode.FEC_MODE_ADAPTIVE);
+    });
+
+    test('throws for audio tracks', () async {
+      const sid = 'TR_remote_pub_fec_audio';
+      final pub = RemoteTrackPublication<RemoteAudioTrack>(
+        participant: room.remoteParticipants.values.first,
+        info: lk_models.TrackInfo(
+          sid: sid,
+          name: 'audio',
+          type: lk_models.TrackType.AUDIO,
+        ),
+      );
+      addTearDown(() async => await pub.dispose());
+
+      await expectLater(pub.setFecProtection(FecProtection.adaptive), throwsUnsupportedError);
+      expect(pub.fecProtection, FecProtection.disabled);
+      expect(lastSettingsFor(sid), isNull);
+    });
+  });
 }
 
 class _FakeMediaStream extends rtc.MediaStream {
