@@ -18,7 +18,7 @@ import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
 import '../mock/e2e_container.dart';
 import '../mock/peerconnection_mock.dart';
-import 'signal_client_test.dart' show joinResponse, offerResponse;
+import 'signal_client_test.dart' show joinResponse;
 
 const _full = 10 * 1024 * 1024;
 
@@ -41,12 +41,14 @@ void main() {
     }
   }
 
-  /// Starts a full reconnect and answers its join, leaving it to wait for the subscriber offer.
-  /// The new, empty publisher channels exist from here on, but the reconnect has not finished.
+  /// Starts a full reconnect and answers its join, leaving it to wait for the subscriber offer, or
+  /// for the answer to its offer with one peer connection. The new, empty publisher channels exist
+  /// from here on, but the reconnect has not finished.
   Future<void> startFullReconnect() async {
+    container.autoAnswerOffers = false;
     final ws = container.wsConnector;
     final previousHandlers = ws.handlers;
-    container.engine.fullReconnectOnNext = true;
+    container.engine.setFullReconnectOnNext(true);
     ws.onDispose();
     for (var i = 0; i < 200 && identical(ws.handlers, previousHandlers); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
@@ -55,7 +57,7 @@ void main() {
     ws.onData(joinResponse.writeToBuffer());
   }
 
-  void finishFullReconnect() => container.wsConnector.onData(offerResponse.writeToBuffer());
+  Future<void> finishFullReconnect() => container.completeJoin();
 
   /// Fills the reliable channel and sends once, so the engine's cached status also says it is full.
   Future<void> fillReliableChannel() async {
@@ -75,7 +77,7 @@ void main() {
 
     // The replaced channel never reports a drain, only the new one is empty.
     await startFullReconnect();
-    finishFullReconnect();
+    await finishFullReconnect();
 
     await wait.timeout(const Duration(seconds: 1));
   });
@@ -148,7 +150,7 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(markerSent, isFalse, reason: 'the write went out before the reconnect finished');
 
-    finishFullReconnect();
+    await finishFullReconnect();
     await write.timeout(const Duration(seconds: 2));
     expect(markerSent, isTrue, reason: 'the write never reached the new channel');
   });

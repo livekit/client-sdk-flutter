@@ -46,7 +46,6 @@ import '../track/options.dart';
 import '../types/audio_encoding.dart';
 import '../types/data_stream.dart';
 import '../types/other.dart';
-import '../types/participant_permissions.dart';
 import '../types/video_dimensions.dart';
 import 'participant.dart';
 
@@ -86,7 +85,9 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
       name: info.name,
     );
 
-    await participant.updateFromInfo(info);
+    // The room has not assigned localParticipant yet, so the initial
+    // permissions are not a change to notify.
+    await participant.updateFromInfo(info, notify: false);
 
     if (lkPlatformIs(PlatformType.iOS)) {
       BroadcastManager().addListener(participant._broadcastStateChanged);
@@ -111,8 +112,8 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
 
   @override
   @internal
-  Future<bool> updateFromInfo(lk_models.ParticipantInfo info) async {
-    final didUpdate = await super.updateFromInfo(info);
+  Future<bool> updateFromInfo(lk_models.ParticipantInfo info, {bool notify = true}) async {
+    final didUpdate = await super.updateFromInfo(info, notify: notify);
     if (!didUpdate) return false;
 
     // Reconcile local mute state with the server's copy.
@@ -638,14 +639,29 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     final tracks = trackPublications.values.toList();
     trackPublications.clear();
     for (LocalTrackPublication track in tracks) {
-      if (track.track is LocalAudioTrack) {
-        await publishAudioTrack(track.track as LocalAudioTrack);
-      } else if (track.track is LocalVideoTrack) {
-        final videoTrack = track.track as LocalVideoTrack;
-        // a full reconnect replaced the peer connection, so any simulcast
-        // codec senders the track still holds belong to the old one
-        videoTrack.clearSimulcastState();
-        await publishVideoTrack(videoTrack);
+      // one track failing to republish must not leave the others unpublished
+      try {
+        if (track.track is LocalAudioTrack) {
+          await publishAudioTrack(track.track as LocalAudioTrack);
+        } else if (track.track is LocalVideoTrack) {
+          final videoTrack = track.track as LocalVideoTrack;
+          // a full reconnect replaced the peer connection, so any simulcast
+          // codec senders the track still holds belong to the old one
+          videoTrack.clearSimulcastState();
+          await publishVideoTrack(videoTrack);
+        }
+      } catch (error, stackTrace) {
+        logger.warning('Failed to re-publish ${track.source} track ${track.sid}: $error', error, stackTrace);
+        // The room closed while the track was republished: the disconnect ends the session, so neither this track
+        // nor the ones after it are reported or republished. Only a closed engine means that: the connection state
+        // also reads disconnected while a dropped signal socket reconnects, and the remaining tracks must still be
+        // republished then.
+        if (room.engine.isClosed) return;
+        // The publish failed after registering the replacement (a processor's onPublish threw, for example), so the
+        // track is still published.
+        if (trackPublications.values.any((pub) => pub.track == track.track)) continue;
+        // the publication is gone, so tell apps that track their tracks through events
+        [events, room.events].emit(LocalTrackUnpublishedEvent(participant: this, publication: track));
       }
     }
   }
@@ -929,23 +945,6 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
   @internal
   Iterable<lk_rtc.TrackPublishedResponse> publishedTracksInfo() =>
       trackPublications.values.map((e) => e.toPBTrackPublishedResponse());
-
-  @internal
-  @override
-  ParticipantPermissions? setPermissions(ParticipantPermissions newValue) {
-    final oldValue = super.setPermissions(newValue);
-    if (oldValue != null) {
-      // notify
-      [events, room.events].emit(
-        ParticipantPermissionsUpdatedEvent(
-          participant: this,
-          permissions: newValue,
-          oldPermissions: oldValue,
-        ),
-      );
-    }
-    return oldValue;
-  }
 
   Future<void> publishAdditionalCodecForPublication(
     LocalTrackPublication publication,

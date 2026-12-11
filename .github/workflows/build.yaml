@@ -29,7 +29,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
       - name: Dart Format Check
         run: dart format . --set-exit-if-changed
@@ -40,7 +40,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
       - name: Import Sorter Check
         run: dart run import_sorter:main --no-comments --exit-if-changed
@@ -51,10 +51,23 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
       - name: Check version consistency
         run: dart run scripts/check_version.dart
+
+  publish-validation-check:
+    name: Publish Validation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-flutter
+      # Warnings are ignored: the exact flutter_webrtc pin always gives one,
+      # and the publish runs with --force. Errors fail the job.
+      - name: Validate package
+        run: dart pub publish --dry-run --ignore-warnings
 
   dart-analyze-check:
     name: Dart Analyze
@@ -62,7 +75,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
       - name: Dart Analyze Check
         run: flutter analyze
@@ -79,10 +92,14 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
-      - name: Dart Test Check
-        run: flutter test
+      # The mock server speaks both signal paths. Each run pins the tests that do not choose a
+      # mode to one of them, so both stay covered whichever one is the default.
+      - name: Dart Test Check (two peer connections)
+        run: flutter test --dart-define=LK_TEST_SINGLE_PC=false
+      - name: Dart Test Check (single peer connection)
+        run: flutter test --dart-define=LK_TEST_SINGLE_PC=true
 
   native-test-check:
     name: Native Test
@@ -93,7 +110,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - name: Native Test Check
         run: swift test --package-path test/native
 
@@ -103,7 +120,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
         with:
           java-version: "17.x"
@@ -117,7 +134,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
       - name: Ensure iOS SDK is available
         run: |
@@ -154,7 +171,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
       - name: Build for Windows
         working-directory: ./example
@@ -166,7 +183,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
       # See the iOS job, same flutter tool rsync recursion workaround.
       - name: Move example build dir outside the repository
@@ -191,7 +208,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
         with:
           java-version: "17.x"
@@ -209,7 +226,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
         with:
           java-version: "17.x"
@@ -223,7 +240,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
         with:
           java-version: "17.x"

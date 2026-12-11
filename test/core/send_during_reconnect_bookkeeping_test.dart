@@ -74,7 +74,7 @@ void main() {
     // The full reconnect runs to the end while the old channel's buffered amount read is still pending.
     final ws = container.wsConnector;
     final previous = ws.handlers;
-    container.engine.fullReconnectOnNext = true;
+    container.engine.setFullReconnectOnNext(true);
     final reconnected = container.room.events.waitFor<RoomReconnectedEvent>(duration: const Duration(seconds: 5));
     ws.onDispose();
     for (var i = 0; i < 200 && identical(ws.handlers, previous); i++) {
@@ -115,7 +115,7 @@ void main() {
         paused.complete();
         await resume.future;
       });
-      container.engine.fullReconnectOnNext = true;
+      container.engine.setFullReconnectOnNext(true);
       container.wsConnector.onDispose();
       await paused.future.timeout(const Duration(seconds: 2));
 
@@ -142,7 +142,7 @@ void main() {
       paused.complete();
       await resume.future;
     });
-    container.engine.fullReconnectOnNext = true;
+    container.engine.setFullReconnectOnNext(true);
     container.wsConnector.onDispose();
     await paused.future.timeout(const Duration(seconds: 2));
 

@@ -21,9 +21,15 @@ import 'package:web/web.dart' as web;
 import '../../extensions.dart';
 import '../../logger.dart';
 import '../../options.dart';
+import '../../utils.dart';
+import '../http_client.dart';
 import '../websocket.dart';
 
 // ignore: avoid_web_libraries_in_flutter
+
+// The browser owns the socket, so a HEAD only warms its DNS and TLS caches.
+Future<void> lkPrepareConnection(Uri uri, NetworkOptions networkOptions, int ticket) =>
+    sdkHttpHead(uri, networkOptions: networkOptions);
 
 Future<LiveKitWebSocketWeb> lkWebSocketConnect(
   Uri uri, {
@@ -82,9 +88,21 @@ class LiveKitWebSocketWeb extends LiveKitWebSocket {
     }
 
     final completer = Completer<LiveKitWebSocketWeb>();
-    final ws = web.WebSocket(uri.toString());
+    final web.WebSocket ws;
+    try {
+      ws = web.WebSocket(uri.toString());
+    } catch (error) {
+      // The browser can reject the URL right away, with an error that repeats it. On web the
+      // access token is a query parameter of that URL, and the SDK logs this error and throws it
+      // to the app, so only a description of it with the token masked is kept. The browser's
+      // stack trace is dropped too, because it starts with the same message.
+      throw WebSocketException('Failed to connect', uri.redactingAccessTokenIn('$error'));
+    }
     ws.onOpen.listen((_) => completer.complete(LiveKitWebSocketWeb._(ws, options)));
-    ws.onError.listen((e) => completer.completeError(WebSocketException('Failed to connect', e)));
+    // A socket that fails after opening also fires `error`; the close listener handles that case.
+    ws.onError.listen((e) {
+      if (!completer.isCompleted) completer.completeError(WebSocketException('Failed to connect', e));
+    });
     return completer.future;
   }
 }

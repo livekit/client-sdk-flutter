@@ -25,7 +25,7 @@ import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
 import '../mock/e2e_container.dart';
 import '../mock/peerconnection_mock.dart';
 import '../mock/websocket_mock.dart';
-import 'signal_client_test.dart' show joinResponse, offerResponse;
+import 'signal_client_test.dart' show joinResponse;
 
 lk_models.DataPacket _marker() => lk_models.DataPacket(
   kind: lk_models.DataPacket_Kind.RELIABLE,
@@ -64,11 +64,13 @@ void main() {
     return sent;
   }
 
-  /// Starts a full reconnect and answers its join, leaving it to wait for the subscriber offer.
-  /// The new publisher channels exist from here on, but the reconnect has not finished.
+  /// Starts a full reconnect and answers its join, leaving it to wait for the subscriber offer, or
+  /// for the answer to its offer with one peer connection. The new publisher channels exist from
+  /// here on, but the reconnect has not finished.
   Future<void> startFullReconnect() async {
+    container.autoAnswerOffers = false;
     final previousHandlers = ws.handlers;
-    container.engine.fullReconnectOnNext = true;
+    container.engine.setFullReconnectOnNext(true);
     ws.onDispose();
     for (var i = 0; i < 200 && identical(ws.handlers, previousHandlers); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
@@ -82,7 +84,7 @@ void main() {
 
   Future<void> finishFullReconnect() async {
     final reconnected = container.room.events.waitFor<RoomReconnectedEvent>(duration: const Duration(seconds: 5));
-    ws.onData(offerResponse.writeToBuffer());
+    await container.completeJoin();
     await reconnected;
   }
 
@@ -142,7 +144,7 @@ void main() {
     for (var i = 0; i < 200 && identical(ws.handlers, previousHandlers); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
-    expect(ws.uri?.queryParameters['reconnect'], '1', reason: 'this test needs a resume');
+    expect(isResumeUri(ws.uri!), isTrue, reason: 'this test needs a resume');
 
     final send = container.engine.sendDataPacket(_marker(), reliability: Reliability.reliable);
     await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -171,15 +173,17 @@ void main() {
 
     // Hold the primary connection in connecting so the resume is still running after its reconnect
     // response has replayed the buffer.
-    final primary = container.engine.subscriber!.pc as MockPeerConnection;
+    final primary = container.primaryTransport.pc as MockPeerConnection;
     primary.connectionState = RTCPeerConnectionState.RTCPeerConnectionStateConnecting;
+    // With one peer connection the resume also waits for its restart offer to be answered.
+    container.autoAnswerOffers = false;
 
     final previousHandlers = ws.handlers;
     ws.onDispose();
     for (var i = 0; i < 200 && identical(ws.handlers, previousHandlers); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
-    expect(ws.uri?.queryParameters['reconnect'], '1', reason: 'this test needs a resume');
+    expect(isResumeUri(ws.uri!), isTrue, reason: 'this test needs a resume');
 
     final responded = container.engine.events.waitFor<SignalReconnectedEvent>(duration: const Duration(seconds: 2));
     ws.onData(
@@ -187,10 +191,10 @@ void main() {
     );
     await responded;
     // The resume sets restartingIce right before it waits for the primary connection.
-    for (var i = 0; i < 200 && container.engine.subscriber?.restartingIce != true; i++) {
+    for (var i = 0; i < 200 && !container.primaryTransport.restartingIce; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
-    expect(container.engine.subscriber?.restartingIce, isTrue, reason: 'the resume never waited for the primary');
+    expect(container.primaryTransport.restartingIce, isTrue, reason: 'the resume never waited for the primary');
 
     // The replay is over and the resume is waiting for the primary. A send here used to be parked
     // in the resend buffer, which nothing replayed again.
@@ -198,6 +202,7 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 50));
 
     final reconnected = container.room.events.waitFor<RoomReconnectedEvent>(duration: const Duration(seconds: 5));
+    await container.answerHeldOffer();
     primary.connectionState = RTCPeerConnectionState.RTCPeerConnectionStateConnected;
     await reconnected;
     await send.timeout(const Duration(seconds: 2));

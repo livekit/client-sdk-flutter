@@ -1,6 +1,7 @@
 import 'dart:convert' show json;
 
 import 'package:fixnum/fixnum.dart';
+import 'package:meta/meta.dart';
 
 import '../exceptions.dart';
 import '../logger.dart';
@@ -9,6 +10,7 @@ import '../proto/livekit_rtc.pb.dart' as lk_models;
 import 'http_client.dart';
 import 'websocket.dart' show WebSocketException;
 
+@internal
 class RegionUrlProvider {
   Uri serverUrl;
 
@@ -148,6 +150,18 @@ extension RegionSettingsExtension on lk_models.RegionSettings {
 bool isCloudUrl(Uri uri) {
   final host = uri.host.toLowerCase();
   return host.endsWith('.livekit.cloud') || host.endsWith('.livekit.run');
+}
+
+/// Whether [a] and [b] name the same server: TLS or not, host, effective port, and the
+/// nonempty path segments, as the signal URL keeps them. `wss` matches `https`, and `ws`
+/// matches `http`.
+bool isSameServer(Uri? a, Uri b) => a != null && _endpointOf(a) == _endpointOf(b);
+
+String _endpointOf(Uri uri) {
+  final secure = uri.isScheme('https') || uri.isScheme('wss');
+  final port = uri.hasPort ? uri.port : (secure ? 443 : 80);
+  final path = uri.pathSegments.where((s) => s.isNotEmpty).map(Uri.encodeComponent).join('/');
+  return '$secure ${uri.host} $port $path';
 }
 
 /// Whether [url] is a region URL the SDK may fail over to.

@@ -41,9 +41,9 @@ import '../proto/livekit_rtc.pb.dart' as lk_rtc;
 import '../rpc/rpc_client_manager.dart';
 import '../rpc/rpc_server_manager.dart';
 import '../support/disposable.dart';
-import '../support/http_client.dart';
 import '../support/platform.dart';
 import '../support/region_url_provider.dart';
+import '../support/websocket.dart';
 import '../track/audio_management.dart';
 import '../track/local/audio.dart';
 import '../track/local/video.dart';
@@ -129,6 +129,9 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
   final Engine engine;
   // suppport for multiple event listeners
   late final EventsListener<EngineEvent> _engineListener;
+
+  // true while disconnect() is tearing the room down itself
+  bool _disconnecting = false;
   //
   late EventsListener<SignalEvent> _signalListener;
 
@@ -141,6 +144,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
 
   /// Lets tests install a provider with known regions, so a failover can be
   /// exercised without reaching a real LiveKit Cloud endpoint.
+  @internal
   @visibleForTesting
   set regionUrlProviderForTesting(RegionUrlProvider? provider) {
     _regionUrlProvider = provider;
@@ -267,6 +271,22 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
   /// - perform DNS resolution and pre-warm the DNS cache
   /// - establish TLS connection and cache TLS keys
   ///
+  /// On native platforms, for an eligible `wss` server, the next [connect] to
+  /// the same server within 30 seconds sends its signal upgrade over the
+  /// connection opened here, without a new TCP or TLS handshake. A server is
+  /// eligible without certificate pinning, an HTTP proxy, or IO or HTTP
+  /// overrides. This is best effort: when the connection is gone or the server
+  /// differs, [connect] opens its own.
+  ///
+  /// The hand-off is skipped whenever an `HttpOverrides` or `IOOverrides` is
+  /// active, including a global one. Otherwise the prepared connection follows
+  /// the current zone: trust from `SecurityContext.defaultContext` and the
+  /// environment proxy. If `dart:io` initialized its cached WebSocket client
+  /// inside a scoped `HttpOverrides.runWithHttpOverrides` (reading or setting
+  /// `WebSocket.userAgent` also initializes it), and a later prepare and
+  /// connect run outside it, the prepared connect does not use the policy that
+  /// the cached client kept. TLS verification always runs.
+  ///
   /// With LiveKit Cloud, it will also determine the best edge data center for
   /// the current client to connect to if a token is provided.
 
@@ -275,19 +295,28 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       return;
     }
     logger.info('prepareConnection to $url');
+    final ticket = startSignalPrepare();
     try {
       if (isCloudUrl(Uri.parse(url)) && token != null) {
-        _regionUrlProvider = RegionUrlProvider(token: token, url: url, networkOptions: roomOptions.networkOptions);
-        final regionUrl = await _regionUrlProvider!.getNextBestRegionUrl();
+        // the region of an earlier project must not outlive its provider
+        if (!isSameServer(_regionUrlProvider?.getServerUrl(), Uri.parse(url))) _regionUrl = null;
+        final provider = _regionUrlProvider = RegionUrlProvider(
+          token: token,
+          url: url,
+          networkOptions: roomOptions.networkOptions,
+        );
+        final regionUrl = await provider.getNextBestRegionUrl();
+        // the Room moved on to another provider while this lookup ran
+        if (!identical(provider, _regionUrlProvider)) return;
         // we will not replace the regionUrl if an attempt had already started
         // to avoid overriding regionUrl after a new connection attempt had started
         if (regionUrl != null && connectionState == ConnectionState.disconnected) {
           _regionUrl = regionUrl;
-          await sdkHttpHead(Uri.parse(toHttpUrl(regionUrl)), networkOptions: roomOptions.networkOptions);
+          await prepareSignalConnection(Uri.parse(toHttpUrl(regionUrl)), roomOptions.networkOptions, ticket: ticket);
           logger.fine('prepared connection to ${regionUrl}');
         }
       } else {
-        await sdkHttpHead(Uri.parse(toHttpUrl(url)), networkOptions: roomOptions.networkOptions);
+        await prepareSignalConnection(Uri.parse(toHttpUrl(url)), roomOptions.networkOptions, ticket: ticket);
       }
     } catch (e) {
       logger.warning('could not prepare connection: $e');
@@ -666,6 +695,8 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     ..on<EngineRestartedEvent>((event) async {
       // re-publish all tracks
       await localParticipant?.rePublishAllTracks();
+      // The room may have closed or started another reconnect while the tracks were republished.
+      if (engine.isClosed || connectionState != ConnectionState.connected) return;
 
       for (var participant in _remoteParticipants.toList()) {
         for (var pub in participant.trackPublications.values.toList()) {
@@ -695,6 +726,8 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       notifyListeners();
     })
     ..on<EngineDisconnectedEvent>((event) async {
+      // disconnect() tears down and reports the disconnect it started itself
+      if (_disconnecting) return;
       // Suppress while a full reconnect is either pending or running — the
       // engine is going to re-establish the session, this is not a real
       // disconnect. Both flags are needed since the attempt consumes the
@@ -786,6 +819,20 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
         trackSid = streamId;
       }
 
+      // In single peer connection mode the track id is generated locally, not the
+      // TR_ prefixed sid from the server, so the media section's mid finds the track.
+      if (trackSid == null || !trackSid.startsWith('TR')) {
+        final mapped = await engine.getTrackIdForReceiver(event.receiver);
+        if (mapped != null) {
+          trackSid = mapped;
+        } else {
+          logger.warning(
+            'could not map track ${event.track.id} of participant $participantSid to a track sid, '
+            'stream $streamId',
+          );
+        }
+      }
+
       final participant = _remoteParticipants.findBySid(participantSid);
       try {
         if (trackSid == null || trackSid.isEmpty) {
@@ -823,18 +870,29 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       }
     });
 
-  /// Disconnects from the room, notifying server of disconnection.
+  /// Leaves the room. Sends a best effort Leave request and returns once the
+  /// engine and the room are torn down, without waiting on the server, so
+  /// connect() may be called again immediately. A call made while another
+  /// disconnect() is tearing down returns at once, without waiting for it.
   Future<void> disconnect() async {
-    final bool isPendingReconnect = engine.isPendingReconnect;
-    if (engine.isClosed && !isPendingReconnect && engine.connectionState == ConnectionState.disconnected) {
+    // A call while a disconnect() is tearing down, from the app or from a
+    // callback that teardown runs, has nothing left to do.
+    if (_disconnecting) return;
+    if (engine.isClosed && !engine.isPendingReconnect && engine.connectionState == ConnectionState.disconnected) {
       logger.warning('Engine is already closed');
       return;
     }
-    await engine.disconnect();
-    if (!isPendingReconnect) {
-      await _engineListener.waitFor<EngineDisconnectedEvent>(duration: const Duration(seconds: 10));
+    _disconnecting = true;
+    try {
+      await engine.disconnect();
+      await _cleanUp();
+    } finally {
+      _disconnecting = false;
     }
-    await _cleanUp();
+    // Reported only once the room is torn down, so a listener that connects
+    // again on this event cannot have its new session cleared by the teardown.
+    events.emit(RoomDisconnectedEvent(reason: DisconnectReason.clientInitiated));
+    notifyListeners();
   }
 
   Future<void> setE2EEEnabled(bool enabled) async {
@@ -1314,6 +1372,9 @@ extension RoomDebugMethods on Room {
   /// - [disconnectSignalOnResumeNoMessages] is the same, but the server closes
   ///   the socket before sending anything, for the next three resumes.
   /// - [leaveRequestFullReconnect] makes the server send a `Leave{RECONNECT}`.
+  /// - [failOnV1Path] makes the next connect over the /rtc/v1 signal path fail
+  ///   as if the server lacked it, so the client falls back to /rtc and dual
+  ///   peer connection. Client side only, it can be set before connecting.
   Future<void> sendSimulateScenario({
     int? speakerUpdate,
     bool? nodeFailure,
@@ -1326,14 +1387,22 @@ extension RoomDebugMethods on Room {
     bool? disconnectSignalOnResume,
     bool? disconnectSignalOnResumeNoMessages,
     bool? leaveRequestFullReconnect,
+    bool? failOnV1Path,
   }) async {
+    if (failOnV1Path ?? false) {
+      engine.failNextV1Path();
+      return;
+    }
     if (signalReconnect != null && signalReconnect) {
-      await engine.signalClient.cleanUp();
+      await engine.signalClient.simulateSignalDrop();
       return;
     }
     if (fullReconnect != null && fullReconnect) {
-      engine.fullReconnectOnNext = true;
-      await engine.signalClient.cleanUp();
+      // With no socket there is nothing to drop, and a pending full reconnect
+      // would turn the next real resume into one.
+      if (!engine.signalClient.hasSocket) return;
+      engine.setFullReconnectOnNext(true);
+      await engine.signalClient.simulateSignalDrop();
       return;
     }
     engine.signalClient.sendSimulateScenario(
@@ -1350,7 +1419,7 @@ extension RoomDebugMethods on Room {
     // The server only acts on the next resume, so start one now. Mirrors the
     // post action in client-sdk-js.
     if ((disconnectSignalOnResume ?? false) || (disconnectSignalOnResumeNoMessages ?? false)) {
-      await engine.signalClient.cleanUp();
+      await engine.signalClient.simulateSignalDrop();
     }
   }
 }

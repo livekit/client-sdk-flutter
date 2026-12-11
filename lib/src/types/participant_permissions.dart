@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import 'package:collection/collection.dart';
 import 'package:meta/meta.dart';
 
 import '../proto/livekit_models.pb.dart' as lk_models;
@@ -33,6 +34,39 @@ class ParticipantPermissions {
     this.canUpdateMetadata = false,
     this.canPublishSources = const [],
   });
+
+  static const _sourcesEquality = ListEquality<lk_models.TrackSource>();
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ParticipantPermissions &&
+          other.canSubscribe == canSubscribe &&
+          other.canPublish == canPublish &&
+          other.canPublishData == canPublishData &&
+          other.hidden == hidden &&
+          other.canUpdateMetadata == canUpdateMetadata &&
+          _sourcesEquality.equals(other.canPublishSources, canPublishSources);
+
+  @override
+  int get hashCode => Object.hash(
+    canSubscribe,
+    canPublish,
+    canPublishData,
+    hidden,
+    canUpdateMetadata,
+    _sourcesEquality.hash(canPublishSources),
+  );
+
+  @override
+  String toString() =>
+      'ParticipantPermissions('
+      'canSubscribe: $canSubscribe, '
+      'canPublish: $canPublish, '
+      'canPublishData: $canPublishData, '
+      'hidden: $hidden, '
+      'canUpdateMetadata: $canUpdateMetadata, '
+      'canPublishSources: $canPublishSources)';
 }
 
 extension ParticipantPermissionExt on lk_models.ParticipantPermission {
