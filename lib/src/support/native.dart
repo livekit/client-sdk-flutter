@@ -362,7 +362,7 @@ class Native {
   }
 
   @internal
-  static Future<void> stopVisualizer(String trackId, {required String visualizerId}) async {
+  static Future<bool> stopVisualizer(String trackId, {required String visualizerId}) async {
     try {
       await channel.invokeMethod<void>(
         'stopVisualizer',
@@ -371,8 +371,10 @@ class Native {
           'visualizerId': visualizerId,
         },
       );
+      return true;
     } catch (error) {
       logger.warning('stopVisualizer did throw $error');
+      return false;
     }
   }
 
