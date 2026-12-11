@@ -31,6 +31,14 @@ dev_dependencies:
     sdk: flutter
   flutter_lints: ^4.0.0
 
+# TODO: remove together with the override in the package's pubspec.yaml once flutter_webrtc releases
+# flutter-webrtc/flutter-webrtc#2304 (FlexFEC).
+dependency_overrides:
+  flutter_webrtc:
+    git:
+      url: https://github.com/flutter-webrtc/flutter-webrtc
+      ref: a284da26264787088f91fe0bbc30e32b9d25189a
+
 # The following section is specific to Flutter.
 flutter:
   # Swift Package Manager is disabled for the example because this app lives inside the

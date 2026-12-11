@@ -52,11 +52,20 @@ class LiveKitClient {
   /// [enableWARP] and [zeroPlayoutDelay] are enabled by default on native
   /// platforms. Pass `false` to opt out. They are applied only through this
   /// call, so an app that never calls [initialize] keeps WebRTC's defaults.
+  ///
+  /// [enableFlexFec] lets published video tracks sent as a single stream offer
+  /// FlexFEC (`flexfec-03`) forward error correction and send repair packets to
+  /// the server, see [VideoPublishOptions.fecProtection]. Disabled by default.
+  /// Receiving needs no switch: WebRTC always accepts `flexfec-03` on subscribed
+  /// video tracks, see [RemoteTrackPublication.setFecProtection]. It is a
+  /// process-wide WebRTC setting, so it takes effect only when passed here
+  /// before WebRTC initializes. Native platforms only; ignored on the web.
   static Future<void> initialize({
     bool bypassVoiceProcessing = false,
     AudioSessionOptions? initialAudioSessionOptions,
     bool enableWARP = true,
     bool zeroPlayoutDelay = true,
+    bool enableFlexFec = false,
   }) async {
     if (lkPlatformIsMobile()) {
       // bypassVoiceProcessing controls only WebRTC voice processing. Android
@@ -70,6 +79,7 @@ class LiveKitClient {
           includeAndroidAudioConfiguration: lkPlatformIs(PlatformType.android),
           enableWARP: enableWARP,
           zeroPlayoutDelay: zeroPlayoutDelay,
+          enableFlexFec: enableFlexFec,
         ),
       );
       if (lkPlatformIs(PlatformType.android) && initialAudioSessionOptions != null) {
@@ -83,6 +93,7 @@ class LiveKitClient {
           includeAndroidAudioConfiguration: false,
           enableWARP: enableWARP,
           zeroPlayoutDelay: zeroPlayoutDelay,
+          enableFlexFec: enableFlexFec,
         ),
       );
     }
