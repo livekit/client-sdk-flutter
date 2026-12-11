@@ -63,6 +63,17 @@ Requires `cargo-make`, `protoc` and `tera`. Re-run `cargo make dart-package` whe
 
 Two things to know about that hook: it picks the locally built library purely on target *OS*, not architecture, so a host build can be bundled into an iOS or Android build by mistake — verify the desktop target first when debugging. And its download mode (used when no local library is present) fetches `build-<triple>.zip` from the `livekit-ffi` GitHub release matching the package version and verifies its SHA-256, so a version whose release lacks assets fails at build time rather than at runtime.
 
+## Web backend on livekit-client (experimental)
+
+On web, `Room` runs its session through `lib/src/core/backend/` instead of the Dart engine. livekit-client (the JS SDK) owns signaling, peer connections and reconnects. Dart keeps capture, rendering, adaptive stream decisions and the participant model. Build with `--dart-define=LIVEKIT_WEB_DART_ENGINE=true` to use the Dart engine on web instead.
+
+- `room_backend.dart` is the seam: `RoomBackend` (commands, `supportedFeatures`), `RoomBackendJoin`, and the `ParticipantIdentity` / `TrackSid` id types. `room_backend_event.dart` is the sealed `RoomBackendEvent` a backend reports through its sink. `Room` queues events in `BackendEventQueue` (held while a join is applied, dropped after a disconnect) and applies them in one exhaustive switch, so a new event does not compile until `Room` handles it.
+- `js/` is the livekit-client backend: `bindings/` holds the typed extension types (one file per area, typed event subscriptions in `JsRoomEvents`, option objects as object literals), `convert.dart` the conversions, `js_event_bridge.dart` maps JS events to `RoomBackendEvent`, `js_room_backend.dart` the commands. The module is loaded at runtime from the web-only asset `assets/js/livekit-client.esm.js` (refresh with `scripts/fetch_livekit_js.sh <version>` and keep `kBundledLiveKitJsVersion` in sync).
+- Only files under `lib/src/core/backend/js/` and `backend_web.dart` may import `dart:js_interop` for the backend, and only `bindings/module.dart` uses `dart:js_interop_unsafe`.
+- A listener must not declare more arguments than livekit-client passes to its event, dart2js throws on that. Optional publish options are setters set only when Dart has a value, a key present with null replaces a livekit-client default.
+- Code that talks to `room.engine` directly must check `room.backend` first, the engine is never connected when a backend is set. Features a backend lacks call `room.requireFeature(RoomBackendFeature...)`.
+- Tests: `debugRoomBackendFactory` runs `Room` on `test/mock/fake_room_backend.dart` on the VM (`test/core/backend/`). `livekit_js_bundle_test.dart` checks the bindings against the bundled build (version, exports, event names and argument counts, members), run it after refreshing the bundle. The JS backend itself is only exercised in a browser.
+
 ## Common pitfalls (from issue history)
 
 - `flutter_webrtc` is pinned to an exact version on purpose: livekit_client and flutter_webrtc must agree on the same WebRTC-SDK native pods, and mismatches break user builds (CocoaPods conflicts). Bump it only in sync with a matching WebRTC-SDK version.

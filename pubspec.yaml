@@ -84,6 +84,11 @@ import_sorter:
     - \/lib\/src\/proto\/*
 
 flutter:
+  assets:
+    # livekit-client for the web backend (lib/src/core/backend/js/). Flutter
+    # 3.41+ leaves it out of native builds, older versions bundle it everywhere.
+    - path: assets/js/livekit-client.esm.js
+      platforms: [web]
   plugin:
     platforms:
       ios:

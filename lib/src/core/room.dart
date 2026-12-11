@@ -54,6 +54,10 @@ import '../types/other.dart';
 import '../types/rpc.dart';
 import '../types/transcription_segment.dart';
 import '../utils.dart' show isSVCCodec, unpackStreamId;
+import 'backend/backend.dart';
+import 'backend/backend_event_queue.dart';
+import 'backend/room_backend.dart';
+import 'backend/room_backend_event.dart';
 import 'engine.dart';
 import 'participant_collection.dart';
 import 'pending_track_queue.dart';
@@ -70,7 +74,7 @@ import 'pending_track_queue.dart';
 class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
   // expose engine's params
   /// connection state of the room
-  ConnectionState get connectionState => engine.connectionState;
+  ConnectionState get connectionState => _backend?.connectionState ?? engine.connectionState;
   ConnectOptions get connectOptions => engine.connectOptions;
   RoomOptions get roomOptions => engine.roomOptions;
 
@@ -127,6 +131,30 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
 
   @internal
   final Engine engine;
+
+  /// Runs the session instead of [engine] when set, see [RoomBackend]. Null on
+  /// native platforms, where the Dart engine is used.
+  late final RoomBackend? _backend;
+
+  /// Orders what [_backend] reports and holds it while a join is applied.
+  late final _backendEvents = BackendEventQueue(_handleBackendEvent);
+
+  @internal
+  RoomBackend? get backend => _backend;
+
+  /// Whether this room can use [feature]. Always true on the Dart engine.
+  @internal
+  bool supportsFeature(RoomBackendFeature feature) => _backend?.supportedFeatures.contains(feature) ?? true;
+
+  /// Throws [UnsupportedError] when this room runs on a [RoomBackend] without
+  /// [feature].
+  @internal
+  void requireFeature(RoomBackendFeature feature) {
+    if (!supportsFeature(feature)) {
+      throw UnsupportedError('${feature.label} is not supported yet on ${_backend!.name}');
+    }
+  }
+
   // suppport for multiple event listeners
   late final EventsListener<EngineEvent> _engineListener;
 
@@ -200,6 +228,8 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
              connectOptions: connectOptions,
              roomOptions: roomOptions,
            ) {
+    _backend = createPlatformRoomBackend(_backendEvents.add);
+
     //
     dataStreams = createDataStreams(this);
 
@@ -239,6 +269,8 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
         }
       }
       _pendingSidCompleters.clear();
+      // backend events must not reach the room while it is torn down
+      _backendEvents.reset();
       // clean up routine
       await _cleanUp();
       // reject any in-flight RPC calls
@@ -254,6 +286,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       await _signalListener.dispose();
       // dispose all listeners for Engine
       await _engineListener.dispose();
+      await _backend?.dispose();
       // dispose the engine
       await this.engine.dispose();
     });
@@ -291,7 +324,15 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
   /// the current client to connect to if a token is provided.
 
   Future<void> prepareConnection(String url, String? token) async {
-    if (engine.connectionState != ConnectionState.disconnected) {
+    if (connectionState != ConnectionState.disconnected) {
+      return;
+    }
+    if (_backend case final backend?) {
+      try {
+        await backend.prepareConnection(url, token);
+      } catch (e) {
+        logger.warning('could not prepare connection: $e');
+      }
       return;
     }
     logger.info('prepareConnection to $url');
@@ -340,6 +381,17 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     }
     connectOptions ??= ConnectOptions();
     _pendingTrackQueue.updateTtl(connectOptions.timeouts.subscribe);
+
+    if (_backend case final backend?) {
+      return _connectWithBackend(
+        backend,
+        url,
+        token,
+        connectOptions: connectOptions,
+        roomOptions: effectiveRoomOptions,
+        fastConnectOptions: fastConnectOptions,
+      );
+    }
     // ignore: deprecated_member_use_from_same_package
     if ((effectiveRoomOptions.encryption != null || effectiveRoomOptions.e2eeOptions != null) &&
         engine.e2eeManager == null) {
@@ -463,6 +515,84 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       _connectInProgress = false;
       if (!didConnect) {
         await NativeAudioManagement.stop();
+      }
+    }
+  }
+
+  Future<void> _connectWithBackend(
+    RoomBackend backend,
+    String url,
+    String token, {
+    required ConnectOptions connectOptions,
+    required RoomOptions roomOptions,
+    FastConnectOptions? fastConnectOptions,
+  }) async {
+    // ignore: deprecated_member_use_from_same_package
+    if (roomOptions.encryption != null || roomOptions.e2eeOptions != null) {
+      requireFeature(RoomBackendFeature.e2ee);
+    }
+    engine.connectOptions = connectOptions;
+    engine.roomOptions = roomOptions;
+
+    // Events reported while connecting wait until the join is applied.
+    _backendEvents.hold();
+    final RoomBackendJoin join;
+    try {
+      join = await backend.connect(url, token, connectOptions: connectOptions, roomOptions: roomOptions);
+    } catch (_) {
+      _backendEvents.reset();
+      rethrow;
+    }
+    try {
+      // The first room info is state, not a change, so no events for it.
+      _roomInfo = join.room;
+      _name = join.room.name;
+      _metadata = join.room.metadata;
+      _isRecording = join.room.activeRecording;
+      _serverVersion = join.serverVersion;
+      _serverRegion = join.serverRegion;
+
+      _localParticipant ??= await LocalParticipant.createFromInfo(room: this, info: join.localParticipant);
+
+      final joinedParticipants = await _participantUpdateLock.synchronized(() async {
+        final participants = <RemoteParticipant>[];
+        for (final info in join.otherParticipants) {
+          participants.add((await _getOrCreateRemoteParticipant(info)).participant);
+        }
+        return participants;
+      });
+      for (final participant in joinedParticipants) {
+        await _flushPendingTracks(participant: participant);
+      }
+
+      events.emit(RoomConnectedEvent(room: this, metadata: _metadata));
+    } finally {
+      // Deliver what happened since the join, now that the snapshot is applied.
+      _backendEvents.release();
+    }
+
+    if (fastConnectOptions != null) {
+      final participant = _localParticipant!;
+      final microphone = fastConnectOptions.microphone;
+      if (microphone.track != null) {
+        await participant.publishAudioTrack(microphone.track as LocalAudioTrack);
+      } else if (microphone.enabled == true) {
+        await participant.setMicrophoneEnabled(true, audioCaptureOptions: roomOptions.defaultAudioCaptureOptions);
+      }
+      final camera = fastConnectOptions.camera;
+      if (camera.track != null) {
+        await participant.publishVideoTrack(camera.track as LocalVideoTrack);
+      } else if (camera.enabled == true) {
+        await participant.setCameraEnabled(true, cameraCaptureOptions: roomOptions.defaultCameraCaptureOptions);
+      }
+      final screen = fastConnectOptions.screen;
+      if (screen.track != null) {
+        await participant.publishVideoTrack(screen.track as LocalVideoTrack);
+      } else if (screen.enabled == true) {
+        await participant.setScreenShareEnabled(
+          true,
+          screenShareCaptureOptions: roomOptions.defaultScreenShareCaptureOptions,
+        );
       }
     }
   }
@@ -878,6 +1008,24 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     // A call while a disconnect() is tearing down, from the app or from a
     // callback that teardown runs, has nothing left to do.
     if (_disconnecting) return;
+    if (_backend case final backend?) {
+      if (backend.connectionState == ConnectionState.disconnected && _localParticipant == null) {
+        logger.warning('Room is already disconnected');
+        return;
+      }
+      _disconnecting = true;
+      // What the backend reports while it leaves belongs to the ended session.
+      _backendEvents.reset();
+      try {
+        await backend.disconnect();
+        await _cleanUp();
+      } finally {
+        _disconnecting = false;
+      }
+      events.emit(RoomDisconnectedEvent(reason: DisconnectReason.clientInitiated));
+      notifyListeners();
+      return;
+    }
     if (engine.isClosed && !engine.isPendingReconnect && engine.connectionState == ConnectionState.disconnected) {
       logger.warning('Engine is already closed');
       return;
@@ -1179,7 +1327,10 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     events.emit(event);
   }
 
-  Future<bool> _handleParticipantDisconnect(String identity) async {
+  /// [whileReconnecting] also reports the departure while the room is
+  /// reconnecting. A backend reports the participants a full reconnect drops
+  /// that way, where the Dart engine reports them on EngineFullRestartingEvent.
+  Future<bool> _handleParticipantDisconnect(String identity, {bool whileReconnecting = false}) async {
     final participant = _remoteParticipants.removeByIdentity(identity);
     if (participant == null) return false;
 
@@ -1189,7 +1340,12 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
 
     await participant.removeAllPublishedTracks(notify: true);
 
-    emitWhenConnected(ParticipantDisconnectedEvent(participant: participant));
+    final event = ParticipantDisconnectedEvent(participant: participant);
+    if (whileReconnecting && connectionState == ConnectionState.reconnecting) {
+      events.emit(event);
+    } else {
+      emitWhenConnected(event);
+    }
     return true;
   }
 
@@ -1296,8 +1452,12 @@ extension RoomPrivateMethods on Room {
   /// server assigned unique room id.
   /// returns once a sid has been issued by the server.
   Future<String> getSid() async {
-    if (engine.connectionState == ConnectionState.disconnected) {
+    if (connectionState == ConnectionState.disconnected) {
       return '';
+    }
+
+    if (_backend case final backend?) {
+      return backend.getSid();
     }
 
     if (_roomInfo != null && _roomInfo!.sid.isNotEmpty) {
@@ -1389,6 +1549,18 @@ extension RoomDebugMethods on Room {
     bool? leaveRequestFullReconnect,
     bool? failOnV1Path,
   }) async {
+    if (_backend case final backend?) {
+      final scenario = switch ((nodeFailure, migration, serverLeave, signalReconnect, fullReconnect)) {
+        (true, _, _, _, _) => 'node-failure',
+        (_, true, _, _, _) => 'migration',
+        (_, _, true, _, _) => 'server-leave',
+        (_, _, _, true, _) => 'signal-reconnect',
+        (_, _, _, _, true) => 'full-reconnect',
+        _ => null,
+      };
+      if (scenario == null) throw UnsupportedError('This simulated scenario is not supported yet on ${backend.name}');
+      return backend.simulateScenario(scenario);
+    }
     if (failOnV1Path ?? false) {
       engine.failNextV1Path();
       return;
@@ -1587,6 +1759,7 @@ extension RoomRPCMethods on Room {
   /// The handler should return a string payload to send back to the caller.
   /// If the handler returns null, an error will be sent back to the caller.
   void registerRpcMethod(String method, RpcRequestHandler handler) {
+    requireFeature(RoomBackendFeature.rpc);
     _rpcServerManager.registerMethod(method, handler);
   }
 
@@ -1603,6 +1776,7 @@ extension RPCMethods on LocalParticipant {
   /// @returns A future that resolves with the response payload or rejects with [RpcError].
   /// @throws [RpcError] on failure. Details in `message`.
   Future<String> performRpc(PerformRpcParams params) {
+    room.requireFeature(RoomBackendFeature.rpc);
     return room._rpcClientManager.performRpc(params);
   }
 }
@@ -1628,6 +1802,9 @@ extension DataStreamRoomMethods on Room {
         reason: DataStreamErrorReason.HandlerAlreadyRegistered,
       );
     }
+    if (!supportsFeature(RoomBackendFeature.dataStreams)) {
+      logger.warning('Incoming data streams are not delivered yet on ${_backend?.name} ("$topic")');
+    }
     dataStreams.registerTextStreamHandler(topic, callback);
   }
 
@@ -1643,6 +1820,9 @@ extension DataStreamRoomMethods on Room {
         message: 'A byte stream handler for topic "${topic}" has already been set.',
         reason: DataStreamErrorReason.HandlerAlreadyRegistered,
       );
+    }
+    if (!supportsFeature(RoomBackendFeature.dataStreams)) {
+      logger.warning('Incoming data streams are not delivered yet on ${_backend?.name} ("$topic")');
     }
     dataStreams.registerByteStreamHandler(topic, callback);
   }
@@ -1666,4 +1846,96 @@ extension DataStreamRoomMethods on Room {
   @internal
   Future<void> validateParticipantHasNoActiveDataStreams(String participantIdentity) =>
       dataStreams.closeStreamsFrom(participantIdentity);
+}
+
+/// Applies what a [RoomBackend] reports through the same paths the Dart
+/// engine's events take.
+extension _RoomBackendEvents on Room {
+  Future<void> _handleBackendEvent(RoomBackendEvent event) async {
+    switch (event) {
+      case ParticipantInfoChanged(:final info):
+        // Late events for a session that already ended.
+        if (_localParticipant == null) return;
+        await _onParticipantUpdateEvent([info]);
+      case ParticipantLeft(:final identity):
+        if (await _participantUpdateLock.synchronized(
+          () => _handleParticipantDisconnect(identity, whileReconnecting: true),
+        )) {
+          notifyListeners();
+        }
+      case RemoteTrackSubscribed():
+        await _onBackendTrackSubscribed(event);
+      case RemoteTrackUnsubscribed(:final participantIdentity, :final trackSid):
+        final participant = _remoteParticipants.byIdentity[participantIdentity];
+        final publication = participant?.getTrackPublicationBySid(trackSid);
+        final track = publication?.track;
+        if (participant == null || publication == null || track == null) return;
+        [participant.events, events].emit(
+          TrackUnsubscribedEvent(participant: participant, track: track, publication: publication),
+        );
+        await publication.updateTrack(null);
+      case ActiveSpeakersChanged(:final speakers):
+        final activeSids = {for (final speaker in speakers) speaker.sid};
+        _onSignalSpeakersChangedEvent([
+          for (final speaker in speakers) lk_models.SpeakerInfo(sid: speaker.sid, level: speaker.level, active: true),
+          // The backend reports the full list, the Dart path expects changes.
+          for (final previous in _activeSpeakers)
+            if (!activeSids.contains(previous.sid)) lk_models.SpeakerInfo(sid: previous.sid, level: 0, active: false),
+        ]);
+      case RoomInfoChanged(:final info):
+        _applyRoomUpdate(info);
+      case DataPacketReceived(:final participantIdentity, :final payload, :final topic):
+        final sender = participantIdentity.isEmpty ? null : _remoteParticipants.byIdentity[participantIdentity];
+        final received = DataReceivedEvent(
+          participant: sender,
+          participantIdentity: participantIdentity,
+          data: payload,
+          topic: topic,
+        );
+        sender?.events.emit(received);
+        events.emit(received);
+      case LocalTrackRepublished(:final previousSid, :final info):
+        await _localParticipant?.didRepublishViaBackend(previousSid, info);
+      case SessionResuming():
+        events.emit(const RoomResumingEvent());
+      case SessionReconnecting():
+        events.emit(const RoomReconnectingEvent());
+      case SessionReconnected():
+        events.emit(const RoomReconnectedEvent());
+      case SessionEnded(:final reason):
+        if (_disconnecting) return;
+        // Nothing queued after the end belongs to a live session.
+        _backendEvents.reset();
+        // A disconnect() from a callback the cleanup runs has nothing left to
+        // do and must not report a second disconnect.
+        _disconnecting = true;
+        try {
+          await _cleanUp();
+        } finally {
+          _disconnecting = false;
+        }
+        events.emit(RoomDisconnectedEvent(reason: reason));
+        notifyListeners();
+    }
+  }
+
+  Future<void> _onBackendTrackSubscribed(RemoteTrackSubscribed event) async {
+    final participant = _remoteParticipants.byIdentity[event.participantIdentity];
+    if (participant == null) {
+      logger.warning(
+        '[RoomBackend] track ${event.trackSid} subscribed for unknown participant ${event.participantIdentity}',
+      );
+      return;
+    }
+    try {
+      await participant.addSubscribedMediaTrack(
+        event.track,
+        event.stream,
+        event.trackSid,
+        audioOutputOptions: roomOptions.defaultAudioOutputOptions,
+      );
+    } on TrackSubscriptionExceptionEvent catch (exception) {
+      events.emit(exception);
+    }
+  }
 }
