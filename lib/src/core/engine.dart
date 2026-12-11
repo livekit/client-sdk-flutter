@@ -2112,6 +2112,15 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         logger.fine('updating regions');
         _regionUrlProvider?.setServerReportedRegions(event.regions!);
       }
+      // A Leave that waited behind other signal handlers while a reconnect replaced its socket
+      // asks to reconnect a session that reconnect already left. Asking again would only start
+      // another full reconnect once the running one ends.
+      final asksToReconnect = event.action == lk_rtc.LeaveRequest_Action.RESUME || event.requestsFullReconnect;
+      if (asksToReconnect && !event.socketStillCurrent()) {
+        logger.fine('[Signal] ignoring a Leave from a socket that was already replaced');
+        if (identical(event, _leaveActedOn)) _leaveActedOn = null;
+        return;
+      }
       // Protocol v13: LeaveRequest.action replaces the deprecated canReconnect boolean.
       // canReconnect is still checked for backward compatibility with v12 servers
       // (where action defaults to DISCONNECT=0 since it's unset).
