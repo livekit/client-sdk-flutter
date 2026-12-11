@@ -76,6 +76,19 @@ final $typed_data.Uint8List backupCodecPolicyDescriptor =
     $convert.base64Decode('ChFCYWNrdXBDb2RlY1BvbGljeRIVChFQUkVGRVJfUkVHUkVTU0lPThAAEg0KCVNJTVVMQ0FTVB'
         'ABEg4KClJFR1JFU1NJT04QAg==');
 
+@$core.Deprecated('Use sensitivityClassDescriptor instead')
+const SensitivityClass$json = {
+  '1': 'SensitivityClass',
+  '2': [
+    {'1': 'SC_NONE', '2': 0},
+    {'1': 'SC_CALL_INPUT', '2': 1},
+  ],
+};
+
+/// Descriptor for `SensitivityClass`. Decode as a `google.protobuf.EnumDescriptorProto`.
+final $typed_data.Uint8List sensitivityClassDescriptor =
+    $convert.base64Decode('ChBTZW5zaXRpdml0eUNsYXNzEgsKB1NDX05PTkUQABIRCg1TQ19DQUxMX0lOUFVUEAE=');
+
 @$core.Deprecated('Use trackTypeDescriptor instead')
 const TrackType$json = {
   '1': 'TrackType',
@@ -292,6 +305,27 @@ final $typed_data.Uint8List packetTrailerFeatureDescriptor =
     $convert.base64Decode('ChRQYWNrZXRUcmFpbGVyRmVhdHVyZRIWChJQVEZfVVNFUl9USU1FU1RBTVAQABIQCgxQVEZfRl'
         'JBTUVfSUQQARIRCg1QVEZfVVNFUl9EQVRBEAI=');
 
+@$core.Deprecated('Use sensitiveInputErrorReasonDescriptor instead')
+const SensitiveInputErrorReason$json = {
+  '1': 'SensitiveInputErrorReason',
+  '2': [
+    {'1': 'SIE_UNKNOWN', '2': 0},
+    {'1': 'SIE_DISABLED', '2': 1},
+    {'1': 'SIE_INPUT_STOPPED', '2': 2},
+    {'1': 'SIE_CALL_NOT_ANSWERED', '2': 3},
+    {'1': 'SIE_NO_TELEPHONE_EVENTS', '2': 4},
+    {'1': 'SIE_CALL_NOT_FOUND', '2': 5},
+    {'1': 'SIE_INPUT_NOT_FOUND', '2': 6},
+  ],
+};
+
+/// Descriptor for `SensitiveInputErrorReason`. Decode as a `google.protobuf.EnumDescriptorProto`.
+final $typed_data.Uint8List sensitiveInputErrorReasonDescriptor =
+    $convert.base64Decode('ChlTZW5zaXRpdmVJbnB1dEVycm9yUmVhc29uEg8KC1NJRV9VTktOT1dOEAASEAoMU0lFX0RJU0'
+        'FCTEVEEAESFQoRU0lFX0lOUFVUX1NUT1BQRUQQAhIZChVTSUVfQ0FMTF9OT1RfQU5TV0VSRUQQ'
+        'AxIbChdTSUVfTk9fVEVMRVBIT05FX0VWRU5UUxAEEhYKElNJRV9DQUxMX05PVF9GT1VORBAFEh'
+        'cKE1NJRV9JTlBVVF9OT1RfRk9VTkQQBg==');
+
 @$core.Deprecated('Use paginationDescriptor instead')
 const Pagination$json = {
   '1': 'Pagination',
@@ -426,6 +460,14 @@ const ParticipantPermission$json = {
     },
     {'1': 'can_subscribe_metrics', '3': 12, '4': 1, '5': 8, '10': 'canSubscribeMetrics'},
     {'1': 'can_manage_agent_session', '3': 13, '4': 1, '5': 8, '10': 'canManageAgentSession'},
+    {
+      '1': 'can_receive_sensitive_data',
+      '3': 14,
+      '4': 3,
+      '5': 14,
+      '6': '.livekit.SensitivityClass',
+      '10': 'canReceiveSensitiveData'
+    },
   ],
 };
 
@@ -438,7 +480,9 @@ final $typed_data.Uint8List participantPermissionDescriptor =
         'BmhpZGRlbhIeCghyZWNvcmRlchgIIAEoCEICGAFSCHJlY29yZGVyEi4KE2Nhbl91cGRhdGVfbW'
         'V0YWRhdGEYCiABKAhSEWNhblVwZGF0ZU1ldGFkYXRhEhgKBWFnZW50GAsgASgIQgIYAVIFYWdl'
         'bnQSMgoVY2FuX3N1YnNjcmliZV9tZXRyaWNzGAwgASgIUhNjYW5TdWJzY3JpYmVNZXRyaWNzEj'
-        'cKGGNhbl9tYW5hZ2VfYWdlbnRfc2Vzc2lvbhgNIAEoCFIVY2FuTWFuYWdlQWdlbnRTZXNzaW9u');
+        'cKGGNhbl9tYW5hZ2VfYWdlbnRfc2Vzc2lvbhgNIAEoCFIVY2FuTWFuYWdlQWdlbnRTZXNzaW9u'
+        'ElYKGmNhbl9yZWNlaXZlX3NlbnNpdGl2ZV9kYXRhGA4gAygOMhkubGl2ZWtpdC5TZW5zaXRpdm'
+        'l0eUNsYXNzUhdjYW5SZWNlaXZlU2Vuc2l0aXZlRGF0YQ==');
 
 @$core.Deprecated('Use participantInfoDescriptor instead')
 const ParticipantInfo$json = {
@@ -985,11 +1029,23 @@ const DataPacket$json = {
     },
     {'1': 'sequence', '3': 16, '4': 1, '5': 13, '10': 'sequence'},
     {'1': 'participant_sid', '3': 17, '4': 1, '5': 9, '10': 'participantSid'},
+    {'1': 'metadata', '3': 19, '4': 3, '5': 11, '6': '.livekit.DataPacket.MetadataEntry', '10': 'metadata'},
   ],
+  '3': [DataPacket_MetadataEntry$json],
   '4': [DataPacket_Kind$json],
   '8': [
     {'1': 'value'},
   ],
+};
+
+@$core.Deprecated('Use dataPacketDescriptor instead')
+const DataPacket_MetadataEntry$json = {
+  '1': 'MetadataEntry',
+  '2': [
+    {'1': 'key', '3': 1, '4': 1, '5': 9, '10': 'key'},
+    {'1': 'value', '3': 2, '4': 1, '5': 12, '10': 'value'},
+  ],
+  '7': {'7': true},
 };
 
 @$core.Deprecated('Use dataPacketDescriptor instead')
@@ -1020,8 +1076,10 @@ final $typed_data.Uint8List dataPacketDescriptor =
         'YW1DaHVuaxJECg5zdHJlYW1fdHJhaWxlchgPIAEoCzIbLmxpdmVraXQuRGF0YVN0cmVhbS5Ucm'
         'FpbGVySABSDXN0cmVhbVRyYWlsZXISRQoQZW5jcnlwdGVkX3BhY2tldBgSIAEoCzIYLmxpdmVr'
         'aXQuRW5jcnlwdGVkUGFja2V0SABSD2VuY3J5cHRlZFBhY2tldBIaCghzZXF1ZW5jZRgQIAEoDV'
-        'IIc2VxdWVuY2USJwoPcGFydGljaXBhbnRfc2lkGBEgASgJUg5wYXJ0aWNpcGFudFNpZCIfCgRL'
-        'aW5kEgwKCFJFTElBQkxFEAASCQoFTE9TU1kQAUIHCgV2YWx1ZQ==');
+        'IIc2VxdWVuY2USJwoPcGFydGljaXBhbnRfc2lkGBEgASgJUg5wYXJ0aWNpcGFudFNpZBI9Cght'
+        'ZXRhZGF0YRgTIAMoCzIhLmxpdmVraXQuRGF0YVBhY2tldC5NZXRhZGF0YUVudHJ5UghtZXRhZG'
+        'F0YRo7Cg1NZXRhZGF0YUVudHJ5EhAKA2tleRgBIAEoCVIDa2V5EhQKBXZhbHVlGAIgASgMUgV2'
+        'YWx1ZToCOAEiHwoES2luZBIMCghSRUxJQUJMRRAAEgkKBUxPU1NZEAFCBwoFdmFsdWU=');
 
 @$core.Deprecated('Use encryptedPacketDescriptor instead')
 const EncryptedPacket$json = {
@@ -1166,14 +1224,15 @@ final $typed_data.Uint8List userPacketDescriptor =
 const SipDTMF$json = {
   '1': 'SipDTMF',
   '2': [
-    {'1': 'code', '3': 3, '4': 1, '5': 13, '10': 'code'},
-    {'1': 'digit', '3': 4, '4': 1, '5': 9, '10': 'digit'},
+    {'1': 'code', '3': 3, '4': 1, '5': 13, '8': {}, '10': 'code'},
+    {'1': 'digit', '3': 4, '4': 1, '5': 9, '8': {}, '10': 'digit'},
   ],
 };
 
 /// Descriptor for `SipDTMF`. Decode as a `google.protobuf.DescriptorProto`.
 final $typed_data.Uint8List sipDTMFDescriptor =
-    $convert.base64Decode('CgdTaXBEVE1GEhIKBGNvZGUYAyABKA1SBGNvZGUSFAoFZGlnaXQYBCABKAlSBWRpZ2l0');
+    $convert.base64Decode('CgdTaXBEVE1GEhcKBGNvZGUYAyABKA1CA8BQAlIEY29kZRIZCgVkaWdpdBgEIAEoCUIDwFACUg'
+        'VkaWdpdA==');
 
 @$core.Deprecated('Use transcriptionDescriptor instead')
 const Transcription$json = {
@@ -1965,3 +2024,51 @@ const SubscribedAudioCodec$json = {
 final $typed_data.Uint8List subscribedAudioCodecDescriptor =
     $convert.base64Decode('ChRTdWJzY3JpYmVkQXVkaW9Db2RlYxIUCgVjb2RlYxgBIAEoCVIFY29kZWMSGAoHZW5hYmxlZB'
         'gCIAEoCFIHZW5hYmxlZA==');
+
+@$core.Deprecated('Use sensitiveInputInfoDescriptor instead')
+const SensitiveInputInfo$json = {
+  '1': 'SensitiveInputInfo',
+  '2': [
+    {'1': 'sensitive_input_id', '3': 1, '4': 1, '5': 9, '8': {}, '10': 'sensitiveInputId'},
+  ],
+};
+
+/// Descriptor for `SensitiveInputInfo`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List sensitiveInputInfoDescriptor =
+    $convert.base64Decode('ChJTZW5zaXRpdmVJbnB1dEluZm8SQQoSc2Vuc2l0aXZlX2lucHV0X2lkGAEgASgJQhO6UBBzZW'
+        '5zaXRpdmVJbnB1dElEUhBzZW5zaXRpdmVJbnB1dElk');
+
+@$core.Deprecated('Use stopSensitiveInputResponseDescriptor instead')
+const StopSensitiveInputResponse$json = {
+  '1': 'StopSensitiveInputResponse',
+};
+
+/// Descriptor for `StopSensitiveInputResponse`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List stopSensitiveInputResponseDescriptor =
+    $convert.base64Decode('ChpTdG9wU2Vuc2l0aXZlSW5wdXRSZXNwb25zZQ==');
+
+@$core.Deprecated('Use listSensitiveInputsResponseDescriptor instead')
+const ListSensitiveInputsResponse$json = {
+  '1': 'ListSensitiveInputsResponse',
+  '2': [
+    {'1': 'sensitive_inputs', '3': 1, '4': 3, '5': 11, '6': '.livekit.SensitiveInputInfo', '10': 'sensitiveInputs'},
+  ],
+};
+
+/// Descriptor for `ListSensitiveInputsResponse`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List listSensitiveInputsResponseDescriptor =
+    $convert.base64Decode('ChtMaXN0U2Vuc2l0aXZlSW5wdXRzUmVzcG9uc2USRgoQc2Vuc2l0aXZlX2lucHV0cxgBIAMoCz'
+        'IbLmxpdmVraXQuU2Vuc2l0aXZlSW5wdXRJbmZvUg9zZW5zaXRpdmVJbnB1dHM=');
+
+@$core.Deprecated('Use sensitiveInputErrorDescriptor instead')
+const SensitiveInputError$json = {
+  '1': 'SensitiveInputError',
+  '2': [
+    {'1': 'reason', '3': 1, '4': 1, '5': 14, '6': '.livekit.SensitiveInputErrorReason', '10': 'reason'},
+  ],
+};
+
+/// Descriptor for `SensitiveInputError`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List sensitiveInputErrorDescriptor =
+    $convert.base64Decode('ChNTZW5zaXRpdmVJbnB1dEVycm9yEjoKBnJlYXNvbhgBIAEoDjIiLmxpdmVraXQuU2Vuc2l0aX'
+        'ZlSW5wdXRFcnJvclJlYXNvblIGcmVhc29u');

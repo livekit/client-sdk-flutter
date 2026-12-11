@@ -35,6 +35,37 @@ runs:
         distribution: "temurin"
         java-version: ${{ inputs.java-version }}
 
+    # subosito/flutter-action unpacks the Flutter SDK with unzip, which the
+    # Windows runner image dropped in December 2026
+    # (https://github.com/subosito/flutter-action/issues/408).
+    # Provide a small unzip that extracts with 7-Zip until the action is fixed.
+    - name: Provide unzip on Windows
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        if command -v unzip >/dev/null; then exit 0; fi
+        shim_dir="$RUNNER_TEMP/unzip-shim"
+        mkdir -p "$shim_dir"
+        cat > "$shim_dir/unzip" <<'EOF'
+        #!/usr/bin/env bash
+        # Handles the call flutter-action makes: unzip -q -o <archive> -d <dir>
+        set -euo pipefail
+        dest=.
+        archive=
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            -d) dest="$2"; shift 2 ;;
+            -*) shift ;;
+            *) archive="$1"; shift ;;
+          esac
+        done
+        sevenzip=$(command -v 7z || echo "/c/Program Files/7-Zip/7z.exe")
+        mkdir -p "$dest"
+        "$sevenzip" x -y -bd -o"$dest" "$archive" >/dev/null
+        EOF
+        chmod +x "$shim_dir/unzip"
+        cygpath -w "$shim_dir" >> "$GITHUB_PATH"
+
     - name: Setup Flutter
       uses: subosito/flutter-action@v2
       with:

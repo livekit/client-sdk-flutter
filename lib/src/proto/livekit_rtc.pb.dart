@@ -5824,6 +5824,7 @@ class JoinRequest extends $pb.GeneratedMessage {
     $0.ReconnectReason? reconnectReason,
     $core.String? participantSid,
     SyncState? syncState,
+    $fixnum.Int64? lastPongTimestamp,
   }) {
     final result = create();
     if (clientInfo != null) result.clientInfo = clientInfo;
@@ -5836,6 +5837,7 @@ class JoinRequest extends $pb.GeneratedMessage {
     if (reconnectReason != null) result.reconnectReason = reconnectReason;
     if (participantSid != null) result.participantSid = participantSid;
     if (syncState != null) result.syncState = syncState;
+    if (lastPongTimestamp != null) result.lastPongTimestamp = lastPongTimestamp;
     return result;
   }
 
@@ -5863,6 +5865,7 @@ class JoinRequest extends $pb.GeneratedMessage {
     ..aE<$0.ReconnectReason>(8, _omitFieldNames ? '' : 'reconnectReason', enumValues: $0.ReconnectReason.values)
     ..aOS(9, _omitFieldNames ? '' : 'participantSid')
     ..aOM<SyncState>(10, _omitFieldNames ? '' : 'syncState', subBuilder: SyncState.create)
+    ..aInt64(11, _omitFieldNames ? '' : 'lastPongTimestamp')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -5970,6 +5973,16 @@ class JoinRequest extends $pb.GeneratedMessage {
   void clearSyncState() => $_clearField(10);
   @$pb.TagNumber(10)
   SyncState ensureSyncState() => $_ensure(9);
+
+  /// `timestamp` of the last Pong the client processed before a resume, 0 if not known
+  @$pb.TagNumber(11)
+  $fixnum.Int64 get lastPongTimestamp => $_getI64(10);
+  @$pb.TagNumber(11)
+  set lastPongTimestamp($fixnum.Int64 value) => $_setInt64(10, value);
+  @$pb.TagNumber(11)
+  $core.bool hasLastPongTimestamp() => $_has(10);
+  @$pb.TagNumber(11)
+  void clearLastPongTimestamp() => $_clearField(11);
 }
 
 class WrappedJoinRequest extends $pb.GeneratedMessage {

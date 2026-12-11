@@ -1749,6 +1749,7 @@ const JoinRequest$json = {
     {'1': 'reconnect_reason', '3': 8, '4': 1, '5': 14, '6': '.livekit.ReconnectReason', '10': 'reconnectReason'},
     {'1': 'participant_sid', '3': 9, '4': 1, '5': 9, '10': 'participantSid'},
     {'1': 'sync_state', '3': 10, '4': 1, '5': 11, '6': '.livekit.SyncState', '10': 'syncState'},
+    {'1': 'last_pong_timestamp', '3': 11, '4': 1, '5': 3, '10': 'lastPongTimestamp'},
   ],
   '3': [JoinRequest_ParticipantAttributesEntry$json],
 };
@@ -1777,8 +1778,9 @@ final $typed_data.Uint8List joinRequestDescriptor =
         'lyZWNvbm5lY3QYByABKAhSCXJlY29ubmVjdBJDChByZWNvbm5lY3RfcmVhc29uGAggASgOMhgu'
         'bGl2ZWtpdC5SZWNvbm5lY3RSZWFzb25SD3JlY29ubmVjdFJlYXNvbhInCg9wYXJ0aWNpcGFudF'
         '9zaWQYCSABKAlSDnBhcnRpY2lwYW50U2lkEjEKCnN5bmNfc3RhdGUYCiABKAsyEi5saXZla2l0'
-        'LlN5bmNTdGF0ZVIJc3luY1N0YXRlGkgKGlBhcnRpY2lwYW50QXR0cmlidXRlc0VudHJ5EhAKA2'
-        'tleRgBIAEoCVIDa2V5EhQKBXZhbHVlGAIgASgJUgV2YWx1ZToCOAE=');
+        'LlN5bmNTdGF0ZVIJc3luY1N0YXRlEi4KE2xhc3RfcG9uZ190aW1lc3RhbXAYCyABKANSEWxhc3'
+        'RQb25nVGltZXN0YW1wGkgKGlBhcnRpY2lwYW50QXR0cmlidXRlc0VudHJ5EhAKA2tleRgBIAEo'
+        'CVIDa2V5EhQKBXZhbHVlGAIgASgJUgV2YWx1ZToCOAE=');
 
 @$core.Deprecated('Use wrappedJoinRequestDescriptor instead')
 const WrappedJoinRequest$json = {
