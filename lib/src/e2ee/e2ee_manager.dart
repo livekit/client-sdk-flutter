@@ -59,23 +59,23 @@ class E2EEManager {
             sender: event.publication.track!.sender!,
             identity: event.participant.identity,
             sid: event.publication.sid,
+            onStateChanged: (trackId, state) {
+              if (kDebugMode) {
+                print('Sender::onFrameCryptorStateChanged: $state, trackId:  $trackId');
+              }
+              final participant = event.participant;
+              [event.participant.events, participant.room.events].emit(
+                TrackE2EEStateEvent(
+                  participant: participant,
+                  publication: event.publication,
+                  state: _e2eeStateFromFrameCryptoState(state),
+                ),
+              );
+            },
           );
           if (kIsWeb && event.publication.track!.codec != null) {
             await frameCryptor.updateCodec(event.publication.track!.codec!);
           }
-          frameCryptor.onFrameCryptorStateChanged = (trackId, state) {
-            if (kDebugMode) {
-              print('Sender::onFrameCryptorStateChanged: $state, trackId:  $trackId');
-            }
-            final participant = event.participant;
-            [event.participant.events, participant.room.events].emit(
-              TrackE2EEStateEvent(
-                participant: participant,
-                publication: event.publication,
-                state: _e2eeStateFromFrameCryptoState(state),
-              ),
-            );
-          };
         })
         ..on<LocalTrackUnpublishedEvent>((event) async {
           for (var key in _frameCryptors.keys.toList()) {
@@ -96,23 +96,23 @@ class E2EEManager {
             receiver: event.track.receiver!,
             identity: event.participant.identity,
             sid: event.publication.sid,
+            onStateChanged: (trackId, state) {
+              if (kDebugMode) {
+                print('Receiver::onFrameCryptorStateChanged: $state, trackId: $trackId');
+              }
+              final participant = event.participant;
+              [event.participant.events, participant.room.events].emit(
+                TrackE2EEStateEvent(
+                  participant: participant,
+                  publication: event.publication,
+                  state: _e2eeStateFromFrameCryptoState(state),
+                ),
+              );
+            },
           );
           if (kIsWeb) {
             await frameCryptor.updateCodec(codec.toLowerCase());
           }
-          frameCryptor.onFrameCryptorStateChanged = (trackId, state) {
-            if (kDebugMode) {
-              print('Receiver::onFrameCryptorStateChanged: $state, trackId: $trackId');
-            }
-            final participant = event.participant;
-            [event.participant.events, participant.room.events].emit(
-              TrackE2EEStateEvent(
-                participant: participant,
-                publication: event.publication,
-                state: _e2eeStateFromFrameCryptoState(state),
-              ),
-            );
-          };
         })
         ..on<TrackUnsubscribedEvent>((event) async {
           for (var key in _frameCryptors.keys.toList()) {
@@ -157,6 +157,7 @@ class E2EEManager {
     required RTCRtpSender sender,
     required String identity,
     required String sid,
+    required void Function(String trackId, FrameCryptorState state) onStateChanged,
   }) async {
     final frameCryptor = await frameCryptorFactory.createFrameCryptorForRtpSender(
       participantId: identity,
@@ -164,6 +165,9 @@ class E2EEManager {
       algorithm: _algorithm,
       keyProvider: _keyProvider.keyProvider,
     );
+    // Before it's enabled, as frames can change its state straight away, like when the key is already
+    // known, and state changes before this would be missed
+    frameCryptor.onFrameCryptorStateChanged = onStateChanged;
     _frameCryptors[{identity: sid}] = frameCryptor;
     await frameCryptor.setEnabled(_enabled);
     logger.info('_addRtpSender, setKeyIndex: ${_keyProvider.getLatestIndex(identity)}');
@@ -175,6 +179,7 @@ class E2EEManager {
     required RTCRtpReceiver receiver,
     required String identity,
     required String sid,
+    required void Function(String trackId, FrameCryptorState state) onStateChanged,
   }) async {
     final frameCryptor = await frameCryptorFactory.createFrameCryptorForRtpReceiver(
       participantId: identity,
@@ -182,6 +187,9 @@ class E2EEManager {
       algorithm: _algorithm,
       keyProvider: _keyProvider.keyProvider,
     );
+    // Before it's enabled, as frames can change its state straight away, like when the key is already
+    // known, and state changes before this would be missed
+    frameCryptor.onFrameCryptorStateChanged = onStateChanged;
     _frameCryptors[{identity: sid}] = frameCryptor;
     await frameCryptor.setEnabled(_enabled);
     logger.info('_addRtpReceiver, setKeyIndex: ${_keyProvider.getLatestIndex(identity)}');
