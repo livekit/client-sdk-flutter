@@ -18,7 +18,6 @@ jobs:
       - run: flutter pub get
       - name: Build example web app
         run: |
-          dart compile js ./web/e2ee.worker.dart -o ./example/web/e2ee.worker.dart.js
           cd example
           flutter build web --release --base-href /client-sdk-flutter/
       - name: Deploy to GitHub Pages

@@ -15,7 +15,6 @@ dart run import_sorter:main --no-comments --exit-if-changed  # import order (CI-
 dart run scripts/check_version.dart                      # version consistency (CI-enforced)
 dart run build_runner build                              # json_serializable codegen
 make proto                                               # regen protobufs (needs ../protocol checkout)
-dart compile js ./web/e2ee.worker.dart -o ./example/web/e2ee.worker.dart.js  # E2EE web worker
 ```
 
 CI (`build.yaml`) runs all of the above plus example-app builds for every platform including web/WASM.
@@ -25,7 +24,7 @@ CI (`build.yaml`) runs all of the above plus example-app builds for every platfo
 - `lib/livekit_client.dart` — public API surface; implementation lives in `lib/src/`.
 - `lib/src/core/` — `Room`, `Engine`, `SignalClient`, `Transport`; `lib/src/participant/`, `lib/src/track/`, `lib/src/publication/` — participants, tracks, publications; `lib/src/events.dart` + `lib/src/managers/event.dart` — event system.
 - `lib/src/proto/` — protoc-generated code (from the sibling `protocol` repo); excluded from analysis/format, never edit by hand. Same goes for `*.g.dart` files (json_serializable output in `lib/src/json/` and `lib/src/token_source/`).
-- `lib/src/e2ee/` + top-level `web/` — E2EE. On web, `Room` encrypts through livekit-client and its bundled worker (see the web backend section), it no longer uses the Dart worker `web/e2ee.worker.dart`.
+- `lib/src/e2ee/` — E2EE. On web, `Room` encrypts through livekit-client and its bundled worker (see the web backend section).
 - `example/` — example app, built for all platforms in CI.
 - `test/` — unit tests with mock infrastructure in `test/mock/` (mock peer connection, data channel, websocket; `e2e_container.dart` for room-level tests).
 - Platform code in `android/`, `ios/`, `macos/`, `windows/`, `linux/`, `shared_cpp/`, `shared_swift/`.
