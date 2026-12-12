@@ -1,0 +1,176 @@
+// Copyright 2024 LiveKit, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// A publish waits for the server's answer on the signal connection it was sent on. A full
+// reconnect replaces that connection, and the answer can no longer come. The publish has to fail
+// at once instead of after timeouts.publish, because every other publish waits for it, the
+// republish of the full reconnect too. A republish that a newer full reconnect replaced leaves
+// the tracks it did not get to for the newer one.
+
+@Timeout(Duration(seconds: 5))
+library;
+
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:livekit_client/livekit_client.dart';
+import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
+import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
+import '../mock/e2e_container.dart';
+import '../mock/mediastream_mock.dart';
+import '../mock/peerconnection_mock.dart';
+import '../mock/test_data.dart';
+import '../mock/websocket_mock.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late E2EContainer container;
+  late Room room;
+  late MockWebSocketConnector ws;
+
+  setUp(() async {
+    resetMockDataChannels();
+    container = E2EContainer();
+    room = container.room;
+    ws = container.wsConnector;
+    await container.connectRoom();
+  });
+
+  tearDown(() async {
+    await container.dispose();
+  });
+
+  Future<void> awaitNewSocket(Object? previousHandlers) async {
+    for (var i = 0; i < 200 && identical(ws.handlers, previousHandlers); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(identical(ws.handlers, previousHandlers), isFalse, reason: 'the SDK never opened a new signal socket');
+  }
+
+  // The AddTrackRequests sent over the current socket, oldest first.
+  List<lk_rtc.AddTrackRequest> addTrackRequests() => [
+    for (final data in ws.sentData)
+      if (lk_rtc.SignalRequest.fromBuffer(data) case final request when request.hasAddTrack()) request.addTrack,
+  ];
+
+  Future<lk_rtc.AddTrackRequest> awaitAddTrackRequest(int index) async {
+    for (var i = 0; i < 200 && addTrackRequests().length <= index; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    final requests = addTrackRequests();
+    expect(requests.length, greaterThan(index), reason: 'the SDK never sent AddTrackRequest #${index + 1}');
+    return requests[index];
+  }
+
+  void answer(lk_rtc.AddTrackRequest request) => ws.onData(
+    lk_rtc.SignalResponse(
+      trackPublished: lk_rtc.TrackPublishedResponse(
+        cid: request.cid,
+        track: lk_models.TrackInfo(
+          sid: 'TR_${request.cid}',
+          type: lk_models.TrackType.AUDIO,
+          source: request.source,
+        ),
+      ),
+    ).writeToBuffer(),
+  );
+
+  // Drops the socket with a full reconnect pending, as a peer connection failure does.
+  Future<void> startFullReconnect() async {
+    final handlers = ws.handlers;
+    container.engine.setFullReconnectOnNext(true);
+    ws.onDispose();
+    await awaitNewSocket(handlers);
+    ws.sentData.clear();
+  }
+
+  test('a publish waiting for its answer when a full reconnect starts fails at once', () async {
+    final participant = room.localParticipant!;
+    final publishing = participant.publishAudioTrack(_audioTrack('mic'));
+    await awaitAddTrackRequest(0);
+
+    final failed = Stopwatch()..start();
+    final result = publishing.then<Object?>((_) => null, onError: (Object error) => error);
+    await startFullReconnect();
+    final error = await result.timeout(const Duration(seconds: 1), onTimeout: () => 'still waiting');
+    failed.stop();
+
+    expect(error, isA<TrackPublishException>());
+    expect(failed.elapsed, lessThan(const Duration(seconds: 1)));
+    expect(container.engine.connectOptions.timeouts.publish, greaterThan(const Duration(seconds: 1)));
+  });
+
+  test('a full reconnect that starts during the republish of another one publishes each track once', () async {
+    final participant = room.localParticipant!;
+    final mic = _audioTrack('mic');
+    final second = _audioTrack('second');
+    for (final track in [mic, second]) {
+      participant.addTrackPublication(
+        LocalTrackPublication<LocalAudioTrack>(
+          participant: participant,
+          info: remoteAudioTrack.clone()..sid = 'TR_old_${track.mediaStreamTrack.id}',
+          track: track,
+        ),
+      );
+    }
+    final reconnected = <RoomReconnectedEvent>[];
+    final unpublished = <LocalTrackUnpublishedEvent>[];
+    final listener = room.createListener()
+      ..on<RoomReconnectedEvent>(reconnected.add)
+      ..on<LocalTrackUnpublishedEvent>(unpublished.add);
+    addTearDown(listener.dispose);
+
+    // The first full reconnect joins and starts republishing. Its first AddTrackRequest is never
+    // answered: the second full reconnect replaces the socket first.
+    await startFullReconnect();
+    await container.answerJoin();
+    await awaitAddTrackRequest(0);
+
+    final took = Stopwatch()..start();
+    await startFullReconnect();
+    await container.answerJoin();
+    final waitReconnected = room.events.waitFor<RoomReconnectedEvent>(duration: const Duration(seconds: 2));
+    answer(await awaitAddTrackRequest(0));
+    answer(await awaitAddTrackRequest(1));
+    await waitReconnected;
+    took.stop();
+    // anything the first republish could still do
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+
+    expect(took.elapsed, lessThan(container.engine.connectOptions.timeouts.publish));
+    expect(
+      addTrackRequests().map((request) => request.cid),
+      [mic.getCid(), second.getCid()],
+      reason: 'the second full reconnect publishes both tracks, each once',
+    );
+    expect(participant.trackPublications.values.map((pub) => pub.track), unorderedEquals([mic, second]));
+    expect(unpublished, isEmpty, reason: 'no track was lost to the replaced republish');
+    expect(reconnected, hasLength(1), reason: 'only the second full reconnect reports the reconnect');
+  });
+}
+
+LocalAudioTrack _audioTrack(String id) => _StartedAudioTrack(id);
+
+class _StartedAudioTrack extends LocalAudioTrack {
+  _StartedAudioTrack(String id)
+    : super(
+        TrackSource.microphone,
+        FakeMediaStream('stream_$id'),
+        FakeMediaStreamTrack(id: id, kind: 'audio'),
+        const AudioCaptureOptions(),
+      );
+
+  @override
+  Future<void> startCapture() async {}
+}
