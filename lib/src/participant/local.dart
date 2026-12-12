@@ -154,12 +154,19 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     return result! as LocalTrackPublication<LocalAudioTrack>;
   }
 
+  // Whether [connection], an Engine.signalConnectionId a republish publishes for, was replaced.
+  bool _replaced(int? connection) => connection != null && connection != room.engine.signalConnectionId;
+
   // [connection]: see Engine.addTrack.
   Future<LocalTrackPublication<LocalAudioTrack>?> _publishAudioTrack(
     LocalAudioTrack track, {
     AudioPublishOptions? publishOptions,
     int? connection,
   }) async {
+    // A newer full reconnect took over while this publish waited its turn: it publishes the track itself.
+    if (_replaced(connection)) {
+      throw TrackPublishException('Failed to publish track: the signal connection it was for was replaced');
+    }
     if (audioTrackPublications.any((e) => e.track?.mediaStreamTrack.id == track.mediaStreamTrack.id)) {
       throw TrackPublishException('track already exists');
     }
@@ -254,7 +261,9 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
 
       return pub;
     } catch (error) {
-      if (shouldStopOnFailure) {
+      // A publish that a newer full reconnect took over hands the track to that one's republish, which keeps its
+      // capture and its processor. Stopping the track would destroy a processor kept while muted.
+      if (shouldStopOnFailure && !_replaced(connection)) {
         try {
           await track.stop();
         } catch (stopError) {
@@ -281,6 +290,10 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     VideoPublishOptions? publishOptions,
     int? connection,
   }) async {
+    // A newer full reconnect took over while this publish waited its turn: it publishes the track itself.
+    if (_replaced(connection)) {
+      throw TrackPublishException('Failed to publish track: the signal connection it was for was replaced');
+    }
     if (videoTrackPublications.any((e) => e.track?.mediaStreamTrack.id == track.mediaStreamTrack.id)) {
       throw TrackPublishException('track already exists');
     }

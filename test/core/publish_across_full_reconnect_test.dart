@@ -241,6 +241,8 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 200));
     expect(addTrackRequests().map((r) => r.cid), [mic.getCid()]);
     expect(participant.trackPublications.values.map((pub) => pub.track), [mic]);
+    // handed to the second republish, not stopped: a stop would destroy a processor kept while muted
+    expect(mic.stops, 0);
   });
 
   test('a track that fails to stop does not keep the others capturing', () async {

@@ -515,11 +515,10 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     if (connection != null && connection != _signalConnectionId) {
       throw TrackPublishException('Failed to publish track: the signal connection it was for was replaced');
     }
-    // The answer comes on the signal connection the request is sent on. From the start of a full
-    // reconnect until its new socket is open there is none to send on, and the request would be
-    // dropped. While a resume reconnects, it is queued and sent once the socket is back.
-    final state = signalClient.connectionState;
-    if (!_signalConnectionUp || (state != ConnectionState.connected && state != ConnectionState.reconnecting)) {
+    // The answer comes on the signal connection the request is sent on. Between the start of a full
+    // reconnect and the listener of its new connection there is none, and the request would be
+    // dropped.
+    if (!_signalConnectionUp) {
       throw TrackPublishException('Failed to publish track: no signal connection to publish on');
     }
 
