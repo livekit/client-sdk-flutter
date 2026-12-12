@@ -195,6 +195,25 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
   late EventsListener<SignalEvent> _signalListener = signalClient.createListener(synchronized: true);
 
+  // Ends the waits for the server's answer to a request of the current signal connection. A full
+  // reconnect, a cleanUp and a new connect replace that connection, and the answer would come on
+  // its socket, which is gone. Aborted when the connection is replaced, new with the listener of
+  // the next one.
+  AbortToken _signalAnswers = AbortToken();
+
+  int _signalConnectionId = 0;
+
+  /// Changes whenever the signal connection that publishes and their answers go through is
+  /// replaced: a full reconnect starts, the engine is cleaned up, or a new connect starts. A
+  /// resume keeps it. Work done for one connection reads it to tell that a newer one took over.
+  @internal
+  int get signalConnectionId => _signalConnectionId;
+
+  void _replaceSignalConnection() {
+    _signalConnectionId++;
+    _signalAnswers.abort(_SignalConnectionReplaced());
+  }
+
   int _reconnectAttempts = 0;
   Timer? _reconnectTimeout;
   DateTime? _reconnectStart;
@@ -333,6 +352,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     _v1PathUnavailable = false;
     // disconnect() cancels the signal listeners when it stops a pending
     // reconnect, so a connect starts from a fresh set.
+    _replaceSignalConnection();
     await _signalListener.cancelAll();
     _recreateSignalListener();
     await _connect(
@@ -450,6 +470,8 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   Future<void> cleanUp() async {
     logger.fine('[$objectId] cleanUp()');
 
+    _replaceSignalConnection();
+
     await publisher?.dispose();
     publisher = null;
     _hasPublished = false;
@@ -476,17 +498,31 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
   @internal
   Future<lk_models.TrackInfo> addTrack(lk_rtc.AddTrackRequest req) async {
+    // The answer comes on the signal connection the request is sent on. Between the start of a
+    // full reconnect and its new connection there is none, and the request would be dropped.
+    final answers = _signalAnswers;
+    if (answers.isAborted) {
+      throw TrackPublishException('Failed to publish track: no signal connection to publish on');
+    }
+
     // send request to add track
     signalClient.sendAddTrack(req);
 
     // wait for response, or timeout
-    final event = await _signalListener.waitFor<SignalLocalTrackPublishedEvent>(
-      filter: (event) => event.cid == req.cid,
-      duration: connectOptions.timeouts.publish,
-      onTimeout: () => throw TrackPublishException(),
-    );
-
-    return event.track;
+    try {
+      final event = await answers.guard(
+        _signalListener.waitFor<SignalLocalTrackPublishedEvent>(
+          filter: (event) => event.cid == req.cid,
+          duration: connectOptions.timeouts.publish,
+          onTimeout: () => throw TrackPublishException(),
+        ),
+      );
+      return event.track;
+    } on _SignalConnectionReplaced {
+      // Fail now rather than after timeouts.publish: every publish waits for this one, the
+      // republish of the full reconnect that replaced the connection too.
+      throw TrackPublishException('Failed to publish track: the signal connection was replaced before the answer');
+    }
   }
 
   @internal
@@ -1715,6 +1751,10 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     try {
       events.emit(const EngineFullRestartingEvent());
 
+      // Publishes waiting for an answer from the old connection fail now, and the republish of an
+      // earlier full reconnect leaves its remaining tracks to this one.
+      _replaceSignalConnection();
+
       if (signalClient.connectionState == ConnectionState.connected) {
         await signalClient.cleanUp();
       }
@@ -1838,6 +1878,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
   void _recreateSignalListener() {
     _signalListener = signalClient.createListener(synchronized: true);
+    _signalAnswers = AbortToken();
     _setUpSignalListeners();
   }
 
@@ -2345,6 +2386,12 @@ Future<String?> getConnectedAddress(rtc.RTCPeerConnection pc) async {
   }
   final selectedID = report.values['remoteCandidateId'] as String;
   return candidates[selectedID];
+}
+
+/// Ends the waits for answers on a signal connection that was replaced.
+class _SignalConnectionReplaced implements Exception {
+  @override
+  String toString() => 'the signal connection was replaced';
 }
 
 /// Ends a resume because a full reconnect was requested while it ran. A [MediaConnectException],
