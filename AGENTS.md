@@ -40,7 +40,7 @@ There is no dynamic library to load on the web, so `ffi.dart` splits native/web 
 
 ### Data streams
 
-`lib/src/data_stream/` has two implementations behind one interface (`data_streams.dart`, conditional import): `data_streams_native.dart` delegates to the Rust core, which implements **data streams v2** (inline single-packet sends, deflate-raw compression, UTF-8-aware chunking, MTU-bounded headers); `data_streams_web.dart` is the original Dart v1 code, kept because the cdylib can't run in a browser. `Room` on web does not use it: the web backend hands `Room` its own `DataStreams` (`backend/js/js_data_streams.dart`), so data streams there are livekit-client's.
+`lib/src/data_stream/` sits behind one interface (`data_streams.dart`, conditional import). On native, `data_streams_native.dart` delegates to the Rust core, which implements **data streams v2** (inline single-packet sends, deflate-raw compression, UTF-8-aware chunking, MTU-bounded headers). On web, `data_streams_web.dart` is only a stub: the web backend hands `Room` its own `DataStreams` (`backend/js/js_data_streams.dart`), so data streams there are livekit-client's.
 
 Two things to know when touching the native path:
 
