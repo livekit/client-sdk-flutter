@@ -693,10 +693,15 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       notifyListeners();
     })
     ..on<EngineRestartedEvent>((event) async {
+      // Read on arrival. The next reconnect attempt starts from a timer, after this event has
+      // arrived, so this is the connection of the full reconnect that just ended.
+      final connection = engine.signalConnectionId;
+      bool superseded() => engine.signalConnectionId != connection;
       // re-publish all tracks
-      await localParticipant?.rePublishAllTracks();
+      await localParticipant?.rePublishTracksAfterRestart(superseded);
       // The room may have closed or started another reconnect while the tracks were republished.
-      if (engine.isClosed || connectionState != ConnectionState.connected) return;
+      // A newer full reconnect republishes what is left and reports the reconnect itself.
+      if (engine.isClosed || superseded() || connectionState != ConnectionState.connected) return;
 
       for (var participant in _remoteParticipants.toList()) {
         for (var pub in participant.trackPublications.values.toList()) {
