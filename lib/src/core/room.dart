@@ -698,7 +698,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       final connection = engine.signalConnectionId;
       bool superseded() => engine.signalConnectionId != connection;
       // re-publish all tracks
-      await localParticipant?.rePublishTracksAfterRestart(superseded);
+      await localParticipant?.rePublishTracksAfterRestart(connection);
       // The room may have closed or started another reconnect while the tracks were republished.
       // A newer full reconnect republishes what is left and reports the reconnect itself.
       if (engine.isClosed || superseded() || connectionState != ConnectionState.connected) return;

@@ -154,9 +154,11 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     return result! as LocalTrackPublication<LocalAudioTrack>;
   }
 
+  // [connection]: see Engine.addTrack.
   Future<LocalTrackPublication<LocalAudioTrack>?> _publishAudioTrack(
     LocalAudioTrack track, {
     AudioPublishOptions? publishOptions,
+    int? connection,
   }) async {
     if (audioTrackPublications.any((e) => e.track?.mediaStreamTrack.id == track.mediaStreamTrack.id)) {
       throw TrackPublishException('track already exists');
@@ -200,10 +202,13 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
 
       late lk_models.TrackInfo trackInfo;
       if (room.engine.enabledPublishCodecs?.isNotEmpty ?? false) {
-        final rets = await Future.wait<lk_models.TrackInfo>([room.engine.addTrack(req), negotiate(publishOptions)]);
+        final rets = await Future.wait<lk_models.TrackInfo>([
+          room.engine.addTrack(req, connection: connection),
+          negotiate(publishOptions),
+        ]);
         trackInfo = rets[0];
       } else {
-        trackInfo = await room.engine.addTrack(req);
+        trackInfo = await room.engine.addTrack(req, connection: connection);
 
         final transceiverInit = rtc.RTCRtpTransceiverInit(
           direction: rtc.TransceiverDirection.SendOnly,
@@ -270,9 +275,11 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     return result! as LocalTrackPublication<LocalVideoTrack>;
   }
 
+  // [connection]: see Engine.addTrack.
   Future<LocalTrackPublication<LocalVideoTrack>?> _publishVideoTrack(
     LocalVideoTrack track, {
     VideoPublishOptions? publishOptions,
+    int? connection,
   }) async {
     if (videoTrackPublications.any((e) => e.track?.mediaStreamTrack.id == track.mediaStreamTrack.id)) {
       throw TrackPublishException('track already exists');
@@ -445,10 +452,13 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     }
     late lk_models.TrackInfo trackInfo;
     if (room.engine.enabledPublishCodecs?.isNotEmpty ?? false) {
-      final rets = await Future.wait<lk_models.TrackInfo>([room.engine.addTrack(req), negotiate(publishOptions)]);
+      final rets = await Future.wait<lk_models.TrackInfo>([
+        room.engine.addTrack(req, connection: connection),
+        negotiate(publishOptions),
+      ]);
       trackInfo = rets[0];
     } else {
-      trackInfo = await room.engine.addTrack(req);
+      trackInfo = await room.engine.addTrack(req, connection: connection);
 
       String? primaryCodecMime;
       for (var codec in trackInfo.codecs) {
@@ -634,7 +644,12 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     final leftover = _tracksToRePublish.toList();
     _tracksToRePublish.clear();
     for (final pub in leftover) {
-      await _unpublishLeftover(pub, notify: notify);
+      // one track failing to tear down must not keep the others capturing, nor stop the room's cleanup
+      try {
+        await _unpublishLeftover(pub, notify: notify);
+      } catch (error, stackTrace) {
+        logger.warning('Failed to unpublish ${pub.source} track ${pub.sid}: $error', error, stackTrace);
+      }
     }
     final trackSids = trackPublications.keys.toSet();
     for (final trackid in trackSids) {
@@ -646,23 +661,27 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
   // removePublishedTrack, without its senders: they belonged to the peer connection the full reconnect closed.
   Future<void> _unpublishLeftover(LocalTrackPublication pub, {required bool notify}) async {
     final track = pub.track;
-    if (track != null) {
-      if (room.roomOptions.stopLocalTrackOnUnpublish) {
-        await track.stop();
+    try {
+      if (track != null) {
+        if (room.roomOptions.stopLocalTrackOnUnpublish) {
+          await track.stop();
+        }
+        if (track is LocalVideoTrack) {
+          track.clearSimulcastState();
+        }
+        await track.onUnpublish();
+        if (track.processor != null) {
+          await track.processor?.onUnpublish();
+          await track.stopProcessor();
+        }
       }
-      if (track is LocalVideoTrack) {
-        track.clearSimulcastState();
+    } finally {
+      // the publication is gone either way
+      if (notify) {
+        [events, room.events].emit(LocalTrackUnpublishedEvent(participant: this, publication: pub));
       }
-      await track.onUnpublish();
-      if (track.processor != null) {
-        await track.processor?.onUnpublish();
-        await track.stopProcessor();
-      }
+      await pub.dispose();
     }
-    if (notify) {
-      [events, room.events].emit(LocalTrackUnpublishedEvent(participant: this, publication: pub));
-    }
-    await pub.dispose();
   }
 
   // The tracks a full reconnect took off trackPublications to publish again, until each one is published or
@@ -671,14 +690,16 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
   // one republish at a time, so a newer one starts from what the one before left
   final _rePublishRunner = SerialRunner<void>();
 
-  Future<void> rePublishAllTracks() => _rePublishTracks(() => false);
+  Future<void> rePublishAllTracks() => _rePublishTracks(room.engine.signalConnectionId);
 
-  /// Publishes the tracks again after a full reconnect. Stops when [superseded] reads true, once a newer full
-  /// reconnect has started: that one publishes the tracks left, on its own connection.
+  /// Publishes the tracks again after the full reconnect that set up [connection], a [Engine.signalConnectionId].
+  /// Stops once a newer full reconnect has replaced that connection: the newer one publishes the tracks left, on
+  /// its own connection.
   @internal
-  Future<void> rePublishTracksAfterRestart(bool Function() superseded) => _rePublishTracks(superseded);
+  Future<void> rePublishTracksAfterRestart(int connection) => _rePublishTracks(connection);
 
-  Future<void> _rePublishTracks(bool Function() superseded) => _rePublishRunner.run(() async {
+  Future<void> _rePublishTracks(int connection) => _rePublishRunner.run(() async {
+    bool superseded() => room.engine.signalConnectionId != connection;
     for (final pub in trackPublications.values.toList()) {
       if (!_tracksToRePublish.any((left) => left.track == pub.track)) _tracksToRePublish.add(pub);
     }
@@ -690,15 +711,18 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
       final track = _tracksToRePublish.first;
       // one track failing to republish must not leave the others unpublished
       try {
+        // Bound to the connection: a newer full reconnect can start while this publish waits its turn or starts
+        // the track, and the publish must then fail rather than go out on the newer connection.
         LocalTrackPublication? published;
         if (track.track is LocalAudioTrack) {
-          published = await publishAudioTrack(track.track as LocalAudioTrack);
+          final audioTrack = track.track as LocalAudioTrack;
+          published = await _publishRunner.run(() => _publishAudioTrack(audioTrack, connection: connection));
         } else if (track.track is LocalVideoTrack) {
           final videoTrack = track.track as LocalVideoTrack;
           // a full reconnect replaced the peer connection, so any simulcast
           // codec senders the track still holds belong to the old one
           videoTrack.clearSimulcastState();
-          published = await publishVideoTrack(videoTrack);
+          published = await _publishRunner.run(() => _publishVideoTrack(videoTrack, connection: connection));
         }
         // unpublishAllTracks took the track while it was published again
         if (!_tracksToRePublish.remove(track) && published != null) {

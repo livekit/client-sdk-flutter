@@ -507,11 +507,19 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     _clearPendingReconnect();
   }
 
+  /// Sends [req] and waits for the server's answer. With [connection], a [signalConnectionId], it
+  /// fails at once when that connection was replaced: the publish was meant for a connection that
+  /// is gone.
   @internal
-  Future<lk_models.TrackInfo> addTrack(lk_rtc.AddTrackRequest req) async {
-    // The answer comes on the signal connection the request is sent on. Between the start of a
-    // full reconnect and its new connection there is none, and the request would be dropped.
-    if (!_signalConnectionUp) {
+  Future<lk_models.TrackInfo> addTrack(lk_rtc.AddTrackRequest req, {int? connection}) async {
+    if (connection != null && connection != _signalConnectionId) {
+      throw TrackPublishException('Failed to publish track: the signal connection it was for was replaced');
+    }
+    // The answer comes on the signal connection the request is sent on. From the start of a full
+    // reconnect until its new socket is open there is none to send on, and the request would be
+    // dropped. While a resume reconnects, it is queued and sent once the socket is back.
+    final state = signalClient.connectionState;
+    if (!_signalConnectionUp || (state != ConnectionState.connected && state != ConnectionState.reconnecting)) {
       throw TrackPublishException('Failed to publish track: no signal connection to publish on');
     }
 

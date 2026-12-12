@@ -21,6 +21,8 @@
 @Timeout(Duration(seconds: 5))
 library;
 
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:livekit_client/livekit_client.dart';
@@ -206,6 +208,67 @@ void main() {
     expect(unpublished, hasLength(3), reason: 'the late republish is unpublished and reported too');
     expect(addTrackRequests().map((r) => r.cid), [mic.getCid()], reason: 'the second track was not published again');
   });
+
+  test('a republish that a newer full reconnect replaced while it waited does not publish on the newer one', () async {
+    final participant = room.localParticipant!;
+    final gate = Completer<void>();
+    final mic = _GatedAudioTrack('mic', gate.future);
+    participant.addTrackPublication(
+      LocalTrackPublication<LocalAudioTrack>(
+        participant: participant,
+        info: remoteAudioTrack.clone()..sid = 'TR_old_mic',
+        track: mic,
+      ),
+    );
+
+    // The first full reconnect's republish starts the track and waits there, before it sends anything.
+    await startFullReconnect();
+    await container.answerJoin();
+    for (var i = 0; i < 100 && mic.starts == 0; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(mic.starts, 1);
+
+    // A second full reconnect replaces the connection and opens its socket meanwhile.
+    await startFullReconnect();
+    await container.answerJoin();
+    final reconnected = room.events.waitFor<RoomReconnectedEvent>(duration: const Duration(seconds: 2));
+    gate.complete();
+
+    // Only the second full reconnect's republish sends the track, on its own connection.
+    answer(await awaitAddTrackRequest(0));
+    await reconnected;
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(addTrackRequests().map((r) => r.cid), [mic.getCid()]);
+    expect(participant.trackPublications.values.map((pub) => pub.track), [mic]);
+  });
+
+  test('a track that fails to stop does not keep the others capturing', () async {
+    final participant = room.localParticipant!;
+    final failing = _StopFailingAudioTrack('failing');
+    final second = _audioTrack('second') as _StartedAudioTrack;
+    for (final track in [failing, second]) {
+      participant.addTrackPublication(
+        LocalTrackPublication<LocalAudioTrack>(
+          participant: participant,
+          info: remoteAudioTrack.clone()..sid = 'TR_old_${track.mediaStreamTrack.id}',
+          track: track,
+        ),
+      );
+    }
+
+    // Both wait in the republish, the first for its answer.
+    await startFullReconnect();
+    await container.answerJoin();
+    await awaitAddTrackRequest(0);
+
+    final disconnected = room.events.waitFor<RoomDisconnectedEvent>(duration: const Duration(seconds: 2));
+    await room.disconnect();
+    await disconnected;
+
+    expect(failing.stops, greaterThan(0));
+    expect(second.stops, greaterThan(0), reason: 'the failure of the first track kept the second one capturing');
+  });
 }
 
 LocalAudioTrack _audioTrack(String id) => _StartedAudioTrack(id);
@@ -228,5 +291,28 @@ class _StartedAudioTrack extends LocalAudioTrack {
   Future<bool> stop() {
     stops++;
     return super.stop();
+  }
+}
+
+class _GatedAudioTrack extends _StartedAudioTrack {
+  final Future<void> gate;
+  int starts = 0;
+
+  _GatedAudioTrack(super.id, this.gate);
+
+  @override
+  Future<void> startCapture() async {
+    starts++;
+    await gate;
+  }
+}
+
+class _StopFailingAudioTrack extends _StartedAudioTrack {
+  _StopFailingAudioTrack(super.id);
+
+  @override
+  Future<bool> stop() async {
+    await super.stop();
+    throw StateError('stop failed');
   }
 }
