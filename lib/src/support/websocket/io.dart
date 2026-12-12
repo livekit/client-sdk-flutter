@@ -308,7 +308,20 @@ class LiveKitWebSocketIO extends LiveKitWebSocket {
     final resolvedNetworkOptions = networkOptions ?? const NetworkOptions();
     final useCustomClient = resolvedNetworkOptions.certificatePinning?.isEnabled ?? false;
     final prepared = _takePrepared(uri, resolvedNetworkOptions);
-    final customClient = prepared?.client ?? (useCustomClient ? createSdkIoHttpClient(resolvedNetworkOptions) : null);
+    final cancel = options?.cancel;
+    final customClient =
+        prepared?.client ??
+        (useCustomClient
+            ? createSdkIoHttpClient(resolvedNetworkOptions)
+            // A client of its own, so a dial that is given up can be stopped without touching other connections.
+            : cancel != null
+            ? (io.HttpClient()..userAgent = io.WebSocket.userAgent)
+            : null);
+    if (cancel != null && customClient != null) {
+      // Stops the TCP connect, the TLS handshake or the wait for the upgrade, whichever is in flight. The upgraded
+      // socket is no longer the client's, so a cancel that comes after it does not close it.
+      unawaited(cancel.then((_) => customClient.close(force: true)));
+    }
     try {
       final ws = await io.WebSocket.connect(uri.toString(), headers: headers, customClient: customClient);
       logger.fine('[WebSocketIO] Connected');
