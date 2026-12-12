@@ -195,11 +195,17 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
   late EventsListener<SignalEvent> _signalListener = signalClient.createListener(synchronized: true);
 
-  // Ends the waits for the server's answer to a request of the current signal connection. A full
+  // The waits for the server's answer to a request of the current signal connection. A full
   // reconnect, a cleanUp and a new connect replace that connection, and the answer would come on
-  // its socket, which is gone. Aborted when the connection is replaced, new with the listener of
-  // the next one.
-  AbortToken _signalAnswers = AbortToken();
+  // its socket, which is gone: each wait is ended then. A wait leaves the set when it ends, so
+  // nothing of it outlives it.
+  final _signalAnswerWaits = <Completer<Never>>{};
+
+  @visibleForTesting
+  int get signalAnswerWaitCount => _signalAnswerWaits.length;
+
+  // False from the moment the connection is replaced until the listener of the next one is set up.
+  bool _signalConnectionUp = true;
 
   int _signalConnectionId = 0;
 
@@ -211,7 +217,12 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
   void _replaceSignalConnection() {
     _signalConnectionId++;
-    _signalAnswers.abort(_SignalConnectionReplaced());
+    _signalConnectionUp = false;
+    final waits = _signalAnswerWaits.toList();
+    _signalAnswerWaits.clear();
+    for (final wait in waits) {
+      wait.completeError(_SignalConnectionReplaced());
+    }
   }
 
   int _reconnectAttempts = 0;
@@ -500,8 +511,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   Future<lk_models.TrackInfo> addTrack(lk_rtc.AddTrackRequest req) async {
     // The answer comes on the signal connection the request is sent on. Between the start of a
     // full reconnect and its new connection there is none, and the request would be dropped.
-    final answers = _signalAnswers;
-    if (answers.isAborted) {
+    if (!_signalConnectionUp) {
       throw TrackPublishException('Failed to publish track: no signal connection to publish on');
     }
 
@@ -509,19 +519,24 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     signalClient.sendAddTrack(req);
 
     // wait for response, or timeout
+    final replaced = Completer<Never>();
+    _signalAnswerWaits.add(replaced);
     try {
-      final event = await answers.guard(
+      final event = await Future.any([
         _signalListener.waitFor<SignalLocalTrackPublishedEvent>(
           filter: (event) => event.cid == req.cid,
           duration: connectOptions.timeouts.publish,
           onTimeout: () => throw TrackPublishException(),
         ),
-      );
+        replaced.future,
+      ]);
       return event.track;
     } on _SignalConnectionReplaced {
       // Fail now rather than after timeouts.publish: every publish waits for this one, the
       // republish of the full reconnect that replaced the connection too.
       throw TrackPublishException('Failed to publish track: the signal connection was replaced before the answer');
+    } finally {
+      _signalAnswerWaits.remove(replaced);
     }
   }
 
@@ -1878,7 +1893,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
   void _recreateSignalListener() {
     _signalListener = signalClient.createListener(synchronized: true);
-    _signalAnswers = AbortToken();
+    _signalConnectionUp = true;
     _setUpSignalListeners();
   }
 

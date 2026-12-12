@@ -629,12 +629,40 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
 
   /// Convenience method to unpublish all tracks.
   Future<void> unpublishAllTracks({bool notify = true, bool? stopOnUnpublish}) async {
-    // a republish that a newer full reconnect took over ends with the session as well
+    // The tracks a full reconnect has not published again yet are unpublished too. Taken off the list first: a
+    // republish of one of them that is still running unpublishes the track again once it finishes.
+    final leftover = _tracksToRePublish.toList();
     _tracksToRePublish.clear();
+    for (final pub in leftover) {
+      await _unpublishLeftover(pub, notify: notify);
+    }
     final trackSids = trackPublications.keys.toSet();
     for (final trackid in trackSids) {
       await removePublishedTrack(trackid, notify: notify);
     }
+  }
+
+  // Unpublishes a track a full reconnect took off trackPublications and has not published again. Like
+  // removePublishedTrack, without its senders: they belonged to the peer connection the full reconnect closed.
+  Future<void> _unpublishLeftover(LocalTrackPublication pub, {required bool notify}) async {
+    final track = pub.track;
+    if (track != null) {
+      if (room.roomOptions.stopLocalTrackOnUnpublish) {
+        await track.stop();
+      }
+      if (track is LocalVideoTrack) {
+        track.clearSimulcastState();
+      }
+      await track.onUnpublish();
+      if (track.processor != null) {
+        await track.processor?.onUnpublish();
+        await track.stopProcessor();
+      }
+    }
+    if (notify) {
+      [events, room.events].emit(LocalTrackUnpublishedEvent(participant: this, publication: pub));
+    }
+    await pub.dispose();
   }
 
   // The tracks a full reconnect took off trackPublications to publish again, until each one is published or
@@ -656,38 +684,37 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     }
     trackPublications.clear();
     while (_tracksToRePublish.isNotEmpty) {
-      // The room closed: the disconnect ends the session, so the tracks left are neither reported nor republished.
-      if (room.engine.isClosed) {
-        _tracksToRePublish.clear();
-        return;
-      }
+      // The room closed: the disconnect ends the session, and its cleanup unpublishes the tracks left.
+      if (room.engine.isClosed) return;
       if (superseded()) return;
       final track = _tracksToRePublish.first;
       // one track failing to republish must not leave the others unpublished
       try {
+        LocalTrackPublication? published;
         if (track.track is LocalAudioTrack) {
-          await publishAudioTrack(track.track as LocalAudioTrack);
+          published = await publishAudioTrack(track.track as LocalAudioTrack);
         } else if (track.track is LocalVideoTrack) {
           final videoTrack = track.track as LocalVideoTrack;
           // a full reconnect replaced the peer connection, so any simulcast
           // codec senders the track still holds belong to the old one
           videoTrack.clearSimulcastState();
-          await publishVideoTrack(videoTrack);
+          published = await publishVideoTrack(videoTrack);
         }
-        _tracksToRePublish.remove(track);
+        // unpublishAllTracks took the track while it was published again
+        if (!_tracksToRePublish.remove(track) && published != null) {
+          await removePublishedTrack(published.sid);
+        }
       } catch (error, stackTrace) {
         logger.warning('Failed to re-publish ${track.source} track ${track.sid}: $error', error, stackTrace);
         // The room closed while the track was republished: the disconnect ends the session, so neither this track
-        // nor the ones after it are reported or republished. Only a closed engine means that: the connection state
-        // also reads disconnected while a dropped signal socket reconnects, and the remaining tracks must still be
-        // republished then.
-        if (room.engine.isClosed) {
-          _tracksToRePublish.clear();
-          return;
-        }
+        // nor the ones after it are republished, and the room's cleanup unpublishes them. Only a closed engine means
+        // that: the connection state also reads disconnected while a dropped signal socket reconnects, and the
+        // remaining tracks must still be republished then.
+        if (room.engine.isClosed) return;
         // A newer full reconnect replaced the connection this publish waited on. It publishes the track again.
         if (superseded()) return;
-        _tracksToRePublish.remove(track);
+        // unpublishAllTracks took the track while it was published again, and reported it
+        if (!_tracksToRePublish.remove(track)) continue;
         // The publish failed after registering the replacement (a processor's onPublish threw, for example), so the
         // track is still published.
         if (trackPublications.values.any((pub) => pub.track == track.track)) continue;

@@ -158,11 +158,61 @@ void main() {
     expect(unpublished, isEmpty, reason: 'no track was lost to the replaced republish');
     expect(reconnected, hasLength(1), reason: 'only the second full reconnect reports the reconnect');
   });
+
+  test('a publish leaves no wait behind once answered', () async {
+    final participant = room.localParticipant!;
+    final publishing = participant.publishAudioTrack(_audioTrack('mic'));
+    answer(await awaitAddTrackRequest(0));
+    await publishing;
+
+    expect(container.engine.signalAnswerWaitCount, 0);
+  });
+
+  test('unpublishing all tracks during a republish stops the tracks it has not published again', () async {
+    final participant = room.localParticipant!;
+    final mic = _audioTrack('mic') as _StartedAudioTrack;
+    final second = _audioTrack('second') as _StartedAudioTrack;
+    for (final track in [mic, second]) {
+      participant.addTrackPublication(
+        LocalTrackPublication<LocalAudioTrack>(
+          participant: participant,
+          info: remoteAudioTrack.clone()..sid = 'TR_old_${track.mediaStreamTrack.id}',
+          track: track,
+        ),
+      );
+    }
+    final unpublished = <String>[];
+    final listener = room.createListener()..on<LocalTrackUnpublishedEvent>((e) => unpublished.add(e.publication.sid));
+    addTearDown(listener.dispose);
+
+    // The republish waits for the server's answer to the first track, the second one waits its turn.
+    await startFullReconnect();
+    await container.answerJoin();
+    final request = await awaitAddTrackRequest(0);
+
+    await participant.unpublishAllTracks();
+    expect(second.stops, greaterThan(0), reason: 'the track waiting its turn kept capturing');
+    expect(mic.stops, greaterThan(0));
+    expect(unpublished, unorderedEquals(['TR_old_mic', 'TR_old_second']));
+
+    // The answer to the first track still comes: the republish unpublishes it again.
+    answer(request);
+    for (var i = 0; i < 100 && participant.trackPublications.isNotEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+
+    expect(participant.trackPublications, isEmpty);
+    expect(unpublished, hasLength(3), reason: 'the late republish is unpublished and reported too');
+    expect(addTrackRequests().map((r) => r.cid), [mic.getCid()], reason: 'the second track was not published again');
+  });
 }
 
 LocalAudioTrack _audioTrack(String id) => _StartedAudioTrack(id);
 
 class _StartedAudioTrack extends LocalAudioTrack {
+  int stops = 0;
+
   _StartedAudioTrack(String id)
     : super(
         TrackSource.microphone,
@@ -173,4 +223,10 @@ class _StartedAudioTrack extends LocalAudioTrack {
 
   @override
   Future<void> startCapture() async {}
+
+  @override
+  Future<bool> stop() {
+    stops++;
+    return super.stop();
+  }
 }
