@@ -19,11 +19,28 @@ import 'audio/audio_session.dart';
 import 'support/native.dart';
 import 'support/platform.dart' show PlatformType, lkPlatformIs, lkPlatformIsMobile, lkPlatformIsDesktop;
 import 'support/webrtc_initialize_options.dart';
+import 'telemetry/telemetry.dart';
 
 /// Main entry point to connect to a room.
 /// {@category Room}
 class LiveKitClient {
   static const version = '2.15.0';
+
+  /// Opts this process out of client telemetry, for the rest of the process.
+  ///
+  /// Collection stops when this is called, in existing Rooms too, and Rooms created afterwards
+  /// collect nothing. Other isolates stop at their next telemetry step. Telemetry cannot be turned
+  /// on again in this process.
+  ///
+  /// Deleting everything not yet sent (queued, open, or cached on disk) then starts in the
+  /// background. The returned future does not wait for that deletion or report its result, and
+  /// the deletion can fail, leaving files behind. Called before the first Room, it also deletes
+  /// the cache an earlier launch left, and completes after that attempt. An upload already in
+  /// progress can still reach the server, and data already sent cannot be recalled.
+  ///
+  /// The choice is not remembered across launches: call this at every launch, before creating any
+  /// Room. `disableLogging()` and `setLoggingLevel()` do not turn telemetry off. A no-op on web.
+  static Future<void> disableTelemetry() => RoomTelemetry.disable();
 
   /// Initialize the WebRTC plugin.
   ///

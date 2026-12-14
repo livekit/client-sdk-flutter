@@ -31,6 +31,8 @@ import '../extensions.dart';
 import '../logger.dart';
 import '../participant/participant.dart';
 import '../proto/livekit_models.pb.dart' as lk_models;
+import '../support/sdk_logger.dart';
+import '../telemetry/telemetry.dart';
 import '../types/data_stream.dart';
 import '../types/other.dart';
 import 'data_streams.dart';
@@ -281,7 +283,7 @@ class NativeDataStreams implements DataStreams {
         }
       }
     } catch (e) {
-      logger.warning('[DataStreams] outgoing pump failed: $e');
+      logger.warningWithDetails('[DataStreams] outgoing pump failed', '[DataStreams] outgoing pump failed: $e');
     } finally {
       _outgoingPackets.dispose();
     }
@@ -346,13 +348,17 @@ class NativeDataStreams implements DataStreams {
         final opened = await streams.nextOpenedStream();
         if (opened == null) break; // closed or shutting down
         try {
-          _dispatchOpenedStream(opened);
+          // v2 RPC requests and the app's stream handlers belong to the call they arrived in.
+          (_room.target?.telemetry).runInCall(() => _dispatchOpenedStream(opened));
         } catch (e) {
-          logger.warning('[DataStreams] failed to dispatch opened stream: $e');
+          logger.warningWithDetails(
+            '[DataStreams] failed to dispatch opened stream',
+            '[DataStreams] failed to dispatch opened stream: $e',
+          );
         }
       }
     } catch (e) {
-      logger.warning('[DataStreams] incoming pump failed: $e');
+      logger.warningWithDetails('[DataStreams] incoming pump failed', '[DataStreams] incoming pump failed: $e');
     }
   }
 
@@ -365,7 +371,10 @@ class NativeDataStreams implements DataStreams {
     try {
       while (await streams.nextClosedStream() != null) {}
     } catch (e) {
-      logger.warning('[DataStreams] closed-stream pump failed: $e');
+      logger.warningWithDetails(
+        '[DataStreams] closed-stream pump failed',
+        '[DataStreams] closed-stream pump failed: $e',
+      );
     }
   }
 

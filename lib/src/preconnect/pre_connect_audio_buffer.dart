@@ -26,6 +26,7 @@ import '../support/byte_ring_buffer.dart';
 import '../support/native.dart';
 import '../support/platform.dart';
 import '../support/reusable_completer.dart';
+import '../support/sdk_logger.dart';
 import '../track/local/audio.dart';
 import '../types/data_stream.dart';
 import '../types/other.dart';
@@ -133,7 +134,11 @@ class PreConnectAudioBuffer {
     try {
       _localTrack = await LocalAudioTrack.create();
     } catch (error) {
-      logger.severe('[Preconnect audio] failed to create local track: $error');
+      // The platform's error text can be private (a permission prompt's): telemetry gets its type.
+      logger.severeWithDetails(
+        '[Preconnect audio] failed to create local track (${error.runtimeType})',
+        '[Preconnect audio] failed to create local track: $error',
+      );
       _notifyError(error);
       await stopRecording(withError: error);
       rethrow;
@@ -166,7 +171,10 @@ class PreConnectAudioBuffer {
       await _localTrack!.start();
       _nativeRecordingStarted = lkPlatformSupportsExplicitAudioRecordingStart();
     } catch (error) {
-      logger.severe('[Preconnect audio] failed to start local recording: $error');
+      logger.severeWithDetails(
+        '[Preconnect audio] failed to start local recording (${error.runtimeType})',
+        '[Preconnect audio] failed to start local recording: $error',
+      );
       _notifyError(error);
       await stopRecording(withError: error);
       await _localTrack?.stop();
@@ -371,7 +379,10 @@ class PreConnectAudioBuffer {
     try {
       _onError?.call(error);
     } catch (callbackError) {
-      logger.warning('[Preconnect audio] onError callback threw: $callbackError');
+      logger.warningWithDetails(
+        '[Preconnect audio] onError callback threw',
+        '[Preconnect audio] onError callback threw: $callbackError',
+      );
     }
   }
 }

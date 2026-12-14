@@ -19,6 +19,7 @@ import 'dart:convert';
 import '../../core/room.dart';
 import '../../data_stream/stream_reader.dart';
 import '../../logger.dart';
+import '../../support/sdk_logger.dart';
 import '../../types/data_stream.dart';
 import 'message.dart';
 import 'message_receiver.dart';
@@ -125,7 +126,10 @@ class TranscriptionStreamReceiver implements MessageReceiver {
           try {
             text = utf8.decode(chunk.content);
           } catch (error) {
-            logger.warning('Failed to decode transcription chunk: $error');
+            logger.warningWithDetails(
+              'Failed to decode transcription chunk',
+              'Failed to decode transcription chunk: $error',
+            );
             return;
           }
 

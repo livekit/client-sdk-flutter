@@ -18,15 +18,27 @@ import 'dart:typed_data' show Uint8List;
 import 'package:flutter/services.dart' show EventChannel;
 
 import 'package:flutter_webrtc/flutter_webrtc.dart' show MediaStreamTrack;
+import 'package:meta/meta.dart';
 
 import '../logger.dart';
 import '../support/native.dart';
+import '../support/sdk_logger.dart';
 import 'audio_frame_capture.dart';
 
 /// Native (iOS/Android/macOS) implementation using MethodChannel + EventChannel.
 class AudioFrameCaptureNative implements AudioFrameCapture {
   EventChannel? _eventChannel;
   StreamSubscription? _streamSubscription;
+  // An episode is a run of parse failures. Only its first warning is exported. It ends
+  // after [recoveryFrames] good frames in a row. Only frames inside an episode are counted, so a
+  // healthy stream costs one bool check per frame and no counter grows past [recoveryFrames].
+  bool _failing = false;
+  int _goodFrames = 0;
+
+  /// The good frames in a row that end an episode, so the next warning is exported. About
+  /// 5 s at the usual 10 ms frame: a stream that fails periodically exports at most one warning per 5 s.
+  @visibleForTesting
+  static const recoveryFrames = 500;
   final _controller = StreamController<AudioFrame>.broadcast();
   String? _rendererId;
 
@@ -54,9 +66,15 @@ class AudioFrameCaptureNative implements AudioFrameCapture {
     if (result != true) return false;
 
     _rendererId = rendererId;
+    _failing = false;
+    _goodFrames = 0;
 
-    _eventChannel = EventChannel('io.livekit.audio.renderer/channel-$rendererId');
-    _streamSubscription = _eventChannel?.receiveBroadcastStream().listen((event) {
+    _eventChannel = EventChannel(
+      'io.livekit.audio.renderer/channel-$rendererId',
+    );
+    _streamSubscription = _eventChannel?.receiveBroadcastStream().listen((
+      event,
+    ) {
       try {
         final rawFormat = event['commonFormat'] as String?;
         _controller.add(
@@ -67,8 +85,16 @@ class AudioFrameCaptureNative implements AudioFrameCapture {
             format: rawFormat == AudioFormat.Float32.value ? AudioFormat.Float32 : AudioFormat.Int16,
           ),
         );
+        if (_failing && ++_goodFrames >= recoveryFrames) _failing = false;
       } catch (e) {
-        logger.warning('[AudioFrameCapture] Error parsing native event: $e');
+        final details = '[AudioFrameCapture] Error parsing native event: $e';
+        _goodFrames = 0;
+        if (!_failing) {
+          _failing = true;
+          logger.warningWithDetails('[AudioFrameCapture] Error parsing native event', details);
+        } else {
+          logger.warningForApp(details);
+        }
       }
     });
 

@@ -31,6 +31,8 @@ import '../../logger.dart';
 import '../../participant/remote.dart';
 import '../../support/native.dart';
 import '../../support/platform.dart';
+import '../../support/sdk_logger.dart';
+import '../../telemetry/telemetry.dart';
 import '../../types/other.dart';
 import '../options.dart';
 import '../processor.dart';
@@ -224,7 +226,7 @@ abstract class LocalTrack extends Track {
     try {
       await stopProcessor();
     } catch (error) {
-      logger.severe('LocalTrack.stopProcessor did throw: $error');
+      logger.severeWithDetails('LocalTrack.stopProcessor did throw', 'LocalTrack.stopProcessor did throw: $error');
     }
     return didStop;
   }
@@ -241,12 +243,12 @@ abstract class LocalTrack extends Track {
       try {
         await mediaStreamTrack.stop();
       } catch (error) {
-        logger.severe('MediaStreamTrack.stop() did throw $error');
+        logger.severeWithDetails('MediaStreamTrack.stop() did throw', 'MediaStreamTrack.stop() did throw $error');
       }
       try {
         await mediaStream.dispose();
       } catch (error) {
-        logger.severe('MediaStreamTrack.dispose() did throw $error');
+        logger.severeWithDetails('MediaStreamTrack.dispose() did throw', 'MediaStreamTrack.dispose() did throw $error');
       }
       _stopped = true;
     }
@@ -255,7 +257,16 @@ abstract class LocalTrack extends Track {
 
   /// Creates a [rtc.MediaStream] from [LocalTrackOptions].
   @internal
-  static Future<rtc.MediaStream> createStream(
+  static Future<rtc.MediaStream> createStream(LocalTrackOptions options) async {
+    try {
+      return await _createStream(options);
+    } catch (error) {
+      RoomTelemetry.captureFailed(options, error);
+      rethrow;
+    }
+  }
+
+  static Future<rtc.MediaStream> _createStream(
     LocalTrackOptions options,
   ) async {
     final constraints = <String, dynamic>{
@@ -346,7 +357,7 @@ abstract class LocalTrack extends Track {
           setProcessedTrack(processedTrack);
         }
       } catch (error) {
-        logger.severe('TrackProcessor.restart() did throw $error');
+        logger.severeWithDetails('TrackProcessor.restart() did throw', 'TrackProcessor.restart() did throw $error');
       }
     }
 
@@ -358,7 +369,7 @@ abstract class LocalTrack extends Track {
         await videoTrack.replaceTrackForMultiCodecSimulcast(mediaStreamTrack);
       }
     } catch (error) {
-      logger.severe('RTCRtpSender.replaceTrack() did throw $error');
+      logger.severeWithDetails('RTCRtpSender.replaceTrack() did throw', 'RTCRtpSender.replaceTrack() did throw $error');
     }
 
     // mark as started
