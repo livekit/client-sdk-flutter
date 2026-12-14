@@ -38,6 +38,7 @@ import 'package:logging/logging.dart' show Level, Logger, LogRecord;
 
 import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/audio/audio_frame_capture_native.dart';
+import 'package:livekit_client/src/core/transport.dart';
 import 'package:livekit_client/src/e2ee/decrypt_failure_log.dart';
 import 'package:livekit_client/src/ffi/ffi_io.dart' as ffi;
 import 'package:livekit_client/src/internal/events.dart';
@@ -188,6 +189,7 @@ Future<void> main() async {
     final decryptSentinel = 'decrypt-$marker';
     var decryptFails = true;
     messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getSources') return {'sources': []};
       if (call.method == 'createDataPacketCryptor') return {'dataCryptorId': 'e2e'};
       if (call.method == 'dataPacketCryptorDecrypt') {
         if (decryptFails) throw PlatformException(code: 'decrypt', message: decryptSentinel);
@@ -347,6 +349,33 @@ Future<void> main() async {
     );
     await room.events.waitFor<RoomMovedEvent>(duration: const Duration(seconds: 2));
     room.emitTelemetryEvent('e2e.moved', attributes: {'e2e.marker': marker});
+
+    // A native description error reaches both the transport and its negotiation caller.
+    final transportDetail = 'mock-description-$marker';
+    final rejecting = await Transport.create(
+      (_, [Map<String, dynamic>? constraints]) async => _RejectedDescription(transportDetail),
+      connectOptions: const ConnectOptions(),
+    );
+    final reported = Completer<Object>();
+    rejecting.onOffer = (_, _) {};
+    rejecting.onNegotiationError = reported.complete;
+    await room.telemetry.runInCall(() async {
+      await rejecting.setRemoteDescription(rtc.RTCSessionDescription('v=0', 'offer'));
+      rejecting.negotiate(null);
+      final error = await reported.future.timeout(const Duration(seconds: 5));
+      expect(error, isA<NegotiationError>().having((e) => e.message, 'local error detail', contains(transportDetail)));
+    });
+    await rejecting.dispose();
+
+    // A webcam-only change supplies a baseline. Only the subsequent output change is a route event.
+    const speaker = MediaDevice('speaker', 'Speaker', 'audiooutput', null);
+    const webcam = MediaDevice('webcam', 'Camera', 'videoinput', null);
+    const headset = MediaDevice('headset', 'Headphones', 'audiooutput', null);
+    Hardware.instance.onDeviceChange
+      ..add([speaker, webcam])
+      ..add([speaker])
+      ..add([headset])
+      ..add([headset, webcam]);
 
     // Device changes a host never makes on its own.
     binding
@@ -703,6 +732,7 @@ Future<void> main() async {
       urlSentinel,
       labelSentinel,
       regionBodySentinel,
+      transportDetail,
       processorSentinel,
       decryptSentinel,
       cameraSentinel,
@@ -740,6 +770,20 @@ Future<void> main() async {
       );
     }
 
+    for (final (summary, appText) in [
+      ('setRemoteDescription() failed', 'setRemoteDescription() failed with error:'),
+      ('negotiate() failed', 'negotiate() failed with error:'),
+      ('Unable to set munged SDP, retrying original description', 'falling back to unmodified sdp error:'),
+      ('Unable to set session description', 'unable to set offer, error:'),
+    ]) {
+      final rows = logs.where((log) => log.body == summary);
+      expect(rows.map((log) => log.severity), [13], reason: summary);
+      expect(
+        appLog.where((r) => r.message.contains(appText) && r.message.contains(transportDetail)).map((r) => r.level),
+        [Level.WARNING],
+        reason: appText,
+      );
+    }
     sameLevel('could not connect (', 'could not connect to ws://e2e-region.livekit.cloud/$urlSentinel', Level.WARNING);
     sameLevel('could not fetch region settings (', regionBodySentinel, Level.WARNING);
     sameLevel('could not prepare connection (', 'could not prepare connection: ', Level.WARNING);
@@ -993,6 +1037,25 @@ Future<void> main() async {
     final ended = logs.singleWhere((l) => l.eventName == 'lk.room.disconnected');
     expect(ended.attributes, containsPair('lk.disconnect_reason', 'CLIENT_INITIATED'));
 
+    expect(
+      process
+          .where((l) => l.eventName == 'lk.device.audio_route.changed')
+          .map((l) => l.attributes['lk.device.audio_route.outputs']),
+      ['wired_headset'],
+    );
+    expect(
+      otlp.logs
+          .where((l) => l.traceId == failedConnectTrace && l.eventName == 'lk.room.disconnected')
+          .map((l) => l.attributes['lk.disconnect_reason']),
+      ['JOIN_FAILURE'],
+    );
+    expect(
+      otlp.logs
+          .where((l) => l.traceId == spanError.traceId && l.eventName == 'lk.room.disconnected')
+          .map((l) => l.attributes['lk.disconnect_reason']),
+      ['CLIENT_INITIATED'],
+    );
+
     // Device: the state's initial values and what this platform can post.
     for (final event in ['lk.device.memory.changed', 'lk.device.network.changed', 'lk.device.app_state.changed']) {
       expect(process.where((l) => l.eventName == event), isNotEmpty, reason: event);
@@ -1211,6 +1274,18 @@ class OtlpSpan {
 }
 
 class _Disposable extends Disposable {}
+
+/// A platform peer that includes local diagnostic text in its description errors.
+class _RejectedDescription extends MockPeerConnection {
+  _RejectedDescription(this.detail);
+  final String detail;
+
+  @override
+  Future<void> setRemoteDescription(rtc.RTCSessionDescription description) async => throw StateError(detail);
+
+  @override
+  Future<void> setLocalDescription(rtc.RTCSessionDescription description) async => throw StateError(detail);
+}
 
 /// A camera track whose restart fails with [error], like a platform that cannot open a device.
 class _FailingCamera extends LocalVideoTrack {

@@ -243,12 +243,12 @@ abstract class LocalTrack extends Track {
       try {
         await mediaStreamTrack.stop();
       } catch (error) {
-        logger.severe('MediaStreamTrack.stop() did throw $error');
+        logger.severeWithDetails('MediaStreamTrack.stop() did throw', 'MediaStreamTrack.stop() did throw $error');
       }
       try {
         await mediaStream.dispose();
       } catch (error) {
-        logger.severe('MediaStreamTrack.dispose() did throw $error');
+        logger.severeWithDetails('MediaStreamTrack.dispose() did throw', 'MediaStreamTrack.dispose() did throw $error');
       }
       _stopped = true;
     }
@@ -369,7 +369,7 @@ abstract class LocalTrack extends Track {
         await videoTrack.replaceTrackForMultiCodecSimulcast(mediaStreamTrack);
       }
     } catch (error) {
-      logger.severe('RTCRtpSender.replaceTrack() did throw $error');
+      logger.severeWithDetails('RTCRtpSender.replaceTrack() did throw', 'RTCRtpSender.replaceTrack() did throw $error');
     }
 
     // mark as started

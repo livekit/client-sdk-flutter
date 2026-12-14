@@ -283,7 +283,7 @@ class NativeDataStreams implements DataStreams {
         }
       }
     } catch (e) {
-      logger.warning('[DataStreams] outgoing pump failed: $e');
+      logger.warningWithDetails('[DataStreams] outgoing pump failed', '[DataStreams] outgoing pump failed: $e');
     } finally {
       _outgoingPackets.dispose();
     }
@@ -358,7 +358,7 @@ class NativeDataStreams implements DataStreams {
         }
       }
     } catch (e) {
-      logger.warning('[DataStreams] incoming pump failed: $e');
+      logger.warningWithDetails('[DataStreams] incoming pump failed', '[DataStreams] incoming pump failed: $e');
     }
   }
 
@@ -371,7 +371,10 @@ class NativeDataStreams implements DataStreams {
     try {
       while (await streams.nextClosedStream() != null) {}
     } catch (e) {
-      logger.warning('[DataStreams] closed-stream pump failed: $e');
+      logger.warningWithDetails(
+        '[DataStreams] closed-stream pump failed',
+        '[DataStreams] closed-stream pump failed: $e',
+      );
     }
   }
 

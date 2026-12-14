@@ -21,6 +21,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
+import 'package:livekit_client/src/telemetry/telemetry_io.dart' show telemetryScopeFactory;
 import '../mock/e2e_container.dart';
 import '../mock/peerconnection_mock.dart';
 
@@ -76,6 +77,16 @@ void main() {
     List<int> removed(List<int> was, Room room) => [for (final (i, n) in listeners(room).indexed) was[i] - n];
     expect(removed(connected, container.room), [2, 3, 9]);
     expect(removed(waiting, idle), [2, 3, 9]);
+    final factory = telemetryScopeFactory;
+    addTearDown(() => telemetryScopeFactory = factory);
+    var acquisitions = 0;
+    telemetryScopeFactory = () {
+      acquisitions++;
+      return null;
+    };
+    await container.room.disconnect();
+    await container.connectRoom();
+    expect(acquisitions, 0, reason: 'an opted-out Room never replaces its released scope');
     await container.dispose();
   });
 }

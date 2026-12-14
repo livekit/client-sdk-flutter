@@ -393,14 +393,14 @@ class Transport extends Disposable {
       try {
         senders = await pc.getSenders();
       } catch (err) {
-        logger.warning('getSenders() failed with error: $err');
+        logger.warningWithDetails('getSenders() failed', 'getSenders() failed with error: $err');
       }
 
       for (final e in senders) {
         try {
           await pc.removeTrack(e);
         } catch (err) {
-          logger.warning('removeTrack() failed with error: $err');
+          logger.warningWithDetails('removeTrack() failed', 'removeTrack() failed with error: $err');
         }
       }
 
@@ -444,7 +444,7 @@ class Transport extends Disposable {
     try {
       await createAndSendOffer();
     } catch (error) {
-      logger.warning('[$objectId] negotiate() failed with error: $error');
+      logger.warningWithDetails('negotiate() failed', '[$objectId] negotiate() failed with error: $error');
       onNegotiationError?.call(error);
     }
   }
@@ -493,7 +493,10 @@ class Transport extends Disposable {
         _iceRestartChanged.complete();
       }
     } catch (e) {
-      logger.warning('[$objectId] setRemoteDescription() failed with error: $e');
+      logger.warningWithDetails(
+        'setRemoteDescription() failed',
+        '[$objectId] setRemoteDescription() failed with error: $e',
+      );
     } finally {
       // released however the apply ends, so a genuine retry is still possible
       if (sd.type == 'answer') _answerInFlight = null;
@@ -755,7 +758,7 @@ class Transport extends Disposable {
       final result = await pc.getRemoteDescription();
       return result;
     } catch (err) {
-      logger.warning('pc.getRemoteDescription failed with error: $err');
+      logger.warningWithDetails('getRemoteDescription() failed', 'pc.getRemoteDescription failed with error: $err');
     }
     return null;
   }
@@ -883,7 +886,7 @@ class Transport extends Disposable {
       } catch (e) {
         // The SDP carries ICE credentials and candidate addresses: the app's log only.
         logger.warningWithDetails(
-          'not able to set munged ${sd.type}, falling back to unmodified sdp',
+          'Unable to set munged SDP, retrying original description',
           'not able to set ${sd.type}, falling back to unmodified sdp error: $e, sdp: $munged ',
         );
         sd.sdp = originalSdp;
@@ -897,8 +900,10 @@ class Transport extends Disposable {
         await pc.setLocalDescription(sd);
       }
     } catch (e) {
-      // this error cannot always be caught.ght
-      logger.warningWithDetails('unable to set ${sd.type}', 'unable to set ${sd.type}, error: $e, sdp: ${sd.sdp}');
+      logger.warningWithDetails(
+        'Unable to set session description',
+        'unable to set ${sd.type}, error: $e, sdp: ${sd.sdp}',
+      );
       rethrow;
     }
   }

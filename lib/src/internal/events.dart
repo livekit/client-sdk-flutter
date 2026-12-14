@@ -204,8 +204,11 @@ class EngineConnectedEvent with InternalEvent, SignalEvent, EngineEvent {
 
 @internal
 class EngineDisconnectedEvent with InternalEvent, EngineEvent {
+  /// An individual dial failed. Room.connect decides whether to retry another region.
+  final bool failedConnectAttempt;
   DisconnectReason? reason;
   EngineDisconnectedEvent({
+    this.failedConnectAttempt = false,
     this.reason,
   });
 

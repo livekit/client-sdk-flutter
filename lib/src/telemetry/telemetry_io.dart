@@ -16,9 +16,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart' show MediaStreamTrack;
 import 'package:http/http.dart' as http;
 import 'package:logging/logging.dart';
 import 'package:meta/meta.dart';
@@ -482,8 +484,9 @@ class _DeviceTelemetry with WidgetsBindingObserver implements _Instrument {
   /// platform gives no reason.
   void _devicesChanged(List<MediaDevice> devices) => _change(() {
     final outputs = [for (final device in devices.where((d) => d.kind == 'audiooutput')) _output(device.label)];
-    if (_outputs != null && outputs.join(',') == _outputs!.join(',')) return;
+    final previous = _outputs;
     _outputs = outputs;
+    if (previous == null || listEquals(previous, outputs)) return;
     ffi.telemetryDeviceEvent(
       event: ffi.AudioRouteChangedDeviceEvent(outputs: outputs, reason: ffi.AudioRouteReason.unknown),
     );
@@ -520,7 +523,7 @@ class _RoomTelemetry implements RoomTelemetry {
     _room.onDispose(() async {
       _sessions.removeWhere((weak) => weak.target == null || identical(weak.target, this));
       await _stopListening();
-      if (_inCall.contains(this)) disconnected(DisconnectReason.clientInitiated);
+      disconnected(_closingReason ?? DisconnectReason.clientInitiated);
       _endCall();
       _releaseScope();
       _attributes[this] = null;
@@ -541,6 +544,7 @@ class _RoomTelemetry implements RoomTelemetry {
       engine.on<EngineJoinResponseEvent>((event) => _setRoom(event.response.room, event.response.participant)),
       engine.on<EngineRoomMovedEvent>((event) => _setRoom(event.response.room, event.response.participant)),
       engine.on<EngineClosingEvent>((event) {
+        _closingReason = event.reason;
         _inCall.remove(this);
         if (event.reason != DisconnectReason.clientInitiated) return;
         _connect?.cancel();
@@ -586,6 +590,8 @@ class _RoomTelemetry implements RoomTelemetry {
 
   @override
   void disconnected(DisconnectReason? reason) {
+    if (!_terminalPending) return;
+    _terminalPending = false;
     _stopPolling();
     _inCall.remove(this);
     _pollFast();
@@ -596,6 +602,8 @@ class _RoomTelemetry implements RoomTelemetry {
   ffi.TelemetryScope? _scope;
   final _spans = <_TraceSpan>{};
   int _call = 0;
+  bool _terminalPending = false;
+  DisconnectReason? _closingReason;
   // Room attributes outlive individual calls. Weak keys let Rooms go, and opting out
   // releases every snapshot in this isolate, including Rooms between calls.
   static var _attributes = Expando<Map<String, String>>();
@@ -609,6 +617,8 @@ class _RoomTelemetry implements RoomTelemetry {
     _stopPolling();
     _inCall.remove(this);
     _identity = null;
+    _closingReason = null;
+    _terminalPending = false;
   }
 
   /// Opted out: the Room's events no longer reach telemetry, and its scope is released.
@@ -661,7 +671,8 @@ class _RoomTelemetry implements RoomTelemetry {
 
   @override
   Future<void> connect(String url, String token, Future<void> Function() body) async {
-    final reused = _url != null || _identity != null;
+    if (_room.isDisposed || _optedOut()) return body();
+    final reused = _url != null || _identity != null || _scope == null;
     if (reused) {
       // A new call gets a new identity, trace and credential slot, even on the same host.
       // The core's setServer can return normally without changing the route for a hostless URL.
@@ -685,6 +696,7 @@ class _RoomTelemetry implements RoomTelemetry {
           span = _start(ffi.ConnectSpanName());
         }
         _url = url;
+        _terminalPending = true;
       } catch (_) {
         // Only a first-call span can be open here. Its scope has never held another route.
         span?.cancel();
@@ -693,6 +705,7 @@ class _RoomTelemetry implements RoomTelemetry {
         _releaseScope();
       }
     }
+    final call = _call;
     _connect = span;
     _halves.clear();
     try {
@@ -700,6 +713,9 @@ class _RoomTelemetry implements RoomTelemetry {
     } catch (error) {
       span?.fail(error);
       if (identical(_connect, span)) _connect = null;
+      if (_call == call) {
+        disconnected(_closingReason ?? DisconnectReason.joinFailure);
+      }
       rethrow;
     }
   }
@@ -857,14 +873,20 @@ class _RoomTelemetry implements RoomTelemetry {
     _polls++;
   }
 
+  Iterable<TrackPublication> get _publications sync* {
+    for (final participant in <Participant?>[_room.localParticipant, ..._room.remoteParticipants.values]) {
+      if (participant != null) yield* participant.trackPublications.values;
+    }
+  }
+
   /// One `getStats()` report per peer connection, with every track this Room sends or receives.
   Future<void> _recordPeerStats(ffi.TelemetryScope scope, int polls) async {
     bool stale() => !identical(scope, _scope) || polls != _polls || _optedOut();
-    final tracks = <String, String>{
-      for (final participant in <Participant?>[_room.localParticipant, ..._room.remoteParticipants.values])
-        for (final publication in participant?.trackPublications.values ?? <TrackPublication>[])
-          ?publication.track?.mediaStreamTrack.id: publication.sid,
-    };
+    // A replacement may reuse either the publication SID or the WebRTC track ID.
+    final mediaAtStart = Map<TrackPublication, MediaStreamTrack?>.identity();
+    for (final pub in _publications) {
+      mediaAtStart[pub] = pub.track?.mediaStreamTrack;
+    }
     for (final transport in [_room.engine.publisher, _room.engine.subscriber]) {
       if (transport == null) continue;
       if (stale()) return;
@@ -876,7 +898,11 @@ class _RoomTelemetry implements RoomTelemetry {
           report: [
             for (final stat in report) ffi.RtcStat(kind: stat.type, id: stat.id, members: _members(stat.values)),
           ],
-          tracks: tracks,
+          tracks: {
+            for (final pub in _publications)
+              if (pub.track?.mediaStreamTrack case final media? when identical(media, mediaAtStart[pub]))
+                ?media.id: pub.sid,
+          },
           timestampNs: null,
         );
       } catch (error) {

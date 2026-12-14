@@ -782,7 +782,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
           disposeLocalParticipant: false,
           preservePreConnectAudio: _connectInProgress && event.reason != DisconnectReason.clientInitiated,
         );
-        telemetry?.disconnected(event.reason);
+        if (!event.failedConnectAttempt) telemetry?.disconnected(event.reason);
         events.emit(RoomDisconnectedEvent(reason: event.reason));
         notifyListeners();
       }
@@ -902,11 +902,14 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
           audioOutputOptions: roomOptions.defaultAudioOutputOptions,
         );
       } on TrackSubscriptionExceptionEvent catch (event) {
-        logger.severe('addSubscribedMediaTrack() throwed ${event}');
+        logger.severeWithDetails('addSubscribedMediaTrack() failed', 'addSubscribedMediaTrack() throwed ${event}');
         events.emit(event);
       } catch (exception) {
         // We don't want to pass up any exception so catch everything here.
-        logger.warning('Unknown exception on addSubscribedMediaTrack() ${exception}');
+        logger.warningWithDetails(
+          'Unknown exception on addSubscribedMediaTrack()',
+          'Unknown exception on addSubscribedMediaTrack() ${exception}',
+        );
       }
     });
 
@@ -1085,11 +1088,17 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
         );
         return true;
       } on TrackSubscriptionExceptionEvent catch (event) {
-        logger.severe('Track subscription failed during flush: ${event}');
+        logger.severeWithDetails(
+          'Track subscription failed during flush',
+          'Track subscription failed during flush: ${event}',
+        );
         events.emit(event);
         return true;
       } catch (exception) {
-        logger.warning('Unknown exception during pending track flush: ${exception}');
+        logger.warningWithDetails(
+          'Unknown exception during pending track flush',
+          'Unknown exception during pending track flush: ${exception}',
+        );
         return false;
       }
     },
@@ -1569,7 +1578,7 @@ extension RoomHardwareManagementMethods on Room {
         _handleAudioPlaybackFailed();
       }
     } catch (err) {
-      logger.warning('could not playback audio $err');
+      logger.warningWithDetails('could not playback audio', 'could not playback audio $err');
       _handleAudioPlaybackFailed();
     }
   }

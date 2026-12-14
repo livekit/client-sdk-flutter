@@ -20,6 +20,8 @@ library;
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:logging/logging.dart';
 
 import 'package:livekit_client/livekit_client.dart';
@@ -27,8 +29,12 @@ import 'package:livekit_client/src/ffi/ffi_io.dart' as ffi;
 import 'package:livekit_client/src/internal/events.dart';
 import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
 import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
+import 'package:livekit_client/src/support/http_client.dart';
+import 'package:livekit_client/src/support/websocket.dart';
 import 'package:livekit_client/src/telemetry/telemetry_io.dart' show telemetryScopeFactory;
+import '../core/preconnect_failover_test.dart' show cloudUri, providerWith, token;
 import '../mock/e2e_container.dart';
+import '../mock/media_stream_mock.dart';
 import '../mock/peerconnection_mock.dart';
 
 void main() {
@@ -75,6 +81,138 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
   }
+
+  for (final retrySucceeds in [true, false]) {
+    test('only the final disconnect is reported when regional retry succeeds=$retrySucceeds', () async {
+      final room = container.room;
+      if (room.telemetry == null) return;
+      await room.disconnect();
+      final next = _SpyScope();
+      telemetryScopeFactory = () => next;
+      sdkHttpClientFactoryForTesting = (_) => MockClient((_) async => http.Response('region unavailable', 403));
+      addTearDown(() => sdkHttpClientFactoryForTesting = null);
+      room.regionUrlProviderForTesting = providerWith(['other']);
+      container.wsConnector
+        ..connectError = WebSocketException('unavailable')
+        ..connectErrorOnce = retrySucceeds;
+      final connecting = room.connect(cloudUri, token, connectOptions: testConnectOptions());
+      if (retrySucceeds) {
+        await container.answerJoin();
+        await connecting;
+        expect(container.wsConnector.uri?.host, 'other.livekit.cloud');
+        expect(next.terminals, isEmpty);
+        await room.disconnect();
+      } else {
+        await expectLater(connecting, throwsA(isA<ConnectException>()));
+      }
+      await room.dispose();
+      expect(next.terminals, [retrySucceeds ? ffi.DisconnectReason.clientInitiated : ffi.DisconnectReason.joinFailure]);
+    });
+  }
+
+  for (final hangUp in [false, true]) {
+    test('a connected room reports one terminal before releasing its scope (disconnect first=$hangUp)', () async {
+      if (container.room.telemetry == null) return;
+      if (hangUp) await container.room.disconnect();
+      await container.dispose();
+      expect(spy.terminals, [ffi.DisconnectReason.clientInitiated]);
+      expect(spy.calls.indexOf('terminal'), lessThan(spy.calls.indexOf('dispose')));
+    });
+  }
+
+  test('the server reason survives disposal after an established call ends', () async {
+    if (container.room.telemetry == null) return;
+    final left = container.room.events.waitFor<RoomDisconnectedEvent>(duration: const Duration(seconds: 3));
+    container.wsConnector.onData(
+      lk_rtc.SignalResponse(
+        leave: lk_rtc.LeaveRequest(
+          reason: lk_models.DisconnectReason.ROOM_DELETED,
+          action: lk_rtc.LeaveRequest_Action.DISCONNECT,
+        ),
+      ).writeToBuffer(),
+    );
+    await left;
+    await container.dispose();
+    expect(spy.terminals, [ffi.DisconnectReason.roomDeleted]);
+  });
+
+  test('a stats read in flight cannot restore unpublished local or unsubscribed remote tracks', () async {
+    if (container.room.telemetry == null) return;
+    final remote = container.room.remoteParticipants.values.single;
+    final local = container.room.localParticipant!;
+    final subscribed = container.room.events.waitFor<TrackSubscribedEvent>(duration: const Duration(seconds: 3));
+    container.engine.events.emit(
+      EngineTrackAddedEvent(
+        track: FakeMediaStreamTrack(id: 'TR_other', kind: 'audio'),
+        stream: FakeMediaStream('PA_other|stream'),
+        receiver: null,
+      ),
+    );
+    await subscribed;
+    local.addTrackPublication(
+      LocalTrackPublication<LocalAudioTrack>(
+        participant: local,
+        info: lk_models.TrackInfo(sid: 'TR_local', type: lk_models.TrackType.AUDIO),
+        track: LocalAudioTrack(
+          TrackSource.microphone,
+          FakeMediaStream('stream'),
+          FakeMediaStreamTrack(id: 'mic', kind: 'audio'),
+          const AudioCaptureOptions(),
+        ),
+      ),
+    );
+    final held = Completer<void>(), release = Completer<void>();
+    // Let one report through first so both mappings are known to be observable.
+    await spy.nextReport.future.timeout(const Duration(seconds: 3));
+    expect(spy.maps.last, {'mic': 'TR_local', 'TR_other': 'TR_other'});
+    MockPeerConnection.onGetStats = () {
+      held.complete();
+      MockPeerConnection.onGetStats = null;
+      return release.future;
+    };
+    addTearDown(() {
+      if (!release.isCompleted) release.complete();
+    });
+    await held.future.timeout(const Duration(seconds: 3));
+    await remote.trackPublications['TR_other']!.unsubscribe();
+    await local.removePublishedTrack('TR_local');
+    await Future<void>.delayed(Duration.zero);
+    expect(spy.endedTracks, containsAll(['TR_local', 'TR_other']));
+    // A resubscription can reuse the WebRTC ID and the existing publication.
+    final resubscribed = container.room.events.waitFor<TrackSubscribedEvent>(duration: const Duration(seconds: 3));
+    container.engine.events.emit(
+      EngineTrackAddedEvent(
+        track: FakeMediaStreamTrack(id: 'TR_other', kind: 'audio'),
+        stream: FakeMediaStream('PA_other|replacement'),
+        receiver: null,
+      ),
+    );
+    await resubscribed;
+    final before = spy.maps.length;
+    final submitted = spy.nextReport.future;
+    release.complete();
+    await submitted.timeout(const Duration(seconds: 3));
+    expect(spy.maps.skip(before), everyElement(isEmpty));
+  });
+
+  test('a routing failure on the first connection recovers on the next connection', () async {
+    if (container.room.telemetry == null) return;
+    final failed = _SpyScope()..failRoute = true;
+    telemetryScopeFactory = () => failed;
+    final other = E2EContainer();
+    addTearDown(other.dispose);
+    await other.connectRoom();
+    expect(failed.calls, ['start', 'route', 'dispose']);
+    await other.room.disconnect();
+    final healthy = _SpyScope();
+    telemetryScopeFactory = () => healthy;
+    await other.connectRoom();
+    expect(healthy.calls.take(2), ['route', 'start']);
+    expect(healthy.room?.participantIdentity, isNotEmpty);
+    other.wsConnector.onData(lk_rtc.SignalResponse(refreshToken: 'healthy-refresh').writeToBuffer());
+    await Future<void>.delayed(Duration.zero);
+    expect(healthy.tokens.last, 'healthy-refresh');
+  });
 
   test('track signals every 100 ms never postpone a 1 s poll', () async {
     if (container.room.telemetry == null) return;
@@ -239,6 +377,13 @@ void main() {
         ).writeToBuffer(),
       );
       await Future<void>.delayed(const Duration(milliseconds: 1100));
+      final recovered = _SpyScope();
+      telemetryScopeFactory = () => recovered;
+      await room.disconnect();
+      await container.connectRoom();
+      expect(recovered.calls.take(3), ['route', 'setAttribute', 'start']);
+      expect(recovered.room?.participantIdentity, isNotEmpty);
+      expect(recovered.attributes, {'app.call': 'sentinel'});
       await container.dispose();
       expect(spy.calls, ['dispose']);
       expect(next.calls, failure == 'route' ? ['route', 'dispose'] : isEmpty);
@@ -291,6 +436,20 @@ void main() {
 /// accepted and ignored (a span it cannot start is skipped).
 class _SpyScope implements ffi.TelemetryScope {
   var submissions = 0;
+  final terminals = <ffi.DisconnectReason>[];
+  final endedTracks = <String>[];
+  final maps = <Map<String, String>>[];
+  var nextReport = Completer<void>();
+
+  @override
+  void disconnected({required ffi.DisconnectReason reason}) {
+    terminals.add(reason);
+    calls.add('terminal');
+  }
+
+  @override
+  void trackEnded({required String sid}) => endedTracks.add(sid);
+
   bool failClear = false, failRoute = false;
   String? url;
   final tokens = <String>[];
@@ -344,6 +503,9 @@ class _SpyScope implements ffi.TelemetryScope {
   }) {
     calls.add('stats');
     submissions++;
+    maps.add(tracks);
+    nextReport.complete();
+    nextReport = Completer<void>();
   }
 
   @override

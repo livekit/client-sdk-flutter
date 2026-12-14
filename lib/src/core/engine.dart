@@ -460,6 +460,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       if (!_isReconnecting && !_attemptingReconnect) {
         events.emit(
           EngineDisconnectedEvent(
+            failedConnectAttempt: true,
             reason: error is CertificatePinningException
                 ? DisconnectReason.signalingConnectionFailure
                 : DisconnectReason.joinFailure,
