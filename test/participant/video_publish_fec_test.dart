@@ -178,10 +178,13 @@ void main() {
     /// The arguments of every rtpSenderSetFecProtection call, in order.
     late List<Map<dynamic, dynamic>> fecCalls;
 
+    /// Makes rtpSenderSetFecProtection fail the way a platform error does.
+    late bool failFecCalls;
+
     setUp(() async {
       _FecPeerConnection.created.clear();
       fecCalls = [];
-      RTCRtpSenderNative.debugFecProtectionSupportedOverride = true;
+      failFecCalls = false;
       messenger.setMockMethodCallHandler(webrtcChannel, (call) async {
         switch (call.method) {
           case 'getRtpReceiverCapabilities':
@@ -198,6 +201,9 @@ void main() {
             return <String, dynamic>{'result': true};
           case 'rtpSenderSetFecProtection':
             fecCalls.add(call.arguments as Map<dynamic, dynamic>);
+            if (failFecCalls) {
+              throw PlatformException(code: 'rtpSenderSetFecProtectionFailed', message: 'setParameters failed');
+            }
             return null;
           case 'getUserMedia':
             return <String, dynamic>{
@@ -246,7 +252,6 @@ void main() {
 
     tearDown(() async {
       await container.dispose();
-      RTCRtpSenderNative.debugFecProtectionSupportedOverride = null;
       messenger.setMockMethodCallHandler(webrtcChannel, null);
       messenger.setMockMethodCallHandler(Native.channel, null);
     });
@@ -403,8 +408,8 @@ void main() {
       expect(transceiverOf(pub.track!.sender).codecPreferences, isNull);
     });
 
-    test('publishes where the platform cannot set the protection', () async {
-      RTCRtpSenderNative.debugFecProtectionSupportedOverride = false;
+    test('publishes when the platform fails to set the protection', () async {
+      failFecCalls = true;
 
       final pub = await participant().publishVideoTrack(
         _videoTrack(),
@@ -416,7 +421,7 @@ void main() {
       );
 
       expect(pub.track!.sender, isNotNull);
-      expect(fecCalls, isEmpty);
+      expect(fecCalls, hasLength(1));
     });
   });
 }

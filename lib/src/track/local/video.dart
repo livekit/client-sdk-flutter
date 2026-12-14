@@ -621,7 +621,7 @@ extension LocalVideoTrackExt on LocalVideoTrack {
     try {
       await rtc.Helper.setFecProtection(sender, protection.toRTCType());
     } on UnsupportedError catch (e) {
-      // A platform flutter_webrtc has no FEC protection API for.
+      // A sender flutter_webrtc has no FEC protection API for (not a native sender).
       if (protection == FecProtection.disabled) {
         logger.fine('FlexFEC protection is not supported on this platform: ${e.message}');
       } else {
