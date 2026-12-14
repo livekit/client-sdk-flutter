@@ -18,6 +18,7 @@ import 'package:meta/meta.dart';
 
 import '../e2ee/options.dart';
 import '../events.dart';
+import '../exceptions.dart';
 import '../proto/livekit_models.pb.dart' as lk_models;
 import '../proto/livekit_rtc.pb.dart' as lk_rtc;
 import '../track/local/local.dart';
@@ -204,6 +205,10 @@ class EngineConnectedEvent with InternalEvent, SignalEvent, EngineEvent {
 
 @internal
 class EngineDisconnectedEvent with InternalEvent, EngineEvent {
+  /// The SDK reason for a failed dial, also used when Room exhausts its regional retries.
+  static DisconnectReason reasonForConnectError(Object error) =>
+      error is CertificatePinningException ? DisconnectReason.signalingConnectionFailure : DisconnectReason.joinFailure;
+
   /// An individual dial failed. Room.connect decides whether to retry another region.
   final bool failedConnectAttempt;
   DisconnectReason? reason;

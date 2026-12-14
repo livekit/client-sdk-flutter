@@ -26,12 +26,12 @@ import '../mock/e2e_container.dart';
 import '../mock/peerconnection_mock.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test('a connected Room collects no stats after the opt-out', () async {
     final container = E2EContainer();
-    if (container.room.telemetry == null) {
-      markTestSkipped('no native library');
-      return;
-    }
+    addTearDown(container.dispose);
+    expect(container.room.telemetry, isNotNull, reason: 'the host opt-out regression requires native Room telemetry');
     // A track already in the room waits for media: the core asks for a poll every second.
     await container.connectRoom(
       otherParticipants: [
@@ -87,6 +87,5 @@ void main() {
     await container.room.disconnect();
     await container.connectRoom();
     expect(acquisitions, 0, reason: 'an opted-out Room never replaces its released scope');
-    await container.dispose();
   });
 }

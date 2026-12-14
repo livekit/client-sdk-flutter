@@ -31,13 +31,14 @@ import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
 import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
 import 'package:livekit_client/src/support/http_client.dart';
 import 'package:livekit_client/src/support/websocket.dart';
-import 'package:livekit_client/src/telemetry/telemetry_io.dart' show telemetryScopeFactory;
+import 'package:livekit_client/src/telemetry/telemetry_io.dart' show telemetryDisconnectReason, telemetryScopeFactory;
 import '../core/preconnect_failover_test.dart' show cloudUri, providerWith, token;
 import '../mock/e2e_container.dart';
 import '../mock/media_stream_mock.dart';
 import '../mock/peerconnection_mock.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late _SpyScope spy;
   late E2EContainer container;
 
@@ -53,10 +54,11 @@ void main() {
     };
     resetMockDataChannels();
     container = E2EContainer();
-    if (container.room.telemetry == null) {
-      markTestSkipped('no native library');
-      return;
-    }
+    addTearDown(() {
+      MockPeerConnection.onGetStats = null;
+      return container.dispose();
+    });
+    expect(container.room.telemetry, isNotNull, reason: 'the host regression suite requires native Room telemetry');
     await container.connectRoom(
       otherParticipants: [
         lk_models.ParticipantInfo(
@@ -67,10 +69,6 @@ void main() {
         ),
       ],
     );
-    addTearDown(() {
-      MockPeerConnection.onGetStats = null;
-      return container.dispose();
-    });
   });
 
   /// Track signals (a subscribe intent) every 100 ms for [duration].
@@ -82,10 +80,9 @@ void main() {
     }
   }
 
-  for (final retrySucceeds in [true, false]) {
-    test('only the final disconnect is reported when regional retry succeeds=$retrySucceeds', () async {
+  for (final (retrySucceeds, hangUp) in [(true, true), (true, false), (false, false)]) {
+    test('only the final disconnect is reported when regional retry succeeds=$retrySucceeds, hangUp=$hangUp', () async {
       final room = container.room;
-      if (room.telemetry == null) return;
       await room.disconnect();
       final next = _SpyScope();
       telemetryScopeFactory = () => next;
@@ -95,24 +92,64 @@ void main() {
       container.wsConnector
         ..connectError = WebSocketException('unavailable')
         ..connectErrorOnce = retrySucceeds;
+      final opened = retrySucceeds
+          ? container.client.events.waitFor<SignalConnectedEvent>(duration: const Duration(seconds: 5))
+          : null;
       final connecting = room.connect(cloudUri, token, connectOptions: testConnectOptions());
-      if (retrySucceeds) {
+      if (opened != null) {
+        await opened;
+        expect(next.terminals, isEmpty);
         await container.answerJoin();
         await connecting;
         expect(container.wsConnector.uri?.host, 'other.livekit.cloud');
         expect(next.terminals, isEmpty);
-        await room.disconnect();
+        if (hangUp) await room.disconnect();
       } else {
         await expectLater(connecting, throwsA(isA<ConnectException>()));
       }
       await room.dispose();
       expect(next.terminals, [retrySucceeds ? ffi.DisconnectReason.clientInitiated : ffi.DisconnectReason.joinFailure]);
+      expect(next.calls.indexOf('terminal'), lessThan(next.calls.indexOf('dispose')));
     });
   }
 
+  test('the final regional dial supplies its specific SDK terminal reason', () async {
+    final room = container.room;
+    await room.disconnect();
+    final next = _SpyScope();
+    telemetryScopeFactory = () => next;
+    final attempts = <DisconnectReason?>[];
+    final cancel = container.engine.events.on<EngineDisconnectedEvent>((event) {
+      if (event.failedConnectAttempt) attempts.add(event.reason);
+    });
+    addTearDown(cancel);
+    // The core represents both SDK reasons as JOIN_FAILURE. Observe the input to that conversion too.
+    final sdkTerminals = <DisconnectReason?>[];
+    final convert = telemetryDisconnectReason;
+    addTearDown(() => telemetryDisconnectReason = convert);
+    telemetryDisconnectReason = (reason) {
+      sdkTerminals.add(reason);
+      return convert(reason);
+    };
+
+    final error = CertificatePinningException('mock signal failure', host: 'other.livekit.cloud');
+    room.regionUrlProviderForTesting = providerWith(['other']);
+    container.wsConnector.connectError = WebSocketException('first region unavailable');
+    sdkHttpClientFactoryForTesting = (_) => MockClient((request) async {
+      if (request.url.path.endsWith('/validate')) container.wsConnector.connectError = error;
+      return http.Response('region unavailable', 403);
+    });
+    addTearDown(() => sdkHttpClientFactoryForTesting = null);
+    await expectLater(room.connect(cloudUri, token, connectOptions: testConnectOptions()), throwsA(same(error)));
+    expect(container.wsConnector.uri?.host, 'other.livekit.cloud');
+    await room.dispose();
+    expect(attempts, [DisconnectReason.joinFailure, DisconnectReason.signalingConnectionFailure]);
+    expect(sdkTerminals, [attempts.last]);
+    expect(next.terminals, [ffi.DisconnectReason.joinFailure]);
+  });
+
   for (final hangUp in [false, true]) {
     test('a connected room reports one terminal before releasing its scope (disconnect first=$hangUp)', () async {
-      if (container.room.telemetry == null) return;
       if (hangUp) await container.room.disconnect();
       await container.dispose();
       expect(spy.terminals, [ffi.DisconnectReason.clientInitiated]);
@@ -121,7 +158,6 @@ void main() {
   }
 
   test('the server reason survives disposal after an established call ends', () async {
-    if (container.room.telemetry == null) return;
     final left = container.room.events.waitFor<RoomDisconnectedEvent>(duration: const Duration(seconds: 3));
     container.wsConnector.onData(
       lk_rtc.SignalResponse(
@@ -137,7 +173,6 @@ void main() {
   });
 
   test('a stats read in flight cannot restore unpublished local or unsubscribed remote tracks', () async {
-    if (container.room.telemetry == null) return;
     final remote = container.room.remoteParticipants.values.single;
     final local = container.room.localParticipant!;
     final subscribed = container.room.events.waitFor<TrackSubscribedEvent>(duration: const Duration(seconds: 3));
@@ -196,7 +231,6 @@ void main() {
   });
 
   test('a routing failure on the first connection recovers on the next connection', () async {
-    if (container.room.telemetry == null) return;
     final failed = _SpyScope()..failRoute = true;
     telemetryScopeFactory = () => failed;
     final other = E2EContainer();
@@ -215,14 +249,12 @@ void main() {
   });
 
   test('track signals every 100 ms never postpone a 1 s poll', () async {
-    if (container.room.telemetry == null) return;
     final before = spy.submissions;
     await churn(const Duration(seconds: 4));
     expect(spy.submissions - before, greaterThanOrEqualTo(4), reason: 'one poll per second, two peer connections');
   });
 
   test('one read at a time, whatever signals arrive meanwhile', () async {
-    if (container.room.telemetry == null) return;
     var inFlight = 0, most = 0;
     MockPeerConnection.onGetStats = () async {
       most = ++inFlight > most ? inFlight : most;
@@ -234,7 +266,6 @@ void main() {
   });
 
   test('a peer connection that never answers holds no poll', () async {
-    if (container.room.telemetry == null) return;
     MockPeerConnection.onGetStats = () {
       MockPeerConnection.onGetStats = null;
       return Completer<void>().future; // never answers
@@ -246,7 +277,6 @@ void main() {
   });
 
   test('a read in flight at a terminal disconnect hands nothing over and reads nothing more', () async {
-    if (container.room.telemetry == null) return;
     final held = Completer<void>(), release = Completer<void>();
     MockPeerConnection.onGetStats = () async {
       if (held.isCompleted) return;
@@ -264,7 +294,6 @@ void main() {
   });
 
   test('a quiet resume rearms a poll that expired during the socket handshake', () async {
-    if (container.room.telemetry == null) return;
     final ws = container.wsConnector;
     final gate = Completer<void>();
     final previous = ws.handlers;
@@ -293,7 +322,6 @@ void main() {
   });
 
   test('a fresh connection starts with an empty identity before routing and opening its span', () async {
-    if (container.room.telemetry == null) return;
     expect(spy.room?.participantIdentity, isNotEmpty);
     final previous = spy;
     final reading = Completer<void>();
@@ -344,7 +372,6 @@ void main() {
 
   for (final failure in ['scope replacement', 'route']) {
     test('a failed $failure isolates later events without failing the new join', () async {
-      if (container.room.telemetry == null) return;
       final room = container.room;
       final oldUrl = spy.url!;
       final next = _SpyScope();
@@ -391,7 +418,6 @@ void main() {
   }
 
   test('a room update refreshes the identity', () async {
-    if (container.room.telemetry == null) return;
     container.wsConnector.onData(
       lk_rtc.SignalResponse(
         roomUpdate: lk_rtc.RoomUpdate(room: lk_models.Room(name: 'renamed_room')),
@@ -410,7 +436,6 @@ void main() {
   });
 
   test('SDK warnings reach telemetry whatever the console level', () async {
-    if (container.room.telemetry == null) return;
     hierarchicalLoggingEnabled = true;
     final level = logger.level;
     addTearDown(() => logger.level = level);

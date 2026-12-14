@@ -461,9 +461,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         events.emit(
           EngineDisconnectedEvent(
             failedConnectAttempt: true,
-            reason: error is CertificatePinningException
-                ? DisconnectReason.signalingConnectionFailure
-                : DisconnectReason.joinFailure,
+            reason: EngineDisconnectedEvent.reasonForConnectError(error),
           ),
         );
       }

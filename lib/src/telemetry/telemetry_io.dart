@@ -75,6 +75,10 @@ final _instruments = [_DeviceTelemetry(), _LogCapture()];
 @visibleForTesting
 ffi.TelemetryScope? Function() telemetryScopeFactory = ffi.telemetryScope;
 
+/// Converts the SDK terminal reason to the core vocabulary at the point of submission.
+@visibleForTesting
+ffi.DisconnectReason Function(DisconnectReason?) telemetryDisconnectReason = _disconnectReason;
+
 RoomTelemetry? createRoomTelemetry(Room room) {
   try {
     if (!_installed) {
@@ -595,7 +599,7 @@ class _RoomTelemetry implements RoomTelemetry {
     _stopPolling();
     _inCall.remove(this);
     _pollFast();
-    _quiet(() => _scope?.disconnected(reason: _disconnectReason(reason)));
+    _quiet(() => _scope?.disconnected(reason: telemetryDisconnectReason(reason)));
   }
 
   final Room _room;
@@ -714,7 +718,8 @@ class _RoomTelemetry implements RoomTelemetry {
       span?.fail(error);
       if (identical(_connect, span)) _connect = null;
       if (_call == call) {
-        disconnected(_closingReason ?? DisconnectReason.joinFailure);
+        // Room has finished trying regions. Classify the error it actually rethrew.
+        disconnected(_closingReason ?? EngineDisconnectedEvent.reasonForConnectError(error));
       }
       rethrow;
     }

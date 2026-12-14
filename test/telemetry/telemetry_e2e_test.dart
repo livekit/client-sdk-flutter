@@ -102,12 +102,13 @@ Future<void> main() async {
           : throw http.ClientException('no network in this test', request.url),
     );
     final failedConnect = E2EContainer();
-    failedConnect.wsConnector.connectError = const SocketException('synthetic socket failure');
+    final dialError = CertificatePinningException('mock signal failure', host: 'e2e-region.livekit.cloud');
+    failedConnect.wsConnector.connectError = dialError;
     failedConnect.room.emitTelemetryEvent('e2e.failed_connect', attributes: {'e2e.marker': marker});
     final regionDiagnostic = logger.onRecord.firstWhere((r) => r.message.contains('could not fetch region settings'));
     await expectLater(
       failedConnect.room.connect('ws://e2e-region.livekit.cloud/$urlSentinel', token),
-      throwsA(anything),
+      throwsA(same(dialError)),
     );
     expect((await regionDiagnostic.timeout(const Duration(seconds: 5))).message, contains(regionBodySentinel));
     sdkHttpClientFactoryForTesting = null;
@@ -674,6 +675,8 @@ Future<void> main() async {
     bool marked(OtlpLog l, String event) => l.eventName == 'custom.e2e.$event' && l.attributes['e2e.marker'] == marker;
     // The region lookup belongs to the failed connect: exactly one warning, in that Room's own trace.
     final failedConnectTrace = otlp.logs.singleWhere((l) => marked(l, 'failed_connect')).traceId;
+    final failedDial = otlp.spans.singleWhere((s) => s.traceId == failedConnectTrace && s.name == 'lk.connect');
+    expect(failedDial.attributes, containsPair('error.type', 'CertificatePinningException'));
     expect(
       otlp.logs
           .where((l) => (l.body ?? '').startsWith('could not fetch region settings'))
