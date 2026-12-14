@@ -20,7 +20,7 @@ homepage: https://github.com/livekit/client-sdk-flutter
 
 # Test fixture keys for certificate pinning tests, not real secrets.
 false_secrets:
-  - /test/support/certificate_pinning_io_test.dart
+  - /test/support/test_certificates.dart
 
 environment:
   # Flutter 3.38 / Dart 3.10 is the floor for stable native assets

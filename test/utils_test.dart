@@ -309,4 +309,35 @@ void main() {
       expect(uri.redactingAccessToken.queryParameters['access_token'], '<redacted>');
     });
   });
+
+  group('redactingAccessTokenIn', () {
+    test('masks every copy of the token in the text', () {
+      final uri = Uri.parse('https://example.com/rtc/validate?access_token=secret-jwt&auto_subscribe=1');
+
+      expect(
+        uri.redactingAccessTokenIn('could not reach $uri, retried $uri'),
+        'could not reach https://example.com/rtc/validate?access_token=<redacted>&auto_subscribe=1, '
+        'retried https://example.com/rtc/validate?access_token=<redacted>&auto_subscribe=1',
+      );
+    });
+
+    test('masks the whole encoded token when the plain token is its start', () {
+      // 'secret%' is encoded as 'secret%25' in the URL.
+      final uri = Uri.https('example.com', '/rtc/validate', {'access_token': 'secret%'});
+
+      expect(uri.redactingAccessTokenIn('$uri'), 'https://example.com/rtc/validate?access_token=<redacted>');
+    });
+
+    test('masks a token whose space is encoded as %20', () {
+      final uri = Uri.parse('https://example.com/rtc/validate?access_token=a%20b');
+
+      expect(uri.redactingAccessTokenIn('$uri'), 'https://example.com/rtc/validate?access_token=<redacted>');
+    });
+
+    test('leaves the text as it is when the URL has no token', () {
+      final uri = Uri.parse('https://example.com/rtc/validate?auto_subscribe=1');
+
+      expect(uri.redactingAccessTokenIn('could not reach $uri'), 'could not reach $uri');
+    });
+  });
 }
