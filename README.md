@@ -225,6 +225,26 @@ It enables WARP (shorter connection setup) and zero playout delay by default on 
 WebRTC initializes. Without this call, or if it runs after another WebRTC call, WebRTC initializes with its own defaults
 and both stay off. It is also where `bypassVoiceProcessing` and Android's `initialAudioSessionOptions` are applied.
 
+It also enables FlexFEC forward error correction for published video by default (Android, iOS, macOS, Windows and
+Linux); pass `enableFlexFec: false` to opt out for the whole process. Within a room, FlexFEC is controlled by
+`RoomOptions.enableFlexFec`, enabled by default: published video tracks sent as a single stream (`simulcast: false`, or
+an SVC codec) add adaptive repair packets, and subscribed video tracks request adaptive repair packets from the server.
+Choose the protection per track with `VideoPublishOptions.fecProtection`, and change it at any time with
+`LocalTrackPublication.setFecProtection` or `RemoteTrackPublication.setFecProtection`. With
+`RoomOptions(enableFlexFec: false)`, `flexfec-03` is negotiated in neither direction.
+
+```dart
+await room.localParticipant?.publishVideoTrack(
+  track,
+  publishOptions: const VideoPublishOptions(
+    simulcast: false,
+    fecProtection: FecProtection.minimum(FecProtectionLevel.medium),
+  ),
+);
+// later, without renegotiating:
+await publication.setFecProtection(FecProtection.disabled);
+```
+
 ### Connecting to a room, publish video & audio
 
 ```dart
