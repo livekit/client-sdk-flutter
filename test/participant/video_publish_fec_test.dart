@@ -144,8 +144,8 @@ void main() {
   });
 
   group('VideoPublishOptions.fecProtection', () {
-    test('defaults to disabled', () {
-      expect(const VideoPublishOptions().fecProtection, FecProtection.disabled);
+    test('defaults to adaptive', () {
+      expect(const VideoPublishOptions().fecProtection, FecProtection.adaptive);
     });
 
     test('is kept and replaced by copyWith', () {
@@ -170,6 +170,28 @@ void main() {
       expect(options(enableFlexFec: true), {'enableFlexFec': true});
       expect(options(enableFlexFec: false), isEmpty);
     });
+
+    test('is enabled by LiveKitClient.initialize by default', () async {
+      final initializeOptions = <Map<dynamic, dynamic>>[];
+      messenger.setMockMethodCallHandler(webrtcChannel, (call) async {
+        if (call.method == 'initialize') {
+          initializeOptions.add((call.arguments as Map)['options'] as Map);
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(webrtcChannel, null));
+
+      // WebRTC initializes once per process, so reset that between the calls.
+      rtc.WebRTC.initialized = false;
+      await LiveKitClient.initialize();
+      rtc.WebRTC.initialized = false;
+      await LiveKitClient.initialize(enableFlexFec: false);
+      rtc.WebRTC.initialized = false;
+
+      expect(initializeOptions, hasLength(2), reason: 'the tests run on a desktop platform');
+      expect(initializeOptions.first['enableFlexFec'], isTrue);
+      expect(initializeOptions.last.containsKey('enableFlexFec'), isFalse);
+    });
   });
 
   group('publishing', () {
@@ -180,6 +202,39 @@ void main() {
 
     /// Makes rtpSenderSetFecProtection fail the way a platform error does.
     late bool failFecCalls;
+
+    Future<void> connect([RoomOptions roomOptions = const RoomOptions()]) async {
+      container = E2EContainer(roomOptions: roomOptions, peerConnectionCreate: _FecPeerConnection.create);
+      // Answer every AddTrackRequest the way the server does.
+      final forward = container.wsConnector.onSend;
+      container.wsConnector.onSend = (data) {
+        forward?.call(data);
+        final lk_rtc.SignalRequest request;
+        try {
+          request = lk_rtc.SignalRequest.fromBuffer(data);
+        } catch (_) {
+          return;
+        }
+        if (!request.hasAddTrack()) return;
+        final addTrack = request.addTrack;
+        // Answer after the request has been registered, as a server does.
+        scheduleMicrotask(() {
+          container.wsConnector.onData(
+            lk_rtc.SignalResponse(
+              trackPublished: lk_rtc.TrackPublishedResponse(
+                cid: addTrack.cid,
+                track: lk_models.TrackInfo(
+                  sid: addTrack.sid.isNotEmpty ? addTrack.sid : 'TR_${addTrack.cid}',
+                  type: addTrack.type,
+                  source: addTrack.source,
+                ),
+              ),
+            ).writeToBuffer(),
+          );
+        });
+      };
+      await container.connectRoom();
+    }
 
     setUp(() async {
       _FecPeerConnection.created.clear();
@@ -217,37 +272,7 @@ void main() {
         return null;
       });
       messenger.setMockMethodCallHandler(Native.channel, (call) async => true);
-
-      container = E2EContainer(peerConnectionCreate: _FecPeerConnection.create);
-      // Answer every AddTrackRequest the way the server does.
-      final forward = container.wsConnector.onSend;
-      container.wsConnector.onSend = (data) {
-        forward?.call(data);
-        final lk_rtc.SignalRequest request;
-        try {
-          request = lk_rtc.SignalRequest.fromBuffer(data);
-        } catch (_) {
-          return;
-        }
-        if (!request.hasAddTrack()) return;
-        final addTrack = request.addTrack;
-        // Answer after the request has been registered, as a server does.
-        scheduleMicrotask(() {
-          container.wsConnector.onData(
-            lk_rtc.SignalResponse(
-              trackPublished: lk_rtc.TrackPublishedResponse(
-                cid: addTrack.cid,
-                track: lk_models.TrackInfo(
-                  sid: addTrack.sid.isNotEmpty ? addTrack.sid : 'TR_${addTrack.cid}',
-                  type: addTrack.type,
-                  source: addTrack.source,
-                ),
-              ),
-            ).writeToBuffer(),
-          );
-        });
-      };
-      await container.connectRoom();
+      await connect();
     });
 
     tearDown(() async {
@@ -255,6 +280,14 @@ void main() {
       messenger.setMockMethodCallHandler(webrtcChannel, null);
       messenger.setMockMethodCallHandler(Native.channel, null);
     });
+
+    /// Connects a new room with [roomOptions], replacing the one [setUp] connected.
+    Future<void> reconnectWith(RoomOptions roomOptions) async {
+      await container.dispose();
+      resetMockDataChannels();
+      _FecPeerConnection.created.clear();
+      await connect(roomOptions);
+    }
 
     LocalParticipant participant() => container.room.localParticipant!;
 
@@ -280,13 +313,15 @@ void main() {
       expect(transceiverOf(sender).codecPreferences, contains(_flexFec));
     });
 
-    test('explicitly disables protection by default', () async {
+    test('applies adaptive protection by default', () async {
       final pub = await participant().publishVideoTrack(
         _videoTrack(),
         publishOptions: const VideoPublishOptions(simulcast: false),
       );
 
-      expect(protectionOf(pub.track!.sender!.senderId), {'mode': 'disabled', 'protectionFactor': 0.0});
+      expect(protectionOf(pub.track!.sender!.senderId), {'mode': 'adaptive', 'protectionFactor': 0.0});
+      expect(transceiverOf(pub.track!.sender).codecPreferences, contains(_flexFec));
+      expect(pub.fecProtection, FecProtection.adaptive);
     });
 
     test('removes FlexFEC from a simulcast sender, keeping the order of the other codecs', () async {
@@ -422,6 +457,120 @@ void main() {
 
       expect(pub.track!.sender, isNotNull);
       expect(fecCalls, hasLength(1));
+    });
+
+    group('LocalTrackPublication.setFecProtection', () {
+      Future<LocalTrackPublication<LocalVideoTrack>> publishSingleStream() => participant().publishVideoTrack(
+        _videoTrack(),
+        publishOptions: const VideoPublishOptions(
+          videoCodec: 'h264',
+          simulcast: false,
+          backupVideoCodec: BackupVideoCodec(codec: 'vp8', simulcast: false),
+        ),
+      );
+
+      test('switches the protection of every sender without a new transceiver', () async {
+        final pub = await publishSingleStream();
+        await participant().publishAdditionalCodecForPublication(pub, 'vp8');
+        final sender = pub.track!.sender!;
+        final backupSender = pub.track!.simulcastCodecs['vp8']!.sender!;
+        final transceivers = _FecPeerConnection.created.length;
+
+        await pub.setFecProtection(const FecProtection.fixed(FecProtectionLevel.high));
+        expect(protectionOf(sender.senderId), {'mode': 'fixed', 'protectionFactor': 0.35});
+        expect(protectionOf(backupSender.senderId), {'mode': 'fixed', 'protectionFactor': 0.35});
+        expect(pub.fecProtection, const FecProtection.fixed(FecProtectionLevel.high));
+
+        await pub.setFecProtection(const FecProtection.minimum(FecProtectionLevel.low));
+        expect(protectionOf(sender.senderId), {'mode': 'minimum', 'protectionFactor': 0.15});
+
+        await pub.setFecProtection(FecProtection.disabled);
+        expect(protectionOf(sender.senderId), {'mode': 'disabled', 'protectionFactor': 0.0});
+        expect(protectionOf(backupSender.senderId), {'mode': 'disabled', 'protectionFactor': 0.0});
+
+        await pub.setFecProtection(FecProtection.adaptive);
+        expect(protectionOf(sender.senderId), {'mode': 'adaptive', 'protectionFactor': 0.0});
+
+        expect(_FecPeerConnection.created, hasLength(transceivers), reason: 'switching must not renegotiate');
+      });
+
+      test('keeps the switched protection when the track is republished', () async {
+        final pub = await publishSingleStream();
+        final track = pub.track!;
+        await pub.setFecProtection(const FecProtection.fixed(FecProtectionLevel.medium));
+        expect(track.lastPublishOptions?.fecProtection, const FecProtection.fixed(FecProtectionLevel.medium));
+        expect(track.lastPublishOptions?.videoCodec, 'h264', reason: 'the other publish options are kept');
+
+        final firstSender = track.sender!;
+        await participant().rePublishAllTracks();
+
+        final secondSender = track.sender!;
+        expect(secondSender.senderId, isNot(firstSender.senderId));
+        expect(protectionOf(secondSender.senderId), {'mode': 'fixed', 'protectionFactor': 0.25});
+      });
+
+      test('throws for audio tracks', () async {
+        final pub = await participant().publishAudioTrack(await LocalAudioTrack.create());
+
+        await expectLater(pub.setFecProtection(FecProtection.adaptive), throwsUnsupportedError);
+        expect(pub.fecProtection, FecProtection.disabled);
+        expect(fecCalls, isEmpty);
+      });
+    });
+
+    group('with FlexFEC disabled in the room options', () {
+      setUp(() async {
+        await reconnectWith(const RoomOptions(enableFlexFec: false));
+      });
+
+      test('does not offer FlexFEC and sends no repair packets', () async {
+        final pub = await participant().publishVideoTrack(
+          _videoTrack(),
+          publishOptions: const VideoPublishOptions(
+            simulcast: false,
+            fecProtection: FecProtection.fixed(FecProtectionLevel.high),
+            backupVideoCodec: BackupVideoCodec(enabled: false),
+          ),
+        );
+        final sender = pub.track!.sender!;
+
+        expect(transceiverOf(sender).codecPreferences, isNot(contains(_flexFec)));
+        expect(transceiverOf(sender).codecPreferences, contains('video/vp8'));
+        expect(protectionOf(sender.senderId), {'mode': 'disabled', 'protectionFactor': 0.0});
+        expect(pub.fecProtection, FecProtection.disabled);
+      });
+
+      test('does not offer FlexFEC for a backup codec', () async {
+        final pub = await participant().publishVideoTrack(
+          _videoTrack(),
+          publishOptions: const VideoPublishOptions(
+            videoCodec: 'h264',
+            simulcast: false,
+            backupVideoCodec: BackupVideoCodec(codec: 'vp8', simulcast: false),
+          ),
+        );
+        await participant().publishAdditionalCodecForPublication(pub, 'vp8');
+        final backupSender = pub.track!.simulcastCodecs['vp8']!.sender!;
+
+        expect(transceiverOf(backupSender).codecPreferences, isNot(contains(_flexFec)));
+        expect(protectionOf(backupSender.senderId), {'mode': 'disabled', 'protectionFactor': 0.0});
+      });
+
+      test('ignores setFecProtection', () async {
+        final pub = await participant().publishVideoTrack(
+          _videoTrack(),
+          publishOptions: const VideoPublishOptions(
+            simulcast: false,
+            backupVideoCodec: BackupVideoCodec(enabled: false),
+          ),
+        );
+        final calls = fecCalls.length;
+
+        await pub.setFecProtection(const FecProtection.fixed(FecProtectionLevel.high));
+
+        expect(fecCalls, hasLength(calls));
+        expect(pub.fecProtection, FecProtection.disabled);
+      });
     });
   });
 }

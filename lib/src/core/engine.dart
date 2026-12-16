@@ -2253,16 +2253,17 @@ extension EngineInternalMethods on Engine {
       transceiver,
       'video',
       videoCodec,
-      removeFlexFec: isSimulcastEncodings(encodings),
+      removeFlexFec: isSimulcastEncodings(encodings) || !roomOptions.enableFlexFec,
     );
     return transceiver.sender;
   }
 
   /// Puts [videoCodec] first in the codec preferences of [transceiver].
   ///
-  /// [removeFlexFec] also stops offering FlexFEC (`flexfec-03`), keeping the order of the other codecs. Pass it for
-  /// simulcast senders: WebRTC allocates them no FlexFEC SSRC, and builds without the fix for livekit/libwebrtc#351
-  /// abort on a stats lookup when such a sender negotiates FlexFEC anyway.
+  /// [removeFlexFec] also stops offering FlexFEC (`flexfec-03`), keeping the order of the other codecs. Pass it in
+  /// rooms without [RoomOptions.enableFlexFec], and for simulcast senders: WebRTC allocates them no FlexFEC SSRC, and
+  /// builds without the fix for livekit/libwebrtc#351 abort on a stats lookup when such a sender negotiates FlexFEC
+  /// anyway.
   Future<void> setPreferredCodec(
     rtc.RTCRtpTransceiver transceiver,
     String kind,

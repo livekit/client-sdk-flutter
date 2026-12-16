@@ -329,10 +329,14 @@ class RoomOptions {
 
   /// Negotiate FlexFEC (`flexfec-03`) forward error correction for video in this room, `true` by default.
   ///
-  /// When enabled, every subscribed video track requests adaptive repair packets from the server until changed with
-  /// [RemoteTrackPublication.setFecProtection]; the server only sends them when downstream FlexFEC is enabled on it.
-  /// When disabled, subscribed video tracks do not negotiate `flexfec-03` and
-  /// [RemoteTrackPublication.setFecProtection] is ignored.
+  /// When enabled, published video tracks sent as a single stream add repair packets as set by
+  /// [VideoPublishOptions.fecProtection], adaptive by default, and every subscribed video track requests adaptive
+  /// repair packets from the server until changed with [RemoteTrackPublication.setFecProtection]; the server only
+  /// sends and accepts them when FlexFEC is enabled on it. Publishing FlexFEC also needs `enableFlexFec` in
+  /// [LiveKitClient.initialize], which is enabled by default.
+  ///
+  /// When disabled, `flexfec-03` is negotiated in neither direction, published video tracks send no repair packets,
+  /// and [LocalTrackPublication.setFecProtection] and [RemoteTrackPublication.setFecProtection] are ignored.
   final bool enableFlexFec;
 
   /// deprecated, use [createVisualizer] instead
@@ -513,11 +517,12 @@ class VideoPublishOptions extends PublishOptions {
 
   final BackupVideoCodec backupVideoCodec;
 
-  /// FlexFEC protection this client adds to the published track, [FecProtection.disabled] by default.
+  /// FlexFEC protection this client adds to the published track, [FecProtection.adaptive] by default.
   ///
   /// Repair packets are sent out of the track's own bitrate, so more protection leaves less bitrate for the video
-  /// itself. They are only sent when FlexFEC was negotiated, which requires `enableFlexFec` in
-  /// [LiveKitClient.initialize] and a server with upstream FlexFEC enabled.
+  /// itself. They are only sent when FlexFEC was negotiated, which requires [RoomOptions.enableFlexFec] and
+  /// `enableFlexFec` in [LiveKitClient.initialize], both enabled by default, and a server with upstream FlexFEC
+  /// enabled. Change it for a published track with [LocalTrackPublication.setFecProtection].
   ///
   /// Simulcast tracks never offer FlexFEC, so this only takes effect when the track is sent as a single stream:
   /// with [simulcast] set to false, or with an SVC codec. A backup codec uses the same protection when it is sent
@@ -548,7 +553,7 @@ class VideoPublishOptions extends PublishOptions {
     this.backupVideoCodec = defualtBackupVideoCodec,
     this.scalabilityMode,
     this.degradationPreference,
-    this.fecProtection = FecProtection.disabled,
+    this.fecProtection = FecProtection.adaptive,
   });
 
   VideoPublishOptions copyWith({

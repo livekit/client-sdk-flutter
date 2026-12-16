@@ -55,17 +55,18 @@ class LiveKitClient {
   ///
   /// [enableFlexFec] lets published video tracks sent as a single stream offer
   /// FlexFEC (`flexfec-03`) forward error correction and send repair packets to
-  /// the server, see [VideoPublishOptions.fecProtection]. Disabled by default.
+  /// the server, see [VideoPublishOptions.fecProtection]. Enabled by default.
   /// Receiving needs no switch: WebRTC always accepts `flexfec-03` on subscribed
   /// video tracks, see [RemoteTrackPublication.setFecProtection]. It is a
   /// process-wide WebRTC setting, so it takes effect only when passed here
   /// before WebRTC initializes. Native platforms only; ignored on the web.
+  /// Use [RoomOptions.enableFlexFec] to turn FlexFEC off for a single room.
   static Future<void> initialize({
     bool bypassVoiceProcessing = false,
     AudioSessionOptions? initialAudioSessionOptions,
     bool enableWARP = true,
     bool zeroPlayoutDelay = true,
-    bool enableFlexFec = false,
+    bool enableFlexFec = true,
   }) async {
     if (lkPlatformIsMobile()) {
       // bypassVoiceProcessing controls only WebRTC voice processing. Android

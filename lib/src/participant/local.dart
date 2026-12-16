@@ -388,7 +388,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
           track.transceiver!,
           'video',
           options.videoCodec,
-          removeFlexFec: isSimulcastEncodings(encodings),
+          removeFlexFec: isSimulcastEncodings(encodings) || !room.roomOptions.enableFlexFec,
         );
       }
 
@@ -496,7 +496,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
           track.transceiver!,
           'video',
           publishOptions.videoCodec,
-          removeFlexFec: isSimulcastEncodings(encodings),
+          removeFlexFec: isSimulcastEncodings(encodings) || !room.roomOptions.enableFlexFec,
         );
       }
 
@@ -560,20 +560,37 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     return pub;
   }
 
-  /// Applies the FlexFEC protection of [options] to the senders of [track], warning when a simulcast sender, which
-  /// does not offer FlexFEC, makes it ineffective.
+  /// Applies the FlexFEC protection of [options] to the senders of [track], or disables it in a room without
+  /// [RoomOptions.enableFlexFec]. Logs when a simulcast sender, which does not offer FlexFEC, makes it ineffective.
   Future<void> _applyFecProtection(
     LocalVideoTrack track,
     VideoPublishOptions options,
     List<rtc.RTCRtpEncoding>? encodings,
   ) async {
-    if (isSimulcastEncodings(encodings) && options.fecProtection != FecProtection.disabled) {
-      logger.warning(
-        'fecProtection ${options.fecProtection} is ignored, a simulcast track does not offer FlexFEC; '
-        'publish with simulcast disabled to send FlexFEC',
+    if (!room.roomOptions.enableFlexFec) {
+      await track.setFecProtection(FecProtection.disabled);
+      return;
+    }
+    if (isSimulcastEncodings(encodings)) {
+      _logFecIgnoredForSimulcast(
+        options.fecProtection,
+        'a simulcast track does not offer FlexFEC; publish with simulcast disabled to send FlexFEC',
       );
     }
     await track.setFecProtection(options.fecProtection);
+  }
+
+  /// Logs that [protection] has no effect on a simulcast sender: a warning when the app asked for a level, which it
+  /// did on purpose, and a fine message for adaptive, the default.
+  void _logFecIgnoredForSimulcast(FecProtection protection, String reason) {
+    switch (protection.mode) {
+      case FecProtectionMode.disabled:
+        return;
+      case FecProtectionMode.adaptive:
+        logger.fine('fecProtection $protection is ignored, $reason');
+      case FecProtectionMode.fixed || FecProtectionMode.minimum:
+        logger.warning('fecProtection $protection is ignored, $reason');
+    }
   }
 
   Future<void> removePublishedTrack(String trackSid, {bool notify = true}) async {
@@ -1023,10 +1040,11 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     // degradation preference and FlexFEC protection the primary sender uses.
     await track.applyDegradationPreference(simulcastTrack.sender);
     await track.applyFecProtection(simulcastTrack.sender);
-    if (isSimulcastEncodings(encodings) && track.fecProtection != FecProtection.disabled) {
-      logger.warning(
-        'fecProtection ${track.fecProtection} is ignored for backup codec $backupCodec, a simulcast track does not '
-        'offer FlexFEC; set BackupVideoCodec.simulcast to false to send FlexFEC',
+    if (isSimulcastEncodings(encodings)) {
+      _logFecIgnoredForSimulcast(
+        track.fecProtection,
+        'for backup codec $backupCodec, a simulcast track does not offer FlexFEC; set BackupVideoCodec.simulcast to '
+        'false to send FlexFEC',
       );
     }
 

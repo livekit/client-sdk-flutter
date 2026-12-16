@@ -54,7 +54,9 @@ enum FecProtectionLevel {
 /// - Subscribing: the protection the server adds towards this client, see
 ///   [RemoteTrackPublication.setFecProtection].
 /// - Publishing: the protection this client adds towards the server, see
-///   [VideoPublishOptions.fecProtection].
+///   [VideoPublishOptions.fecProtection] and [LocalTrackPublication.setFecProtection].
+///
+/// Both are adaptive by default and follow [RoomOptions.enableFlexFec].
 @immutable
 class FecProtection {
   /// How the amount of repair packets is derived.
