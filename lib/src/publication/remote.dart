@@ -73,11 +73,27 @@ class RemoteTrackPublication<T extends RemoteTrack> extends TrackPublication<T> 
   VideoQuality get videoQuality => _userPreference?.quality ?? VideoQuality.HIGH;
   VideoDimensions? get videoDimensions => _userPreference?.dimensions;
 
-  // Last protection requested through setFecProtection, null if never requested.
+  // Last protection requested, by the app or as the room default, null if never requested.
   FecProtection? _fecProtection;
 
-  /// FlexFEC protection last requested through [setFecProtection].
+  /// FlexFEC protection requested for this track.
+  ///
+  /// With [RoomOptions.enableFlexFec], the default, a video track published by a remote participant starts with
+  /// [FecProtection.adaptive], or with the protection requested before a full reconnect; otherwise
+  /// [FecProtection.disabled].
   FecProtection get fecProtection => _fecProtection ?? FecProtection.disabled;
+
+  /// Protection requested so far, null if none was: kept across a full reconnect.
+  @internal
+  FecProtection? get requestedFecProtection => _fecProtection;
+
+  /// Requests [protection] as the room default for a new publication, unless one was requested already.
+  @internal
+  void applyDefaultFecProtection(FecProtection protection) {
+    if (kind != TrackType.VIDEO || _fecProtection != null) return;
+    _fecProtection = protection;
+    if (subscribed) _emitTrackUpdate();
+  }
 
   /// The server may pause the track when they are bandwidth limitations and resume
   /// when there is more capacity. This property will be updated when the track is
@@ -347,18 +363,24 @@ class RemoteTrackPublication<T extends RemoteTrack> extends TrackPublication<T> 
 
   /// Requests FlexFEC repair packets from the server for this video track.
   ///
-  /// The server only sends repair packets when downstream FlexFEC is enabled on
-  /// the server and `flexfec-03` was negotiated for the subscription; otherwise
-  /// the request has no effect. Receiving FlexFEC needs no client option.
+  /// With [RoomOptions.enableFlexFec], the default, every subscribed video
+  /// track requests [FecProtection.adaptive] until this changes it; when it is
+  /// disabled, `flexfec-03` is not negotiated and this logs a warning and does
+  /// nothing. The server only sends repair packets when downstream FlexFEC is
+  /// enabled on the server.
   ///
   /// The setting can be made before the track is subscribed, is kept across
-  /// resubscriptions, and changes without renegotiation.
-  /// [FecProtection.disabled], the default, stops the repair packets.
+  /// resubscriptions and full reconnects, and changes without renegotiation.
+  /// [FecProtection.disabled] stops the repair packets.
   ///
   /// Throws an [UnsupportedError] for a non-video track.
   Future<void> setFecProtection(FecProtection protection) async {
     if (kind != TrackType.VIDEO) {
       throw UnsupportedError('FEC protection is only supported for video tracks');
+    }
+    if (!participant.room.roomOptions.enableFlexFec) {
+      logger.warning('Ignoring FEC protection $protection for track $sid: FlexFEC is disabled in the room options');
+      return;
     }
     if (protection == _fecProtection) return;
     _fecProtection = protection;
