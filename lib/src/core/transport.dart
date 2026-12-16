@@ -270,6 +270,44 @@ String mungeOpusNackForAnswer(String answer, String offer) {
   return changed ? sdp_transform.write(document, null) : answer;
 }
 
+/// Writes `a=ptime` into the audio sections of the [answer] that carry one of our tracks, and
+/// returns the answer unchanged when nothing applies.
+///
+/// libwebrtc builds the send codec from the remote description, and the Opus encoder takes its
+/// frame length from that codec's `ptime`, which the SDP parser fills from the section's
+/// `a=ptime` line. So the value has to be on the answer we apply, not on our own offer. An
+/// answer to a send-only section carries no `a=msid`, so sections are matched to tracks
+/// through the `mid` of our [offer], whose section does carry the track's msid. Only the
+/// sections of the given tracks change.
+///
+/// [frameDurationMsByCid] maps a track cid to the frame length wanted for it.
+@internal
+String mungeAudioFrameDurationForAnswer(String answer, String offer, Map<String, int> frameDurationMsByCid) {
+  if (frameDurationMsByCid.isEmpty) return answer;
+  final frameDurationMsByMid = <String, int>{};
+  for (final media in sdp_transform.parse(offer)['media'] as List? ?? const []) {
+    final msid = media['msid'];
+    final mid = media['mid'];
+    if (media['type'] != 'audio' || msid is! String || mid == null) continue;
+    // `a=msid:<stream id> <track id>`: compare the track id exactly
+    final tokens = msid.trim().split(RegExp(r'\s+'));
+    if (tokens.length < 2) continue;
+    final frameDurationMs = frameDurationMsByCid[tokens[1]];
+    if (frameDurationMs != null) frameDurationMsByMid['$mid'] = frameDurationMs;
+  }
+  if (frameDurationMsByMid.isEmpty) return answer;
+
+  final document = sdp_transform.parse(answer);
+  var changed = false;
+  for (final media in document['media'] as List? ?? const []) {
+    final frameDurationMs = frameDurationMsByMid['${media['mid']}'];
+    if (media['type'] != 'audio' || frameDurationMs == null || media['ptime'] == frameDurationMs) continue;
+    media['ptime'] = frameDurationMs;
+    changed = true;
+  }
+  return changed ? sdp_transform.write(document, null) : answer;
+}
+
 /// Called with each new offer and its id. Internal, the engine sends both to the server.
 @internal
 typedef TransportOnOffer = void Function(rtc.RTCSessionDescription offer, int offerId);
@@ -283,6 +321,10 @@ class Transport extends Disposable {
   final rtc.RTCPeerConnection pc;
   final List<rtc.RTCIceCandidate> _pendingCandidates = [];
   final List<TrackBitrateInfo> _bitrateTrackers = [];
+
+  /// Audio frame length wanted per track cid, written into each answer (see
+  /// [mungeAudioFrameDurationForAnswer]).
+  final Map<String, int> _audioFrameDurations = {};
 
   /// Whether an offer carrying the connection-level `x-google-start-bitrate` has been
   /// accepted locally. The hint is written once per peer connection: libwebrtc retains
@@ -479,7 +521,24 @@ class Transport extends Disposable {
         logger.warning('[$objectId] ignoring duplicate answer (offerId: $offerId)');
         return;
       }
-      await pc.setRemoteDescription(sd);
+      String? munged;
+      if (sd.type == 'answer' && _audioFrameDurations.isNotEmpty) {
+        try {
+          final offer = (await pc.getLocalDescription())?.sdp;
+          if (offer != null) {
+            final answer = sd.sdp ?? '';
+            final result = mungeAudioFrameDurationForAnswer(answer, offer, _audioFrameDurations);
+            if (result != answer) munged = result;
+          }
+        } catch (e) {
+          logger.warning('[$objectId] not able to set the audio frame duration, applying the answer as is: $e');
+        }
+      }
+      if (munged == null) {
+        await pc.setRemoteDescription(sd);
+      } else {
+        await setMungedSDP(sd: sd, munged: munged, remote: true);
+      }
       // only a successfully applied answer makes later copies duplicates
       if (sd.type == 'answer' && offerId > 0) _answeredOfferId = offerId;
       // An answer to the restart offer, or to a later offer that carries the same new ICE
@@ -761,6 +820,20 @@ class Transport extends Disposable {
 
   @visibleForTesting
   List<TrackBitrateInfo> get bitrateTrackers => List.unmodifiable(_bitrateTrackers);
+
+  /// Frame lengths currently registered, by track cid.
+  @visibleForTesting
+  Map<String, int> get audioFrameDurations => Map.unmodifiable(_audioFrameDurations);
+
+  /// Sends the audio track [cid] in frames of [frameDurationMs], or with WebRTC's default when
+  /// null. Takes effect with the next answer, so call it before negotiating the track.
+  void setTrackAudioFrameDuration(String cid, int? frameDurationMs) {
+    if (frameDurationMs == null) {
+      _audioFrameDurations.remove(cid);
+    } else {
+      _audioFrameDurations[cid] = frameDurationMs;
+    }
+  }
 
   void setTrackBitrateInfo(TrackBitrateInfo info) {
     // One entry per cid. A LocalTrack keeps its cid across unpublish and republish, and

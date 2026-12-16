@@ -192,6 +192,9 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
         if (publishOptions.preConnect) lk_models.AudioTrackFeature.TF_PRECONNECT_BUFFER,
       ]);
 
+      // Set before negotiating: the value is written into the answer.
+      room.engine.publisher?.setTrackAudioFrameDuration(track.getCid(), publishOptions.frameDurationMs);
+
       Future<lk_models.TrackInfo> negotiate(AudioPublishOptions options) async {
         track.transceiver = await room.engine.createTransceiverRTCRtpSender(track, options, encodings);
         await room.engine.negotiate();
@@ -566,6 +569,10 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     if (track != null) {
       if (room.roomOptions.stopLocalTrackOnUnpublish) {
         await track.stop();
+      }
+
+      if (track is LocalAudioTrack) {
+        room.engine.publisher?.setTrackAudioFrameDuration(track.getCid(), null);
       }
 
       final sender = track.transceiver?.sender;
