@@ -270,26 +270,25 @@ String mungeOpusNackForAnswer(String answer, String offer) {
   return changed ? sdp_transform.write(document, null) : answer;
 }
 
-/// Maps the id of each sender's track to the mid of its transceiver, for the `midByTrackId`
-/// argument of [mungeAudioFrameDurationForAnswer].
+/// The transceiver mid of each track in [midReaders] (track cid -> a function reading the mid of
+/// the transceiver that sends it), for the `midByCid` argument of
+/// [mungeAudioFrameDurationForAnswer].
 ///
-/// Each entry gives the sender's track id (null without a track) and a function that reads the
-/// transceiver's mid. A transceiver without a track, or without a mid yet, is skipped: on web
-/// reading the mid throws until the transceiver has been part of an offer, native returns ''.
+/// A read that throws, returns null or returns '' is skipped, so that track falls back to the
+/// msid match. On web `mid` throws while a transceiver has none yet (for example one added after
+/// the current offer); native returns '' before negotiation.
 @internal
-Map<String, String> senderMidsByTrackId(Iterable<({String? trackId, String Function() readMid})> senders) {
-  final midByTrackId = <String, String>{};
-  for (final sender in senders) {
-    final trackId = sender.trackId;
-    if (trackId == null) continue;
+Map<String, String> readAudioFrameMids(Map<String, String? Function()> midReaders) {
+  final midByCid = <String, String>{};
+  for (final entry in midReaders.entries) {
     try {
-      final mid = sender.readMid();
-      if (mid.isNotEmpty) midByTrackId[trackId] = mid;
+      final mid = entry.value();
+      if (mid != null && mid.isNotEmpty) midByCid[entry.key] = mid;
     } catch (_) {
       // no mid yet
     }
   }
-  return midByTrackId;
+  return midByCid;
 }
 
 /// Writes `a=ptime` into the audio sections of the [answer] that carry one of our tracks, and
@@ -302,25 +301,21 @@ Map<String, String> senderMidsByTrackId(Iterable<({String? trackId, String Funct
 /// through the `mid` of our [offer], whose section does carry the track's msid. Only the
 /// sections of the given tracks change.
 ///
-/// [frameDurationMsByCid] maps a track cid to the frame length wanted for it. [midByTrackId] maps
-/// the id of each sender's track to its transceiver's mid, and is tried first: the track id in
+/// [frameDurationMsByCid] maps a track cid to the frame length wanted for it. [midByCid] maps a
+/// track cid to the mid of the transceiver sending it, and is tried first: the track id in
 /// `a=msid` need not be the MediaStreamTrack id (Firefox writes its own), so the msid match can
 /// miss. A track without an entry falls back to the msid match.
-///
-/// The sender's track id equals the cid only until the track is replaced with `restartTrack`.
-/// After that the mid is not found, so Firefox (where the msid match misses too) may go back to
-/// the default frame length on the next renegotiation (untested).
 @internal
 String mungeAudioFrameDurationForAnswer(
   String answer,
   String offer,
   Map<String, int> frameDurationMsByCid, {
-  Map<String, String> midByTrackId = const {},
+  Map<String, String> midByCid = const {},
 }) {
   if (frameDurationMsByCid.isEmpty) return answer;
   final frameDurationMsByMid = <String, int>{
     for (final entry in frameDurationMsByCid.entries)
-      if (midByTrackId[entry.key] != null) midByTrackId[entry.key]!: entry.value,
+      if (midByCid[entry.key] != null) midByCid[entry.key]!: entry.value,
   };
   for (final media in sdp_transform.parse(offer)['media'] as List? ?? const []) {
     final msid = media['msid'];
@@ -331,7 +326,7 @@ String mungeAudioFrameDurationForAnswer(
     final tokens = msid.trim().split(RegExp(r'\s+'));
     if (tokens.length < 2) continue;
     // a track whose sender mid is known was placed above; never match it again by msid
-    final frameDurationMs = midByTrackId.containsKey(tokens[1]) ? null : frameDurationMsByCid[tokens[1]];
+    final frameDurationMs = midByCid.containsKey(tokens[1]) ? null : frameDurationMsByCid[tokens[1]];
     if (frameDurationMs != null) frameDurationMsByMid['$mid'] = frameDurationMs;
   }
   if (frameDurationMsByMid.isEmpty) return answer;
@@ -364,6 +359,13 @@ class Transport extends Disposable {
   /// Audio frame length wanted per track cid, written into each answer (see
   /// [mungeAudioFrameDurationForAnswer]).
   final Map<String, int> _audioFrameDurations = {};
+
+  /// The transceiver sending each track in [_audioFrameDurations], whose mid is read when an
+  /// answer arrives. It is kept per transceiver rather than per sender track, so a track replaced
+  /// by `restartTrack` is still found: its transceiver and mid stay the same. Reading
+  /// `sender.track` is avoided because on web every read creates a new track wrapper with
+  /// listeners that are never removed.
+  final Map<String, rtc.RTCRtpTransceiver> _audioFrameTransceivers = {};
 
   /// Whether an offer carrying the connection-level `x-google-start-bitrate` has been
   /// accepted locally. The hint is written once per peer connection: libwebrtc retains
@@ -566,15 +568,14 @@ class Transport extends Disposable {
           final offer = (await pc.getLocalDescription())?.sdp;
           if (offer != null) {
             final answer = sd.sdp ?? '';
-            final midByTrackId = senderMidsByTrackId([
-              for (final transceiver in await pc.getTransceivers())
-                (trackId: transceiver.sender.track?.id, readMid: () => transceiver.mid),
-            ]);
+            final midByCid = readAudioFrameMids({
+              for (final entry in _audioFrameTransceivers.entries) entry.key: () => entry.value.mid,
+            });
             final result = mungeAudioFrameDurationForAnswer(
               answer,
               offer,
               _audioFrameDurations,
-              midByTrackId: midByTrackId,
+              midByCid: midByCid,
             );
             if (result != answer) munged = result;
           }
@@ -874,14 +875,28 @@ class Transport extends Disposable {
   Map<String, int> get audioFrameDurations => Map.unmodifiable(_audioFrameDurations);
 
   /// Sends the audio track [cid] in frames of [frameDurationMs], or with WebRTC's default when
-  /// null. Takes effect with the next answer, so call it before negotiating the track.
+  /// null. Takes effect with the next answer, so call it before negotiating the track. Also
+  /// forgets the track's transceiver, so none from an earlier publish is read; register the new
+  /// one with [setTrackAudioFrameTransceiver].
   void setTrackAudioFrameDuration(String cid, int? frameDurationMs) {
+    _audioFrameTransceivers.remove(cid);
     if (frameDurationMs == null) {
       _audioFrameDurations.remove(cid);
     } else {
       _audioFrameDurations[cid] = frameDurationMs;
     }
   }
+
+  /// Names the [transceiver] sending the audio track [cid], so its mid finds the track's section
+  /// in the answer. Does nothing for a track without a frame duration.
+  void setTrackAudioFrameTransceiver(String cid, rtc.RTCRtpTransceiver? transceiver) {
+    if (transceiver == null || !_audioFrameDurations.containsKey(cid)) return;
+    _audioFrameTransceivers[cid] = transceiver;
+  }
+
+  /// Transceivers currently registered for frame lengths, by track cid.
+  @visibleForTesting
+  Map<String, rtc.RTCRtpTransceiver> get audioFrameTransceivers => Map.unmodifiable(_audioFrameTransceivers);
 
   void setTrackBitrateInfo(TrackBitrateInfo info) {
     // One entry per cid. A LocalTrack keeps its cid across unpublish and republish, and

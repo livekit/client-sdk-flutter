@@ -197,6 +197,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
 
       Future<lk_models.TrackInfo> negotiate(AudioPublishOptions options) async {
         track.transceiver = await room.engine.createTransceiverRTCRtpSender(track, options, encodings);
+        room.engine.publisher?.setTrackAudioFrameTransceiver(track.getCid(), track.transceiver);
         await room.engine.negotiate();
         return lk_models.TrackInfo();
       }
@@ -218,6 +219,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
           kind: rtc.RTCRtpMediaType.RTCRtpMediaTypeAudio,
           init: transceiverInit,
         );
+        room.engine.publisher?.setTrackAudioFrameTransceiver(track.getCid(), track.transceiver);
 
         await room.engine.negotiate();
       }
@@ -259,6 +261,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
           logger.warning('failed to stop audio track after publish failure: $stopError');
         }
       }
+      room.engine.publisher?.setTrackAudioFrameDuration(track.getCid(), null);
       rethrow;
     }
   }

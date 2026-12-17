@@ -29,7 +29,7 @@ import '../mock/e2e_container.dart';
 import '../mock/peerconnection_mock.dart';
 
 import 'package:livekit_client/src/core/transport.dart'
-    show Transport, mungeAudioFrameDurationForAnswer, senderMidsByTrackId;
+    show Transport, mungeAudioFrameDurationForAnswer, readAudioFrameMids;
 
 // Our offer: a microphone on mid 0, a screen share audio track on mid 1, a camera on mid 2.
 // Mid 3 is a receive-only audio section with no msid, as a single peer connection offer has.
@@ -148,7 +148,7 @@ void main() {
         answerSdp,
         offer,
         {'mic-track': 10},
-        midByTrackId: {'mic-track': '0'},
+        midByCid: {'mic-track': '0'},
       );
       expect(ptimeByMid(munged), {'0': 10, '1': null, '2': null, '3': null});
     });
@@ -158,7 +158,7 @@ void main() {
         answerSdp,
         offerSdp,
         {'mic-track': 10},
-        midByTrackId: {'mic-track': '1'},
+        midByCid: {'mic-track': '1'},
       );
 
       expect(ptimeByMid(munged), {'0': null, '1': 10, '2': null, '3': null});
@@ -169,22 +169,22 @@ void main() {
         answerSdp,
         offerSdp,
         {'mic-track': 10, 'share-audio-track': 20},
-        midByTrackId: {'share-audio-track': '1'},
+        midByCid: {'share-audio-track': '1'},
       );
 
       expect(ptimeByMid(munged), {'0': 10, '1': 20, '2': null, '3': null});
     });
 
     test('still matches by msid when the sender mids cannot be read (web transceiver without a mid)', () {
-      final midByTrackId = senderMidsByTrackId([
-        (trackId: 'camera-track', readMid: () => throw StateError('no mid yet')),
-        (trackId: 'mic-track', readMid: () => ''),
-      ]);
+      final midByCid = readAudioFrameMids({
+        'camera-track': () => throw StateError('no mid yet'),
+        'mic-track': () => '',
+      });
 
-      expect(midByTrackId, isEmpty);
+      expect(midByCid, isEmpty);
       final munged = mungeAudioFrameDurationForAnswer(answerSdp, offerSdp, {
         'mic-track': 10,
-      }, midByTrackId: midByTrackId);
+      }, midByCid: midByCid);
       expect(ptimeByMid(munged), {'0': 10, '1': null, '2': null, '3': null});
     });
 
@@ -298,23 +298,56 @@ void main() {
 
       final publisher = container.room.engine.publisher!;
       expect(publisher.audioFrameDurations, {request.cid: 10});
+      expect(publisher.audioFrameTransceivers.keys, [request.cid]);
 
       await participant.removePublishedTrack('TR_audio');
       expect(publisher.audioFrameDurations, isEmpty);
+      expect(publisher.audioFrameTransceivers, isEmpty);
+    });
+
+    test('forgets the transceiver when the frame length is cleared or registered again', () async {
+      await container.connectRoom();
+      final publisher = container.room.engine.publisher!;
+      final transceiver = MockRtpTransceiver(MockRtpSender(null));
+
+      publisher.setTrackAudioFrameTransceiver('mic-track', transceiver);
+      expect(publisher.audioFrameTransceivers, isEmpty, reason: 'no frame length is registered for the track');
+
+      publisher.setTrackAudioFrameDuration('mic-track', 10);
+      publisher.setTrackAudioFrameTransceiver('mic-track', transceiver);
+      expect(publisher.audioFrameTransceivers, {'mic-track': transceiver});
+
+      // a new publish must not read the transceiver of the previous one
+      publisher.setTrackAudioFrameDuration('mic-track', 10);
+      expect(publisher.audioFrameTransceivers, isEmpty);
+
+      publisher.setTrackAudioFrameTransceiver('mic-track', transceiver);
+      publisher.setTrackAudioFrameDuration('mic-track', null);
+      expect(publisher.audioFrameDurations, isEmpty);
+      expect(publisher.audioFrameTransceivers, isEmpty);
     });
   });
 
-  group('senderMidsByTrackId', () {
-    test('skips senders without a track, without a mid, or whose mid throws, and keeps the rest', () {
-      final midByTrackId = senderMidsByTrackId([
-        (trackId: null, readMid: () => '9'),
-        (trackId: 'empty-mid', readMid: () => ''),
-        (trackId: 'throwing-mid', readMid: () => throw StateError('no mid yet')),
-        (trackId: 'mic-track', readMid: () => '0'),
-        (trackId: 'camera-track', readMid: () => '2'),
-      ]);
+  group('readAudioFrameMids', () {
+    test('skips a read that throws, gives null or gives an empty mid, and keeps the rest', () {
+      final midByCid = readAudioFrameMids({
+        'no-transceiver': () => null,
+        'empty-mid': () => '',
+        'throwing-mid': () => throw StateError('no mid yet'),
+        'mic-track': () => '0',
+        'share-audio-track': () => '1',
+      });
 
-      expect(midByTrackId, {'mic-track': '0', 'camera-track': '2'});
+      expect(midByCid, {'mic-track': '0', 'share-audio-track': '1'});
+    });
+
+    test('reads the mid when called, so a transceiver that gets its mid later is found', () {
+      String? mid;
+      final readers = {'mic-track': () => mid};
+
+      expect(readAudioFrameMids(readers), isEmpty);
+      mid = '0';
+      expect(readAudioFrameMids(readers), {'mic-track': '0'});
     });
   });
 
