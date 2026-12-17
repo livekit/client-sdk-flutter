@@ -22,12 +22,14 @@ import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:sdp_transform/sdp_transform.dart' as sdp_transform;
 
 import 'package:livekit_client/livekit_client.dart';
-import 'package:livekit_client/src/core/transport.dart' show Transport, mungeAudioFrameDurationForAnswer;
 import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
 import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
 import 'package:livekit_client/src/support/native.dart';
 import '../mock/e2e_container.dart';
 import '../mock/peerconnection_mock.dart';
+
+import 'package:livekit_client/src/core/transport.dart'
+    show Transport, mungeAudioFrameDurationForAnswer, senderMidsByTrackId;
 
 // Our offer: a microphone on mid 0, a screen share audio track on mid 1, a camera on mid 2.
 // Mid 3 is a receive-only audio section with no msid, as a single peer connection offer has.
@@ -134,6 +136,56 @@ void main() {
 
       expect(munged, answerSdp);
       expect(ptimeByMid(munged)['3'], isNull);
+    });
+
+    test('finds the section by the sender mid when the msid carries another track id', () {
+      // Firefox writes its own track ids into a=msid, so only the transceiver mid names the track.
+      final offer = offerSdp.replaceAll('mic-track', '{firefox-id}');
+
+      expect(mungeAudioFrameDurationForAnswer(answerSdp, offer, {'mic-track': 10}), answerSdp);
+
+      final munged = mungeAudioFrameDurationForAnswer(
+        answerSdp,
+        offer,
+        {'mic-track': 10},
+        midByTrackId: {'mic-track': '0'},
+      );
+      expect(ptimeByMid(munged), {'0': 10, '1': null, '2': null, '3': null});
+    });
+
+    test('prefers the sender mid over the msid match', () {
+      final munged = mungeAudioFrameDurationForAnswer(
+        answerSdp,
+        offerSdp,
+        {'mic-track': 10},
+        midByTrackId: {'mic-track': '1'},
+      );
+
+      expect(ptimeByMid(munged), {'0': null, '1': 10, '2': null, '3': null});
+    });
+
+    test('falls back to the msid match for a track without a mid', () {
+      final munged = mungeAudioFrameDurationForAnswer(
+        answerSdp,
+        offerSdp,
+        {'mic-track': 10, 'share-audio-track': 20},
+        midByTrackId: {'share-audio-track': '1'},
+      );
+
+      expect(ptimeByMid(munged), {'0': 10, '1': 20, '2': null, '3': null});
+    });
+
+    test('still matches by msid when the sender mids cannot be read (web transceiver without a mid)', () {
+      final midByTrackId = senderMidsByTrackId([
+        (trackId: 'camera-track', readMid: () => throw StateError('no mid yet')),
+        (trackId: 'mic-track', readMid: () => ''),
+      ]);
+
+      expect(midByTrackId, isEmpty);
+      final munged = mungeAudioFrameDurationForAnswer(answerSdp, offerSdp, {
+        'mic-track': 10,
+      }, midByTrackId: midByTrackId);
+      expect(ptimeByMid(munged), {'0': 10, '1': null, '2': null, '3': null});
     });
 
     test('returns the answer unchanged when it already carries the value', () {
@@ -249,6 +301,20 @@ void main() {
 
       await participant.removePublishedTrack('TR_audio');
       expect(publisher.audioFrameDurations, isEmpty);
+    });
+  });
+
+  group('senderMidsByTrackId', () {
+    test('skips senders without a track, without a mid, or whose mid throws, and keeps the rest', () {
+      final midByTrackId = senderMidsByTrackId([
+        (trackId: null, readMid: () => '9'),
+        (trackId: 'empty-mid', readMid: () => ''),
+        (trackId: 'throwing-mid', readMid: () => throw StateError('no mid yet')),
+        (trackId: 'mic-track', readMid: () => '0'),
+        (trackId: 'camera-track', readMid: () => '2'),
+      ]);
+
+      expect(midByTrackId, {'mic-track': '0', 'camera-track': '2'});
     });
   });
 

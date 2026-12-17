@@ -270,6 +270,28 @@ String mungeOpusNackForAnswer(String answer, String offer) {
   return changed ? sdp_transform.write(document, null) : answer;
 }
 
+/// Maps the id of each sender's track to the mid of its transceiver, for the `midByTrackId`
+/// argument of [mungeAudioFrameDurationForAnswer].
+///
+/// Each entry gives the sender's track id (null without a track) and a function that reads the
+/// transceiver's mid. A transceiver without a track, or without a mid yet, is skipped: on web
+/// reading the mid throws until the transceiver has been part of an offer, native returns ''.
+@internal
+Map<String, String> senderMidsByTrackId(Iterable<({String? trackId, String Function() readMid})> senders) {
+  final midByTrackId = <String, String>{};
+  for (final sender in senders) {
+    final trackId = sender.trackId;
+    if (trackId == null) continue;
+    try {
+      final mid = sender.readMid();
+      if (mid.isNotEmpty) midByTrackId[trackId] = mid;
+    } catch (_) {
+      // no mid yet
+    }
+  }
+  return midByTrackId;
+}
+
 /// Writes `a=ptime` into the audio sections of the [answer] that carry one of our tracks, and
 /// returns the answer unchanged when nothing applies.
 ///
@@ -280,19 +302,36 @@ String mungeOpusNackForAnswer(String answer, String offer) {
 /// through the `mid` of our [offer], whose section does carry the track's msid. Only the
 /// sections of the given tracks change.
 ///
-/// [frameDurationMsByCid] maps a track cid to the frame length wanted for it.
+/// [frameDurationMsByCid] maps a track cid to the frame length wanted for it. [midByTrackId] maps
+/// the id of each sender's track to its transceiver's mid, and is tried first: the track id in
+/// `a=msid` need not be the MediaStreamTrack id (Firefox writes its own), so the msid match can
+/// miss. A track without an entry falls back to the msid match.
+///
+/// The sender's track id equals the cid only until the track is replaced with `restartTrack`.
+/// After that the mid is not found, so Firefox (where the msid match misses too) may go back to
+/// the default frame length on the next renegotiation (untested).
 @internal
-String mungeAudioFrameDurationForAnswer(String answer, String offer, Map<String, int> frameDurationMsByCid) {
+String mungeAudioFrameDurationForAnswer(
+  String answer,
+  String offer,
+  Map<String, int> frameDurationMsByCid, {
+  Map<String, String> midByTrackId = const {},
+}) {
   if (frameDurationMsByCid.isEmpty) return answer;
-  final frameDurationMsByMid = <String, int>{};
+  final frameDurationMsByMid = <String, int>{
+    for (final entry in frameDurationMsByCid.entries)
+      if (midByTrackId[entry.key] != null) midByTrackId[entry.key]!: entry.value,
+  };
   for (final media in sdp_transform.parse(offer)['media'] as List? ?? const []) {
     final msid = media['msid'];
     final mid = media['mid'];
     if (media['type'] != 'audio' || msid is! String || mid == null) continue;
+    if (frameDurationMsByMid.containsKey('$mid')) continue;
     // `a=msid:<stream id> <track id>`: compare the track id exactly
     final tokens = msid.trim().split(RegExp(r'\s+'));
     if (tokens.length < 2) continue;
-    final frameDurationMs = frameDurationMsByCid[tokens[1]];
+    // a track whose sender mid is known was placed above; never match it again by msid
+    final frameDurationMs = midByTrackId.containsKey(tokens[1]) ? null : frameDurationMsByCid[tokens[1]];
     if (frameDurationMs != null) frameDurationMsByMid['$mid'] = frameDurationMs;
   }
   if (frameDurationMsByMid.isEmpty) return answer;
@@ -527,7 +566,16 @@ class Transport extends Disposable {
           final offer = (await pc.getLocalDescription())?.sdp;
           if (offer != null) {
             final answer = sd.sdp ?? '';
-            final result = mungeAudioFrameDurationForAnswer(answer, offer, _audioFrameDurations);
+            final midByTrackId = senderMidsByTrackId([
+              for (final transceiver in await pc.getTransceivers())
+                (trackId: transceiver.sender.track?.id, readMid: () => transceiver.mid),
+            ]);
+            final result = mungeAudioFrameDurationForAnswer(
+              answer,
+              offer,
+              _audioFrameDurations,
+              midByTrackId: midByTrackId,
+            );
             if (result != answer) munged = result;
           }
         } catch (e) {
