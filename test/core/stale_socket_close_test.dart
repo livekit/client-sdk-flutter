@@ -201,6 +201,36 @@ void main() {
     }
   });
 
+  test('a connect that timed out stops its dial and closes a socket that opens late', () async {
+    final handshake = Completer<void>();
+    final connector = MockWebSocketConnector()..connectGate = handshake.future;
+    final client = SignalClient(connector.connect);
+    try {
+      await expectLater(
+        client.connect(
+          exampleUri,
+          token,
+          connectOptions: ConnectOptions(timeouts: _timeouts(connection: const Duration(milliseconds: 50))),
+          roomOptions: const RoomOptions(),
+          reconnect: true,
+        ),
+        throwsA(anything),
+      );
+      // the connector is told to stop the dial, so its join cannot reach the server after the next one
+      final cancel = connector.dialOptions?.cancel;
+      expect(cancel, isNotNull);
+      await cancel!.timeout(const Duration(seconds: 1));
+
+      // the dial opens anyway
+      handshake.complete();
+      await _settle();
+
+      expect(connector.sockets.single.isDisposed, isTrue, reason: 'the late socket would hold a session on the server');
+    } finally {
+      await client.dispose();
+    }
+  });
+
   test('simulating a signal drop with no signal socket does nothing', () async {
     final events = <RoomEvent>[];
     container.room.events.on<RoomAttemptReconnectEvent>(events.add);

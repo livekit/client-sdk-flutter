@@ -308,9 +308,41 @@ class LiveKitWebSocketIO extends LiveKitWebSocket {
     final resolvedNetworkOptions = networkOptions ?? const NetworkOptions();
     final useCustomClient = resolvedNetworkOptions.certificatePinning?.isEnabled ?? false;
     final prepared = _takePrepared(uri, resolvedNetworkOptions);
-    final customClient = prepared?.client ?? (useCustomClient ? createSdkIoHttpClient(resolvedNetworkOptions) : null);
+    // A dial that can be given up is stopped by closing its client, which must then be the dial's own: closing
+    // dart:io's cached client would close every connection of the isolate. Not with HttpOverrides in play: a client
+    // they create can have a list of proxies, and HttpClient tries the next one when the dial to the first is closed.
+    final cancel = io.HttpOverrides.current == null ? options?.cancel : null;
+    final ownClient = cancel != null && prepared == null && !useCustomClient;
+    final customClient =
+        prepared?.client ??
+        (useCustomClient
+            ? createSdkIoHttpClient(resolvedNetworkOptions)
+            : ownClient
+            ? (io.HttpClient()..userAgent = io.WebSocket.userAgent)
+            : null);
+    var cancelled = false;
+    if (cancel != null && customClient != null) {
+      // Stops the TCP connect, the TLS handshake or the wait for the upgrade, whichever is in flight. The upgraded
+      // socket is no longer the client's, so a cancel that comes after it does not close it.
+      unawaited(
+        cancel.then((_) {
+          cancelled = true;
+          customClient.close(force: true);
+        }),
+      );
+    }
     try {
-      final ws = await io.WebSocket.connect(uri.toString(), headers: headers, customClient: customClient);
+      io.WebSocket ws;
+      try {
+        ws = await io.WebSocket.connect(uri.toString(), headers: headers, customClient: customClient);
+      } on io.TlsException catch (error) {
+        // dart:io's cached client can trust more than a new one: once created inside a scoped HttpOverrides, it
+        // keeps the trust of that scope, a private CA for example. A dial its own client failed for that reason
+        // goes through the cached client, as it did before it had one. Never one that was given up.
+        if (!ownClient || cancelled) rethrow;
+        logger.fine('[WebSocketIO] TLS failed on its own client ($error), dialing with the cached client');
+        ws = await io.WebSocket.connect(uri.toString(), headers: headers);
+      }
       logger.fine('[WebSocketIO] Connected');
       return LiveKitWebSocketIO._(ws, options);
     } on CertificatePinningException {
