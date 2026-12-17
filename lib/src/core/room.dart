@@ -53,7 +53,7 @@ import '../types/data_stream.dart';
 import '../types/other.dart';
 import '../types/rpc.dart';
 import '../types/transcription_segment.dart';
-import '../utils.dart' show isSVCCodec, unpackStreamId;
+import '../utils.dart' show Utils, isSVCCodec, unpackStreamId;
 import 'engine.dart';
 import 'participant_collection.dart';
 import 'pending_track_queue.dart';
@@ -408,6 +408,12 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
 
     // configure audio for native platform
     await NativeAudioManagement.start();
+
+    try {
+      logger.info('Connecting, client: ${await Utils.clientDescription()}');
+    } catch (e) {
+      logger.warning('could not describe the client: $e');
+    }
 
     var didConnect = false;
     _connectInProgress = true;
