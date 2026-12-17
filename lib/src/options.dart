@@ -562,6 +562,19 @@ class AudioPublishOptions extends PublishOptions {
   /// Used to populate protobuf audioFeatures (TF_PRECONNECT_BUFFER).
   final bool preConnect;
 
+  /// Length of audio carried in each packet, in milliseconds.
+  ///
+  /// Shorter frames cut the time the encoder waits to fill a packet, at the cost of more packets:
+  /// 10 ms frames send 100 packets per second instead of 50, with more header overhead. The value
+  /// is rounded up to the next length the encoder supports (10, 20, 40 or 60 ms, and 120 ms in
+  /// builds that support it).
+  ///
+  /// This is written into the SDP answer as `a=ptime`, so it only has an effect when the WebRTC
+  /// stack honours it. Browsers or stacks that ignore `a=ptime` keep their default.
+  ///
+  /// When null, WebRTC's default is used (20 ms).
+  final int? frameDurationMs;
+
   const AudioPublishOptions({
     super.name,
     super.stream,
@@ -569,7 +582,8 @@ class AudioPublishOptions extends PublishOptions {
     this.dtx = true,
     this.red = true,
     this.preConnect = false,
-  });
+    this.frameDurationMs,
+  }) : assert(frameDurationMs == null || frameDurationMs > 0);
 
   AudioPublishOptions copyWith({
     AudioEncoding? encoding,
@@ -578,6 +592,7 @@ class AudioPublishOptions extends PublishOptions {
     String? stream,
     bool? red,
     bool? preConnect,
+    int? frameDurationMs,
   }) => AudioPublishOptions(
     encoding: encoding ?? this.encoding,
     dtx: dtx ?? this.dtx,
@@ -585,10 +600,13 @@ class AudioPublishOptions extends PublishOptions {
     stream: stream ?? this.stream,
     red: red ?? this.red,
     preConnect: preConnect ?? this.preConnect,
+    frameDurationMs: frameDurationMs ?? this.frameDurationMs,
   );
 
   @override
-  String toString() => '${runtimeType}(encoding: ${encoding}, dtx: ${dtx}, red: ${red}, preConnect: ${preConnect})';
+  String toString() =>
+      '${runtimeType}(encoding: ${encoding}, dtx: ${dtx}, red: ${red}, preConnect: ${preConnect}, '
+      'frameDurationMs: ${frameDurationMs})';
 }
 
 final backupCodecs = ['vp8', 'h264'];
