@@ -276,7 +276,7 @@ String mungeOpusNackForAnswer(String answer, String offer) {
 ///
 /// A read that throws, returns null or returns '' is skipped, so that track falls back to the
 /// msid match. On web `mid` throws while a transceiver has none yet (for example one added after
-/// the current offer); native returns '' before negotiation.
+/// the current offer); a native transceiver is a snapshot and keeps '' for good.
 @internal
 Map<String, String> readAudioFrameMids(Map<String, String? Function()> midReaders) {
   final midByCid = <String, String>{};
@@ -289,6 +289,35 @@ Map<String, String> readAudioFrameMids(Map<String, String? Function()> midReader
     }
   }
   return midByCid;
+}
+
+/// The mid of each audio section of [offer] that carries a track id in its `a=msid`, by that id.
+/// libwebrtc writes the id of the sender there, which is the track id unless a live sender
+/// already has it.
+@internal
+Map<String, String> midsByMsidTrackId(String offer) {
+  final midByTrackId = <String, String>{};
+  for (final media in sdp_transform.parse(offer)['media'] as List? ?? const []) {
+    final msid = media['msid'];
+    final mid = media['mid'];
+    if (media['type'] != 'audio' || msid is! String || mid == null) continue;
+    final tokens = msid.trim().split(RegExp(r'\s+'));
+    if (tokens.length >= 2) midByTrackId.putIfAbsent(tokens[1], () => '$mid');
+  }
+  return midByTrackId;
+}
+
+/// The current mid of the transceiver whose sender has [senderId] among [transceivers], or null
+/// when there is none or it has no mid yet. Native transceivers are snapshots, so the one returned
+/// by `addTransceiver` keeps an empty mid; a fresh list from getTransceivers has the assigned one.
+@internal
+String? midOfSender(Iterable<rtc.RTCRtpTransceiver> transceivers, String senderId) {
+  for (final transceiver in transceivers) {
+    if (transceiver.sender.senderId != senderId) continue;
+    final mid = transceiver.mid;
+    return mid.isEmpty ? null : mid;
+  }
+  return null;
 }
 
 /// Writes `a=ptime` into the audio sections of the [answer] that carry one of our tracks, and
@@ -335,7 +364,9 @@ String mungeAudioFrameDurationForAnswer(
   var changed = false;
   for (final media in document['media'] as List? ?? const []) {
     final frameDurationMs = frameDurationMsByMid['${media['mid']}'];
-    if (media['type'] != 'audio' || frameDurationMs == null || media['ptime'] == frameDurationMs) continue;
+    // an inactive section carries no track any more, even if its mid is still registered
+    if (media['type'] != 'audio' || media['direction'] == 'inactive') continue;
+    if (frameDurationMs == null || media['ptime'] == frameDurationMs) continue;
     media['ptime'] = frameDurationMs;
     changed = true;
   }
@@ -568,9 +599,7 @@ class Transport extends Disposable {
           final offer = (await pc.getLocalDescription())?.sdp;
           if (offer != null) {
             final answer = sd.sdp ?? '';
-            final midByCid = readAudioFrameMids({
-              for (final entry in _audioFrameTransceivers.entries) entry.key: () => entry.value.mid,
-            });
+            final midByCid = await _audioFrameMids(offer);
             final result = mungeAudioFrameDurationForAnswer(
               answer,
               offer,
@@ -869,6 +898,47 @@ class Transport extends Disposable {
 
   @visibleForTesting
   List<TrackBitrateInfo> get bitrateTrackers => List.unmodifiable(_bitrateTrackers);
+
+  /// The mid of the transceiver of each track in [_audioFrameTransceivers], by track cid.
+  Future<Map<String, String>> _audioFrameMids(String offer) async {
+    final registered = _audioFrameTransceivers.entries.toList();
+    // On web the stored transceiver is live, so its mid is read as it is. Its sender id is a hash
+    // of a wrapper object, which no offer carries and a fresh list could not be matched by.
+    if (lkPlatformIs(PlatformType.web)) {
+      return readAudioFrameMids({for (final entry in registered) entry.key: () => entry.value.mid});
+    }
+    // A native transceiver is a snapshot whose mid stays empty. The id of its sender is what
+    // libwebrtc writes into the offer's a=msid, so that names the section without a platform call.
+    final midByTrackId = midsByMsidTrackId(offer);
+    final readers = <String, String? Function()>{};
+    final unmatched = <MapEntry<String, rtc.RTCRtpTransceiver>>[];
+    for (final entry in registered) {
+      final mid = midByTrackId[entry.value.sender.senderId];
+      if (mid == null) {
+        unmatched.add(entry);
+      } else {
+        readers[entry.key] = () => mid;
+      }
+    }
+    // Otherwise (the sender id is not in the msid) read the mid from a fresh list. On Android this
+    // disposes the transceivers the plugin still holds, so it is only done when needed.
+    final fresh = unmatched.isEmpty ? null : await _freshTransceivers();
+    if (fresh != null) {
+      for (final entry in unmatched) {
+        readers[entry.key] = () => midOfSender(fresh, entry.value.sender.senderId);
+      }
+    }
+    return readAudioFrameMids(readers);
+  }
+
+  Future<List<rtc.RTCRtpTransceiver>?> _freshTransceivers() async {
+    try {
+      return await pc.getTransceivers();
+    } catch (e) {
+      logger.warning('[$objectId] not able to read the transceivers for the audio frame duration: $e');
+      return null;
+    }
+  }
 
   /// Frame lengths currently registered, by track cid.
   @visibleForTesting

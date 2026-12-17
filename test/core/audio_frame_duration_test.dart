@@ -29,7 +29,7 @@ import '../mock/e2e_container.dart';
 import '../mock/peerconnection_mock.dart';
 
 import 'package:livekit_client/src/core/transport.dart'
-    show Transport, mungeAudioFrameDurationForAnswer, readAudioFrameMids;
+    show Transport, mungeAudioFrameDurationForAnswer, readAudioFrameMids, midOfSender, midsByMsidTrackId;
 
 // Our offer: a microphone on mid 0, a screen share audio track on mid 1, a camera on mid 2.
 // Mid 3 is a receive-only audio section with no msid, as a single peer connection offer has.
@@ -106,6 +106,29 @@ a=fmtp:111 minptime=10;useinbandfec=1
 Map<String, int?> ptimeByMid(String sdp) => {
   for (final media in sdp_transform.parse(sdp)['media'] as List) '${media['mid']}': media['ptime'] as int?,
 };
+
+class _FakeTransceiver implements rtc.RTCRtpTransceiver {
+  _FakeTransceiver(String senderId, this.mid) : sender = _FakeSender(senderId);
+
+  @override
+  final String mid;
+
+  @override
+  final rtc.RTCRtpSender sender;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeSender implements rtc.RTCRtpSender {
+  _FakeSender(this.senderId);
+
+  @override
+  final String senderId;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -188,6 +211,18 @@ void main() {
       expect(ptimeByMid(munged), {'0': 10, '1': null, '2': null, '3': null});
     });
 
+    test('leaves an inactive section untouched', () {
+      // a track that was unpublished keeps its mid, but its section is inactive
+      final answer = answerSdp.replaceFirst('a=mid:0\na=recvonly', 'a=mid:0\na=inactive');
+      final offer = offerSdp.replaceFirst('a=mid:0\na=sendonly', 'a=mid:0\na=inactive');
+
+      expect(answer, contains('a=inactive'));
+
+      final munged = mungeAudioFrameDurationForAnswer(answer, offer, {'mic-track': 10}, midByCid: {'mic-track': '0'});
+
+      expect(munged, answer);
+    });
+
     test('returns the answer unchanged when it already carries the value', () {
       final once = mungeAudioFrameDurationForAnswer(answerSdp, offerSdp, {'mic-track': 10});
 
@@ -243,14 +278,17 @@ void main() {
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     const webrtcChannel = MethodChannel('FlutterWebRTC.Method');
     late E2EContainer container;
+    var micCount = 0;
 
     setUp(() {
+      micCount = 0;
       messenger.setMockMethodCallHandler(webrtcChannel, (call) async {
         if (call.method == 'getUserMedia') {
+          micCount++;
           return <String, dynamic>{
-            'streamId': 'stream-1',
+            'streamId': 'stream-$micCount',
             'audioTracks': [
-              <String, dynamic>{'id': 'mic-1', 'label': 'mic', 'kind': 'audio', 'enabled': true},
+              <String, dynamic>{'id': 'mic-$micCount', 'label': 'mic', 'kind': 'audio', 'enabled': true},
             ],
             'videoTracks': <dynamic>[],
           };
@@ -305,6 +343,45 @@ void main() {
       expect(publisher.audioFrameTransceivers, isEmpty);
     });
 
+    test('clears the registration after restartTrack replaced the media track id', () async {
+      await container.connectRoom();
+      final track = await LocalAudioTrack.create();
+      final participant = container.room.localParticipant!;
+      final publish = participant.publishAudioTrack(
+        track,
+        publishOptions: const AudioPublishOptions(frameDurationMs: 10),
+      );
+
+      lk_rtc.AddTrackRequest? request;
+      for (var i = 0; i < 100 && request == null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        request = container.wsConnector.sentData
+            .map(lk_rtc.SignalRequest.fromBuffer)
+            .where((r) => r.hasAddTrack())
+            .map((r) => r.addTrack)
+            .firstOrNull;
+      }
+      expect(request, isNotNull, reason: 'the SDK never sent an AddTrackRequest');
+      container.wsConnector.onData(
+        lk_rtc.SignalResponse(
+          trackPublished: lk_rtc.TrackPublishedResponse(
+            cid: request!.cid,
+            track: lk_models.TrackInfo(sid: 'TR_audio', type: lk_models.TrackType.AUDIO),
+          ),
+        ).writeToBuffer(),
+      );
+      await publish;
+
+      final publisher = container.room.engine.publisher!;
+      await track.restartTrack();
+      expect(track.getCid(), isNot(request.cid), reason: 'restartTrack must give the track a new media track id');
+      expect(publisher.audioFrameDurations, {request.cid: 10});
+
+      await participant.removePublishedTrack('TR_audio');
+      expect(publisher.audioFrameDurations, isEmpty);
+      expect(publisher.audioFrameTransceivers, isEmpty);
+    });
+
     test('forgets the transceiver when the frame length is cleared or registered again', () async {
       await container.connectRoom();
       final publisher = container.room.engine.publisher!;
@@ -348,6 +425,54 @@ void main() {
       expect(readAudioFrameMids(readers), isEmpty);
       mid = '0';
       expect(readAudioFrameMids(readers), {'mic-track': '0'});
+    });
+  });
+
+  group('midsByMsidTrackId', () {
+    test('names the audio sections of the offer by the track id in their msid', () {
+      expect(midsByMsidTrackId(offerSdp), {'mic-track': '0', 'share-audio-track': '1'});
+    });
+
+    test('finds a section by the id of the stored sender when the cid is not in the msid', () {
+      // the stored native snapshot has the sender id but no mid; libwebrtc wrote that id into a=msid
+      final stored = _FakeTransceiver('sender-1', '');
+      final offer = offerSdp.replaceAll('mic-track', 'sender-1');
+
+      final mid = midsByMsidTrackId(offer)[stored.sender.senderId];
+      expect(mid, '0');
+      final munged = mungeAudioFrameDurationForAnswer(
+        answerSdp,
+        offer,
+        {'mic-track': 10},
+        midByCid: {'mic-track': mid!},
+      );
+      expect(ptimeByMid(munged), {'0': 10, '1': null, '2': null, '3': null});
+      expect(midsByMsidTrackId(offer)['other-sender'], isNull, reason: 'an unmatched sender needs a fresh list');
+    });
+  });
+
+  group('midOfSender', () {
+    test('finds the assigned mid in a fresh snapshot when the stored one was empty', () {
+      // addTransceiver returned a native snapshot without a mid; a later getTransceivers has it
+      final stored = _FakeTransceiver('sender-1', '');
+      final fresh = [_FakeTransceiver('sender-0', '5'), _FakeTransceiver('sender-1', '0')];
+
+      expect(stored.mid, isEmpty);
+      expect(midOfSender(fresh, stored.sender.senderId), '0');
+      expect(midOfSender(fresh, 'sender-2'), isNull);
+      expect(midOfSender([_FakeTransceiver('sender-1', '')], 'sender-1'), isNull);
+    });
+
+    test('finds the section of a republished track whose msid no longer carries the cid', () {
+      // Android gives a republished track a new sender id, which the offer writes into a=msid
+      final offer = offerSdp.replaceAll('mic-track', 'new-sender-id');
+      final midByCid = readAudioFrameMids({
+        'mic-track': () => midOfSender([_FakeTransceiver('sender-1', '0')], 'sender-1'),
+      });
+
+      expect(mungeAudioFrameDurationForAnswer(answerSdp, offer, {'mic-track': 10}), answerSdp);
+      final munged = mungeAudioFrameDurationForAnswer(answerSdp, offer, {'mic-track': 10}, midByCid: midByCid);
+      expect(ptimeByMid(munged), {'0': 10, '1': null, '2': null, '3': null});
     });
   });
 
