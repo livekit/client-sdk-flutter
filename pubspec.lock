@@ -444,10 +444,10 @@ packages:
     dependency: "direct main"
     description:
       name: livekit_ffi
-      sha256: "7493220fa57b5bbee86084db666b0d90c0f1881b419368d6d5dfbdf4c899a1ec"
+      sha256: "10049e99f7bc5007a4e2c23473aba1baf0b60e88d60fee7ac7e1b19ff9dbab58"
       url: "https://pub.dev"
     source: hosted
-    version: "0.16.0"
+    version: "0.19.0"
   logger:
     dependency: transitive
     description:
