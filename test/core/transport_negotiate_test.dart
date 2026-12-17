@@ -26,6 +26,22 @@ import 'package:livekit_client/src/internal/types.dart' show RTCOfferOptions;
 import 'package:livekit_client/src/options.dart' show ConnectOptions;
 import '../mock/peerconnection_mock.dart';
 
+class _HeldLocalDescriptionPeerConnection extends MockPeerConnection {
+  final applied = Completer<void>();
+  final complete = Completer<void>();
+  bool _holdNext = true;
+
+  @override
+  Future<void> setLocalDescription(rtc.RTCSessionDescription description) async {
+    await super.setLocalDescription(description);
+    if (_holdNext) {
+      _holdNext = false;
+      applied.complete();
+      await complete.future;
+    }
+  }
+}
+
 class _RejectingPeerConnection extends MockPeerConnection {
   @override
   Future<void> setLocalDescription(rtc.RTCSessionDescription description) async {
@@ -108,6 +124,52 @@ class _SlowRemoteDescriptionPeerConnection extends MockPeerConnection {
 
 void main() {
   group('Transport.negotiate', () {
+    test('does not signal an applied offer whose callback completes after disposal', () async {
+      final pc = _HeldLocalDescriptionPeerConnection();
+      final transport = await Transport.create(
+        (Map<String, dynamic> configuration, [Map<String, dynamic>? constraints]) async => pc,
+        connectOptions: const ConnectOptions(),
+      );
+      final offers = <int>[];
+      transport.onOffer = (_, id) => offers.add(id);
+
+      final negotiation = transport.createAndSendOffer();
+      await pc.applied.future;
+      await transport.dispose();
+      pc.complete.complete();
+      await negotiation;
+
+      expect(offers, isEmpty);
+    });
+
+    test('a second debounce preserves an applied offer and renegotiates after its answer', () async {
+      final pc = _HeldLocalDescriptionPeerConnection();
+      final transport = await Transport.create(
+        (Map<String, dynamic> configuration, [Map<String, dynamic>? constraints]) async => pc,
+        connectOptions: const ConnectOptions(),
+      );
+      addTearDown(transport.dispose);
+      final offers = <int>[];
+      final firstSent = Completer<void>();
+      transport.onOffer = (_, id) {
+        offers.add(id);
+        if (!firstSent.isCompleted) firstSent.complete();
+      };
+
+      transport.negotiate(null);
+      await pc.applied.future;
+      transport.negotiate(null);
+      pc.complete.complete();
+      await firstSent.future;
+      while (!transport.renegotiate) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      expect(offers, [1]);
+
+      await transport.setRemoteDescription(rtc.RTCSessionDescription('v=0', 'answer'), offerId: 1);
+      expect(offers, [1, 2]);
+    });
+
     test('sends an offer that was requested while the answer to the previous one is applied', () async {
       final pc = _SlowRemoteDescriptionPeerConnection();
       final transport = await Transport.create(
