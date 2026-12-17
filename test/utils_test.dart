@@ -19,6 +19,35 @@ import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/utils.dart';
 
 void main() {
+  group('hasSameElements', () {
+    test('separate lists with equal elements match', () {
+      expect([1, 2].hasSameElements([1, 2]), isTrue);
+    });
+
+    test('order and repeats do not matter', () {
+      expect([1, 2].hasSameElements([2, 1]), isTrue);
+      expect([1, 1, 2].hasSameElements([2, 1]), isTrue);
+    });
+
+    test('a different, missing or extra element is a difference', () {
+      expect([1].hasSameElements([2]), isFalse);
+      expect([1, 2].hasSameElements([1]), isFalse);
+      expect([1].hasSameElements([1, 2]), isFalse);
+    });
+
+    test('empty iterables match each other only', () {
+      expect(<int>[].hasSameElements([]), isTrue);
+      expect(<int>[].hasSameElements([1]), isFalse);
+    });
+
+    test('elements are compared with their own ==', () {
+      // Not const: identical const instances would match without ==.
+      final a = VideoDimensions(640, 360);
+      final b = VideoDimensions(640, 360);
+      expect([a].hasSameElements([b]), isTrue);
+    });
+  });
+
   group('retry', () {
     // test if List of errors are thrown
     test(

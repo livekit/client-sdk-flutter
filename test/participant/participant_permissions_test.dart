@@ -86,9 +86,10 @@ void main() {
 
   group('ParticipantPermissions', () {
     test('compares by value', () {
-      const a = ParticipantPermissions(canPublish: true, canSubscribe: true);
-      const b = ParticipantPermissions(canPublish: true, canSubscribe: true);
-      const c = ParticipantPermissions(canPublish: false, canSubscribe: true);
+      // Not const: identical const instances would compare equal without ==.
+      final a = ParticipantPermissions(canPublish: true, canSubscribe: true);
+      final b = ParticipantPermissions(canPublish: true, canSubscribe: true);
+      final c = ParticipantPermissions(canPublish: false, canSubscribe: true);
 
       expect(a, b);
       expect(a.hashCode, b.hashCode);
@@ -96,19 +97,19 @@ void main() {
     });
 
     test('compares canPublishSources by value', () {
-      const camera = ParticipantPermissions(
+      final camera = ParticipantPermissions(
         canPublish: true,
         canPublishSources: [lk_models.TrackSource.CAMERA],
       );
-      const sameCamera = ParticipantPermissions(
+      final sameCamera = ParticipantPermissions(
         canPublish: true,
         canPublishSources: [lk_models.TrackSource.CAMERA],
       );
-      const cameraAndMic = ParticipantPermissions(
+      final cameraAndMic = ParticipantPermissions(
         canPublish: true,
         canPublishSources: [lk_models.TrackSource.CAMERA, lk_models.TrackSource.MICROPHONE],
       );
-      const noSources = ParticipantPermissions(canPublish: true);
+      final noSources = ParticipantPermissions(canPublish: true);
 
       expect(camera, sameCamera);
       expect(camera.hashCode, sameCamera.hashCode);

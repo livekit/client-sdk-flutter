@@ -36,7 +36,7 @@ import '../support/http_client.dart';
 import '../support/platform.dart';
 import '../support/websocket.dart';
 import '../types/other.dart';
-import '../utils.dart' show Utils, UriExt;
+import '../utils.dart' show IterableSameElements, Utils, UriExt;
 
 @internal
 class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
@@ -127,7 +127,9 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
       _connectivityResult = await Connectivity().checkConnectivity();
       await _connectivitySubscription?.cancel();
       _connectivitySubscription = Connectivity().onConnectivityChanged.listen((List<ConnectivityResult> result) {
-        if (_connectivityResult != result) {
+        // connectivity_plus returns a new list each time, so compare the
+        // network types, not the lists.
+        if (!_connectivityResult.hasSameElements(result)) {
           if (result.contains(ConnectivityResult.none)) {
             logger.warning('lost connectivity');
           } else {
