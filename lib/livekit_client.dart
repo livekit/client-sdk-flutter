@@ -72,6 +72,7 @@ export 'src/track/track.dart';
 export 'src/json/agent_attributes.dart';
 export 'src/types/client_capability.dart';
 export 'src/types/data_stream.dart';
+export 'src/types/fec_protection.dart' show FecProtection, FecProtectionLevel, FecProtectionMode;
 export 'src/types/audio_encoding.dart';
 export 'src/types/other.dart';
 export 'src/types/participant_permissions.dart';

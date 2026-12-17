@@ -326,6 +326,14 @@ class RoomOptions {
   /// Options for SDK-owned network requests.
   final NetworkOptions networkOptions;
 
+  /// Negotiate FlexFEC (`flexfec-03`) forward error correction for video in this room, `true` by default.
+  ///
+  /// When enabled, every subscribed video track requests adaptive repair packets from the server until changed with
+  /// [RemoteTrackPublication.setFecProtection]; the server only sends them when downstream FlexFEC is enabled on it.
+  /// When disabled, subscribed video tracks do not negotiate `flexfec-03` and
+  /// [RemoteTrackPublication.setFecProtection] is ignored.
+  final bool enableFlexFec;
+
   /// deprecated, use [createVisualizer] instead
   /// please refer to example/lib/widgets/sound_waveform.dart
   @Deprecated('Use createVisualizer instead')
@@ -346,6 +354,7 @@ class RoomOptions {
     this.enableVisualizer = false,
     this.fastPublish = true,
     this.networkOptions = const NetworkOptions(),
+    this.enableFlexFec = true,
   });
 
   RoomOptions copyWith({
@@ -362,6 +371,7 @@ class RoomOptions {
     E2EEOptions? encryption,
     bool? fastPublish,
     NetworkOptions? networkOptions,
+    bool? enableFlexFec,
   }) {
     return RoomOptions(
       defaultCameraCaptureOptions: defaultCameraCaptureOptions ?? this.defaultCameraCaptureOptions,
@@ -378,6 +388,7 @@ class RoomOptions {
       encryption: encryption ?? this.encryption,
       fastPublish: fastPublish ?? this.fastPublish,
       networkOptions: networkOptions ?? this.networkOptions,
+      enableFlexFec: enableFlexFec ?? this.enableFlexFec,
     );
   }
 }
