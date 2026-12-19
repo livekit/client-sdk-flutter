@@ -15,7 +15,6 @@ dart run import_sorter:main --no-comments --exit-if-changed  # import order (CI-
 dart run scripts/check_version.dart                      # version consistency (CI-enforced)
 dart run build_runner build                              # json_serializable codegen
 make proto                                               # regen protobufs (needs ../protocol checkout)
-dart compile js ./web/e2ee.worker.dart -o ./example/web/e2ee.worker.dart.js  # E2EE web worker
 ```
 
 CI (`build.yaml`) runs all of the above plus example-app builds for every platform including web/WASM.
@@ -25,7 +24,7 @@ CI (`build.yaml`) runs all of the above plus example-app builds for every platfo
 - `lib/livekit_client.dart` — public API surface; implementation lives in `lib/src/`.
 - `lib/src/core/` — `Room`, `Engine`, `SignalClient`, `Transport`; `lib/src/participant/`, `lib/src/track/`, `lib/src/publication/` — participants, tracks, publications; `lib/src/events.dart` + `lib/src/managers/event.dart` — event system.
 - `lib/src/proto/` — protoc-generated code (from the sibling `protocol` repo); excluded from analysis/format, never edit by hand. Same goes for `*.g.dart` files (json_serializable output in `lib/src/json/` and `lib/src/token_source/`).
-- `lib/src/e2ee/` + top-level `web/` — E2EE; the web worker (`web/e2ee.worker.dart`) must be recompiled to JS (command above) when changed.
+- `lib/src/e2ee/` — E2EE. On web, `Room` encrypts through livekit-client and its bundled worker (see the web backend section).
 - `example/` — example app, built for all platforms in CI.
 - `test/` — unit tests with mock infrastructure in `test/mock/` (mock peer connection, data channel, websocket; `e2e_container.dart` for room-level tests).
 - Platform code in `android/`, `ios/`, `macos/`, `windows/`, `linux/`, `shared_cpp/`, `shared_swift/`.
@@ -40,7 +39,7 @@ There is no dynamic library to load on the web, so `ffi.dart` splits native/web 
 
 ### Data streams
 
-`lib/src/data_stream/` has two implementations behind one interface (`data_streams.dart`, conditional import): `data_streams_native.dart` delegates to the Rust core, which implements **data streams v2** (inline single-packet sends, deflate-raw compression, UTF-8-aware chunking, MTU-bounded headers); `data_streams_web.dart` is the original Dart v1 code, kept because the cdylib can't run in a browser. Web advertises `ClientProtocolVersion.v1` and no capabilities, so v2 senders fall back to uncompressed multi-packet for it.
+`lib/src/data_stream/` sits behind one interface (`data_streams.dart`, conditional import). On native, `data_streams_native.dart` delegates to the Rust core, which implements **data streams v2** (inline single-packet sends, deflate-raw compression, UTF-8-aware chunking, MTU-bounded headers). On web, `data_streams_web.dart` is only a stub: the web backend hands `Room` its own `DataStreams` (`backend/js/js_data_streams.dart`), so data streams there are livekit-client's.
 
 Two things to know when touching the native path:
 
@@ -62,6 +61,18 @@ flutter test test/ffi/  # smoke test: calls buildVersion() across the FFI bounda
 Requires `cargo-make`, `protoc` and `tera`. Re-run `cargo make dart-package` whenever the crate's exported surface changes — the build hook tracks the copied library, so a stale one won't be silently reused.
 
 Two things to know about that hook: it picks the locally built library purely on target *OS*, not architecture, so a host build can be bundled into an iOS or Android build by mistake — verify the desktop target first when debugging. And its download mode (used when no local library is present) fetches `build-<triple>.zip` from the `livekit-ffi` GitHub release matching the package version and verifies its SHA-256, so a version whose release lacks assets fails at build time rather than at runtime.
+
+## Web backend on livekit-client
+
+On web, `Room` runs its session through `lib/src/core/backend/` instead of the Dart engine. livekit-client (the JS SDK) owns signaling, peer connections, reconnects, end-to-end encryption, RPC and data streams. Dart keeps capture, rendering, adaptive stream decisions and the participant model.
+
+- `room_backend.dart` is the seam: `RoomBackend` (commands, `supportedFeatures`), `RoomBackendJoin`, and the `ParticipantIdentity` / `TrackSid` id types. `room_backend_event.dart` is the sealed `RoomBackendEvent` a backend reports through its sink. `Room` queues events in `BackendEventQueue` (held while a join is applied, dropped after a disconnect) and applies them in one exhaustive switch, so a new event does not compile until `Room` handles it.
+- `js/` is the livekit-client backend: `bindings/` holds the typed extension types (one file per area, typed event subscriptions in `JsRoomEvents`, option objects as object literals), `convert.dart` the conversions, `js_event_bridge.dart` maps JS events to `RoomBackendEvent`, `js_room_backend.dart` the commands. The module is loaded at runtime from the web-only asset `assets/js/livekit-client.esm.js` (refresh with `scripts/fetch_livekit_js.sh <version>` and keep `kBundledLiveKitJsVersion` in sync).
+- E2EE: `js_key_provider.dart` hands the keys of the app's `BaseKeyProvider` to a livekit-client key provider (on web `BaseKeyProvider` keeps them in Dart and starts no Dart worker). The worker is the web-only asset `assets/js/livekit-client.e2ee.worker.js`, written by the fetch script next to the module, `LIVEKIT_JS_E2EE_WORKER_URL` overrides where it is loaded from. RPC handlers and stream handlers are kept by the backend and installed on each livekit-client room.
+- Only files under `lib/src/core/backend/js/` and `backend_web.dart` may import `dart:js_interop` for the backend, and only `bindings/module.dart` uses `dart:js_interop_unsafe`.
+- A listener must not declare more arguments than livekit-client passes to its event, dart2js throws on that. Optional publish options are setters set only when Dart has a value, a key present with null replaces a livekit-client default.
+- Code that talks to `room.engine` directly must check `room.backend` first, the engine is never connected when a backend is set. Features a backend lacks call `room.requireFeature(RoomBackendFeature...)`.
+- Tests: `debugRoomBackendFactory` runs `Room` on `test/mock/fake_room_backend.dart` on the VM (`test/core/backend/`). `livekit_js_bundle_test.dart` checks the bindings against the bundled build (version, exports, event names and argument counts, members), run it after refreshing the bundle. The JS backend itself is only exercised in a browser.
 
 ## Common pitfalls (from issue history)
 

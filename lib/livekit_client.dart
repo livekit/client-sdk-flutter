@@ -27,7 +27,7 @@ export 'src/data_stream/stream_reader.dart';
 export 'src/data_stream/stream_writer.dart';
 export 'src/e2ee/e2ee_manager.dart';
 export 'src/e2ee/events.dart';
-export 'src/e2ee/key_provider.dart';
+export 'src/e2ee/key_provider.dart' hide KeyProviderBackend;
 export 'src/e2ee/options.dart';
 export 'src/events.dart';
 export 'src/exceptions.dart';

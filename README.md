@@ -419,17 +419,7 @@ try {
 ### End to End Encryption
 
 LiveKit supports end-to-end encryption for audio/video data sent over the network.
-By default, the native platform can support E2EE without any settings, but for flutter web, you need to use the following steps to create `e2ee.worker.dart.js` file.
-
-```bash
-# for example app
-dart compile js web/e2ee.worker.dart -o example/web/e2ee.worker.dart.js -m
-# for your project
-export YOUR_PROJECT_DIR=your_project_dir
-git clone https://github.com/livekit/client-sdk-flutter.git
-cd client-sdk-flutter && flutter pub get
-dart compile js web/e2ee.worker.dart -o ${YOUR_PROJECT_DIR}/web/e2ee.worker.dart.js -m
-```
+It needs no setup on any platform. On web it runs in livekit-client and its worker, which the package bundles.
 
 ### Advanced track manipulation
 
