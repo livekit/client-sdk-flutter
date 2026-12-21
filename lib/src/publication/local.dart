@@ -14,11 +14,11 @@
 
 import 'package:meta/meta.dart';
 
+import '../logger.dart';
 import '../options.dart';
 import '../participant/local.dart';
 import '../proto/livekit_models.pb.dart' as lk_models;
 import '../proto/livekit_rtc.pb.dart' as lk_rtc;
-import '../logger.dart';
 import '../track/local/local.dart';
 import '../track/local/video.dart';
 import '../types/fec_protection.dart';
