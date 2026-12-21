@@ -106732,9 +106732,8 @@ k=""+J.P(a.b)
 for(f=J.aL(l);f.p();){j=f.gK()
 if(""+J.P(j.a.receiver)===k){f=n.dx
 h=j.a.mid
-h.toString
-h=f.i(0,h)
-q=h
+f=f.i(0,h==null?"":h)
+q=f
 s=1
 break A}}p=2
 s=6
