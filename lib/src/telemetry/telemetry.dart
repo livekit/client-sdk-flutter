@@ -40,6 +40,9 @@ abstract interface class RoomTelemetry {
   /// Opt-out for the rest of the process; see `LiveKitClient.disableTelemetry`.
   static Future<void> disable() => impl.disableTelemetry();
 
+  /// Reports a native change of the active audio route.
+  static void audioRouteChanged(List<String> outputs) => impl.audioRouteChanged(outputs);
+
   /// A capture device failed to start (getUserMedia / getDisplayMedia threw).
   static void captureFailed(LocalTrackOptions options, Object error) => impl.captureFailed(options, error);
 
@@ -61,6 +64,9 @@ abstract interface class RoomTelemetry {
 
   /// Intent to subscribe to a track manually: the core opens its `lk.subscribe` span.
   void subscribeStarted(RemoteTrackPublication publication);
+
+  /// Retires a subscription when a full rejoin silently removes its publication.
+  void trackEnded(String sid);
 
   /// See `Room.emitTelemetryEvent`.
   void emitCustom(String name, Map<String, String> attributes);

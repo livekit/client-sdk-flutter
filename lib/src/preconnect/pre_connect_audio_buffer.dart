@@ -159,7 +159,7 @@ class PreConnectAudioBuffer {
 
     if (!result) {
       final error = StateError('Failed to start audio renderer ($result)');
-      logger.severe('[Preconnect audio] $error');
+      logger.severeWithDetails('[Preconnect audio] recording failed', '[Preconnect audio] $error');
       _notifyError(error);
       await stopRecording(withError: error);
       await _localTrack?.stop();

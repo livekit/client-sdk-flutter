@@ -21,7 +21,9 @@ import 'package:meta/meta.dart';
 import '../audio/audio_manager.dart';
 import '../logger.dart';
 import '../managers/broadcast_manager.dart';
+import '../telemetry/telemetry.dart';
 import 'native_audio.dart';
+import 'sdk_logger.dart';
 
 // Method channel methods to call native code.
 class Native {
@@ -63,7 +65,7 @@ class Native {
       );
       return result == true;
     } catch (error) {
-      logger.warning('configureNativeAudio did throw $error');
+      logger.warningWithDetails('configureNativeAudio failed', 'configureNativeAudio did throw $error');
       return false;
     }
   }
@@ -149,7 +151,10 @@ class Native {
         logger.warning('stopLocalRecording is not implemented on this platform');
         return;
       }
-      logger.warning('stopLocalRecording did throw ${error.code}: ${error.message}');
+      logger.warningWithDetails(
+        'stopLocalRecording failed',
+        'stopLocalRecording did throw ${error.code}: ${error.message}',
+      );
     } on MissingPluginException {
       logger.warning('stopLocalRecording is not available on this platform');
     }
@@ -169,7 +174,7 @@ class Native {
         return response.map((key, value) => MapEntry(key.toString(), value));
       }
     } catch (error) {
-      logger.warning('getAudioProcessingState did throw $error');
+      logger.warningWithDetails('getAudioProcessingState failed', 'getAudioProcessingState did throw $error');
     }
     return null;
   }
@@ -202,7 +207,7 @@ class Native {
     try {
       await channel.invokeMethod<void>('configureAndroidAudioSession', configuration);
     } catch (error) {
-      logger.warning('configureAndroidAudioSession did throw $error');
+      logger.warningWithDetails('configureAndroidAudioSession failed', 'configureAndroidAudioSession did throw $error');
     }
   }
 
@@ -212,7 +217,7 @@ class Native {
     try {
       await channel.invokeMethod<void>('stopAndroidAudioSession');
     } catch (error) {
-      logger.warning('stopAndroidAudioSession did throw $error');
+      logger.warningWithDetails('stopAndroidAudioSession failed', 'stopAndroidAudioSession did throw $error');
     }
   }
 
@@ -222,7 +227,7 @@ class Native {
     try {
       await channel.invokeMethod<void>('deactivateAppleAudioSession', <String, dynamic>{});
     } catch (error) {
-      logger.warning('deactivateAppleAudioSession did throw $error');
+      logger.warningWithDetails('deactivateAppleAudioSession failed', 'deactivateAppleAudioSession did throw $error');
     }
   }
 
@@ -235,7 +240,7 @@ class Native {
         <String, dynamic>{'enable': enable, 'force': force},
       );
     } catch (error) {
-      logger.warning('setAndroidSpeakerphoneOn did throw $error');
+      logger.warningWithDetails('setAndroidSpeakerphoneOn failed', 'setAndroidSpeakerphoneOn did throw $error');
     }
   }
 
@@ -259,7 +264,10 @@ class Native {
         },
       );
     } catch (error) {
-      logger.warning('setAppleAudioSessionAutomaticManagementEnabled did throw $error');
+      logger.warningWithDetails(
+        'setAppleAudioSessionAutomaticManagementEnabled failed',
+        'setAppleAudioSessionAutomaticManagementEnabled did throw $error',
+      );
     }
   }
 
@@ -283,7 +291,7 @@ class Native {
     try {
       return await channel.invokeMethod<String>('getMicrophoneMuteMode', <String, dynamic>{});
     } catch (error) {
-      logger.warning('getMicrophoneMuteMode did throw $error');
+      logger.warningWithDetails('getMicrophoneMuteMode failed', 'getMicrophoneMuteMode did throw $error');
       return null;
     }
   }
@@ -356,7 +364,7 @@ class Native {
       );
       return result == true;
     } catch (error) {
-      logger.warning('startVisualizer did throw $error');
+      logger.warningWithDetails('startVisualizer failed', 'startVisualizer did throw $error');
       return false;
     }
   }
@@ -372,7 +380,7 @@ class Native {
         },
       );
     } catch (error) {
-      logger.warning('stopVisualizer did throw $error');
+      logger.warningWithDetails('stopVisualizer failed', 'stopVisualizer did throw $error');
     }
   }
 
@@ -393,7 +401,7 @@ class Native {
       );
       return result == true;
     } catch (error) {
-      logger.warning('startAudioRenderer did throw $error');
+      logger.warningWithDetails('startAudioRenderer failed', 'startAudioRenderer did throw $error');
       return false;
     }
   }
@@ -410,7 +418,7 @@ class Native {
         },
       );
     } catch (error) {
-      logger.warning('stopAudioRenderer did throw $error');
+      logger.warningWithDetails('stopAudioRenderer failed', 'stopAudioRenderer did throw $error');
     }
   }
 
@@ -424,13 +432,19 @@ class Native {
         <String, dynamic>{},
       );
     } catch (error) {
-      logger.warning('appleOSVersionString did throw error: ${error}');
+      logger.warningWithDetails('appleOSVersionString failed', 'appleOSVersionString did throw error: ${error}');
     }
     return null;
   }
 
   static Future<dynamic> _handleMethodCall(MethodCall call) async {
     switch (call.method) {
+      case 'onAudioRouteChanged':
+        final outputs = call.arguments;
+        if (outputs is List && outputs.isNotEmpty && outputs.every((output) => output is String)) {
+          RoomTelemetry.audioRouteChanged(outputs.cast<String>());
+        }
+        return null;
       case 'broadcastStateChanged':
         if (call.arguments is! bool) {
           logger.warning('broadcastStateChanged did not receive bool');
@@ -462,7 +476,10 @@ class Native {
     try {
       await channel.invokeMethod('broadcastRequestActivation', <String, dynamic>{});
     } catch (error) {
-      logger.warning('broadcastRequestActivation did throw error: ${error}');
+      logger.warningWithDetails(
+        'broadcastRequestActivation failed',
+        'broadcastRequestActivation did throw error: ${error}',
+      );
     }
   }
 
@@ -471,7 +488,7 @@ class Native {
     try {
       await channel.invokeMethod('broadcastRequestStop', <String, dynamic>{});
     } catch (error) {
-      logger.warning('broadcastRequestStop did throw error: ${error}');
+      logger.warningWithDetails('broadcastRequestStop failed', 'broadcastRequestStop did throw error: ${error}');
     }
   }
 }

@@ -130,7 +130,10 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
         try {
           room.engine.signalClient.sendMuteTrack(trackInfo.sid, localMuted);
         } catch (e) {
-          logger.warning('Failed to update server mute state after reconcile: $e');
+          logger.warningWithDetails(
+            'Failed to update server mute state after reconcile',
+            'Failed to update server mute state after reconcile: $e',
+          );
         }
       }
     }
@@ -262,7 +265,10 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
         try {
           await track.stop();
         } catch (stopError) {
-          logger.warning('failed to stop audio track after publish failure: $stopError');
+          logger.warningWithDetails(
+            'failed to stop audio track after publish failure',
+            'failed to stop audio track after publish failure: $stopError',
+          );
         }
       }
       rethrow;
@@ -591,7 +597,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
         try {
           await room.engine.publisher?.pc.removeTrack(sender);
         } catch (e) {
-          logger.warning('[$objectId] rtc.removeTrack() did throw $e');
+          logger.warningWithDetails('rtc.removeTrack() failed', '[$objectId] rtc.removeTrack() did throw $e');
         }
         didRemoveSender = true;
       }
@@ -609,7 +615,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
           try {
             await room.engine.publisher?.pc.removeTrack(simulcastSender);
           } catch (e) {
-            logger.warning('[$objectId] rtc.removeTrack() did throw $e');
+            logger.warningWithDetails('rtc.removeTrack() failed', '[$objectId] rtc.removeTrack() did throw $e');
           }
           simulcastTrack.sender = null;
           didRemoveSender = true;

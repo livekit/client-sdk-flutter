@@ -71,6 +71,48 @@ void main() {
     );
   });
 
+  for (final reuseSid in [false, true]) {
+    test('full rejoin retires the old pending subscription (reuse SID: $reuseSid)', () async {
+      final room = container.room;
+      final pub = room.remoteParticipants.values.single.trackPublications.values.single;
+      expect(pub.track, isNull);
+      expect(spy.trackCalls, ['start:${pub.sid}']);
+      final ws = container.wsConnector;
+      Future<void> waitForSocket(Object? previous) async {
+        for (var i = 0; i < 500 && identical(previous, ws.handlers); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(identical(previous, ws.handlers), isFalse);
+      }
+
+      final original = ws.handlers;
+      ws.onDispose();
+      await waitForSocket(original);
+      expect(isResumeUri(ws.uri!), isTrue);
+      final resume = ws.handlers;
+      ws.onData(
+        lk_rtc.SignalResponse(leave: lk_rtc.LeaveRequest(action: lk_rtc.LeaveRequest_Action.RECONNECT)).writeToBuffer(),
+      );
+      await waitForSocket(resume);
+      expect(isResumeUri(ws.uri!), isFalse);
+      final rejoined = room.events.waitFor<RoomReconnectedEvent>(duration: const Duration(seconds: 5));
+      await container.answerJoin(
+        otherParticipants: [
+          if (reuseSid)
+            lk_models.ParticipantInfo(
+              sid: 'PA_replacement',
+              identity: 'replacement',
+              state: lk_models.ParticipantInfo_State.ACTIVE,
+              tracks: [lk_models.TrackInfo(sid: pub.sid, type: lk_models.TrackType.AUDIO)],
+            ),
+        ],
+      );
+      await rejoined;
+      expect(room.remoteParticipants.values.expand((p) => p.trackPublications.keys).contains(pub.sid), reuseSid);
+      expect(spy.trackCalls, ['start:${pub.sid}', 'end:${pub.sid}', if (reuseSid) 'start:${pub.sid}']);
+    });
+  }
+
   /// Track signals (a subscribe intent) every 100 ms for [duration].
   Future<void> churn(Duration duration) async {
     final publication = container.room.remoteParticipants.values.first.trackPublications.values.first;
@@ -460,6 +502,9 @@ void main() {
 /// Records what the session hands the core and asks for a poll every second; everything else is
 /// accepted and ignored (a span it cannot start is skipped).
 class _SpyScope implements ffi.TelemetryScope {
+  final trackCalls = <String>[];
+  @override
+  void subscribeStarted({required ffi.SpanTrack track}) => trackCalls.add('start:${track.sid}');
   var submissions = 0;
   final terminals = <ffi.DisconnectReason>[];
   final endedTracks = <String>[];
@@ -473,7 +518,10 @@ class _SpyScope implements ffi.TelemetryScope {
   }
 
   @override
-  void trackEnded({required String sid}) => endedTracks.add(sid);
+  void trackEnded({required String sid}) {
+    endedTracks.add(sid);
+    trackCalls.add('end:$sid');
+  }
 
   bool failClear = false, failRoute = false;
   String? url;

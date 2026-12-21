@@ -35,6 +35,15 @@ class DecryptFailureLog {
 
   final _failing = <(String, int)>{};
   bool _overflowed = false;
+  bool _reportedMissingManager = false;
+
+  /// A missing manager affects the entire engine until its manager or session changes.
+  void missingManager() {
+    const message = 'Received encrypted packet but E2EE not set up';
+    if (_reportedMissingManager) return logger.warningForApp(message);
+    _reportedMissingManager = true;
+    logger.warning(message);
+  }
 
   /// At most [maxFailing] warnings for departed senders are exported per log.
   /// A sender that rejoins can still start a fresh run.

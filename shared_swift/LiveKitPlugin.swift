@@ -120,6 +120,20 @@ public class LiveKitPlugin: NSObject, FlutterPlugin {
         applyPendingEngineAvailabilityIfNeeded()
 
         #if os(iOS)
+        NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
+            .compactMap { notification -> [String]? in
+                guard let session = notification.object as? AVAudioSession,
+                      let previous = notification.userInfo?[AVAudioSessionRouteChangePreviousRouteKey]
+                          as? AVAudioSessionRouteDescription
+                else { return nil }
+                let outputs = Self.outputCategories(session.currentRoute)
+                return !outputs.isEmpty && outputs != Self.outputCategories(previous) ? outputs : nil
+            }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak channel] outputs in
+                channel?.invokeMethod("onAudioRouteChanged", arguments: outputs)
+            }
+            .store(in: &instance.cancellable)
         BroadcastManager.shared.isBroadcastingPublisher
             .sink { isBroadcasting in
                 channel.invokeMethod("broadcastStateChanged", arguments: isBroadcasting)
@@ -129,6 +143,23 @@ public class LiveKitPlugin: NSObject, FlutterPlugin {
     }
 
     #if !os(macOS)
+    /// Only port categories cross the Flutter channel; device names and identifiers stay native.
+    private static func outputCategories(_ route: AVAudioSessionRouteDescription) -> [String] {
+        Set(route.outputs.map { output in
+            switch output.portType {
+            case .builtInSpeaker: return "speaker"
+            case .builtInReceiver: return "receiver"
+            case .headphones, .headsetMic: return "wiredHeadset"
+            case .bluetoothA2DP, .bluetoothHFP, .bluetoothLE: return "bluetooth"
+            case .carAudio: return "carAudio"
+            case .airPlay: return "airPlay"
+            case .HDMI: return "hdmi"
+            case .usbAudio: return "usb"
+            default: return "other"
+            }
+        }).sorted()
+    }
+
     // https://developer.apple.com/documentation/avfaudio/avaudiosession/category
     let categoryMap: [String: AVAudioSession.Category] = [
         "ambient": .ambient,

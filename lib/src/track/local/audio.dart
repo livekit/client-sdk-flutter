@@ -30,6 +30,7 @@ import '../../stats/audio_source_stats.dart';
 import '../../stats/stats.dart';
 import '../../support/native.dart';
 import '../../support/platform.dart';
+import '../../support/sdk_logger.dart';
 import '../../types/other.dart';
 import '../audio_management.dart';
 import '../options.dart' as track_options;
@@ -141,7 +142,7 @@ class LocalAudioTrack extends LocalTrack with AudioTrack, LocalAudioManagementMi
 
       prevStats = stats;
     } catch (e) {
-      logger.warning('failed to get sender stats: $e');
+      logger.warningWithDetails('failed to get sender stats', 'failed to get sender stats: $e');
       return false;
     }
     return true;
@@ -220,7 +221,10 @@ class LocalAudioTrack extends LocalTrack with AudioTrack, LocalAudioManagementMi
       try {
         await track.stop();
       } catch (stopError) {
-        logger.warning('failed to stop audio track after processor setup failure: $stopError');
+        logger.warningWithDetails(
+          'failed to stop audio track after processor setup failure',
+          'failed to stop audio track after processor setup failure: $stopError',
+        );
       }
       Error.throwWithStackTrace(error, stackTrace);
     }

@@ -19,6 +19,7 @@ import 'package:meta/meta.dart';
 import '../../events.dart';
 import '../../logger.dart';
 import '../../stats/stats.dart';
+import '../../support/sdk_logger.dart';
 import '../../types/other.dart';
 import '../local/local.dart';
 import 'remote.dart';
@@ -64,7 +65,7 @@ class RemoteVideoTrack extends RemoteTrack with VideoTrack {
 
       prevStats = stats;
     } catch (e) {
-      logger.warning('Failed to monitor stats: $e');
+      logger.warningWithDetails('Failed to monitor stats', 'Failed to monitor stats: $e');
       return false;
     }
 

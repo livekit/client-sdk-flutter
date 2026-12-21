@@ -368,15 +368,19 @@ Future<void> main() async {
     });
     await rejecting.dispose();
 
-    // A webcam-only change supplies a baseline. Only the subsequent output change is a route event.
+    // Inventory changes leave speaker selected. Only the native active-route callback counts.
     const speaker = MediaDevice('speaker', 'Speaker', 'audiooutput', null);
-    const webcam = MediaDevice('webcam', 'Camera', 'videoinput', null);
     const headset = MediaDevice('headset', 'Headphones', 'audiooutput', null);
+    Hardware.instance.selectedAudioOutput = speaker;
     Hardware.instance.onDeviceChange
-      ..add([speaker, webcam])
       ..add([speaker])
-      ..add([headset])
-      ..add([headset, webcam]);
+      ..add([speaker, headset]);
+    await Future<void>.delayed(Duration.zero);
+    await messenger.handlePlatformMessage(
+      Native.channel.name,
+      Native.channel.codec.encodeMethodCall(const MethodCall('onAudioRouteChanged', ['wiredHeadset'])),
+      (_) {},
+    );
 
     // Device changes a host never makes on its own.
     binding
@@ -493,6 +497,10 @@ Future<void> main() async {
       }
     }
 
+    await receiveEncrypted(2);
+    crypto.engine.setE2eeManager(null); // Same missing-manager episode.
+    await receiveEncrypted(1);
+
     final e2ee = E2EEManager(TestE2EEManager().keyProvider, dcEncryptionEnabled: true);
     await e2ee.setup(crypto.room);
     crypto.engine.setE2eeManager(e2ee);
@@ -512,6 +520,8 @@ Future<void> main() async {
     } finally {
       Logger.root.level = previousLevel;
     }
+    crypto.engine.setE2eeManager(null);
+    await receiveEncrypted(2);
     final nulling = NullingE2EEManager();
     await nulling.setup(crypto.room);
     crypto.engine.setE2eeManager(nulling);
@@ -795,6 +805,9 @@ Future<void> main() async {
     sameLevel('error during dispose', disposeSentinel, Level.WARNING);
     sameLevel('handleEncryptedData error (', decryptSentinel, Level.WARNING);
     // The app's log, at its default level, sees every caught native error and every packet that returned null.
+    const missingManager = 'Received encrypted packet but E2EE not set up';
+    expect(appLog.where((r) => r.message == missingManager), hasLength(5));
+    expect(otlp.logs.where((r) => r.body == missingManager && r.traceId == processTrace), hasLength(2));
     final decryptWarnings = appLog.where((r) => r.message.startsWith('handleEncryptedData error')).toList();
     expect(decryptWarnings.map((r) => r.level), List.filled(9, Level.WARNING));
     expect(decryptWarnings.every((r) => r.message.contains(decryptSentinel)), isTrue);

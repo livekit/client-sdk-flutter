@@ -596,7 +596,10 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         await channel.send(item.message);
         logger.fine('Resent reliable message with sequence ${item.sequence}');
       } catch (e) {
-        logger.warning('Failed to resend reliable message ${item.sequence}: $e');
+        logger.warningWithDetails(
+          'Failed to resend reliable message',
+          'Failed to resend reliable message ${item.sequence}: $e',
+        );
       }
     }
   }
@@ -971,7 +974,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         }
       }
     } catch (e) {
-      logger.warning('[$objectId] getTrackIdForReceiver() failed: $e');
+      logger.warningWithDetails('getTrackIdForReceiver() failed', '[$objectId] getTrackIdForReceiver() failed: $e');
     }
     return null;
   }
@@ -1117,7 +1120,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         _setBufferStatus(Reliability.lossy, lossy.bufferedAmount! <= lossy.bufferedAmountLowThreshold!);
       };
     } catch (err) {
-      logger.severe('[$objectId] createDataChannel() did throw $err');
+      logger.severeWithDetails('createDataChannel() failed', '[$objectId] createDataChannel() did throw $err');
     }
 
     try {
@@ -1143,7 +1146,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         _setBufferStatus(Reliability.reliable, reliable.bufferedAmount! <= reliable.bufferedAmountLowThreshold!);
       };
     } catch (err) {
-      logger.severe('[$objectId] createDataChannel() did throw $err');
+      logger.severeWithDetails('createDataChannel() failed', '[$objectId] createDataChannel() did throw $err');
     }
   }
 
@@ -1196,7 +1199,10 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         _connectedServerAddress = remoteAddress;
       }
     } catch (e) {
-      logger.warning('could not get connected server address ${e.toString()}');
+      logger.warningWithDetails(
+        'could not get connected server address',
+        'could not get connected server address ${e.toString()}',
+      );
     }
   }
 
@@ -1210,7 +1216,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     if (dp.whichValue() == lk_models.DataPacket_Value.encryptedPacket) {
       final e2eeManager = _e2eeManager;
       if (e2eeManager == null) {
-        logger.warning('Received encrypted packet but E2EE not set up');
+        _decryptFailures.missingManager();
         return;
       }
       // A result that completes after a manager replacement or cleanup lands in the old log, and
@@ -2363,7 +2369,7 @@ extension EngineInternalMethods on Engine {
     try {
       await transceiver.setCodecPreferences(matched);
     } catch (e) {
-      logger.warning('setCodecPreferences failed: $e');
+      logger.warningWithDetails('setCodecPreferences failed', 'setCodecPreferences failed: $e');
     }
   }
 }

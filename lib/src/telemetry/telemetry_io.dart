@@ -16,7 +16,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -30,7 +29,6 @@ import '../core/room.dart';
 import '../events.dart';
 import '../extensions.dart';
 import '../ffi/ffi_io.dart' as ffi;
-import '../hardware/hardware.dart';
 import '../internal/events.dart';
 import '../livekit.dart';
 import '../logger.dart';
@@ -69,7 +67,10 @@ void Function()? _stopServing;
 
 /// Started and stopped from Dart, never handed to the core: a callback the core holds would
 /// point into this isolate after it is gone (hot restart, a recreated engine).
-final _instruments = [_DeviceTelemetry(), _LogCapture()];
+final _devices = _DeviceTelemetry();
+final _instruments = [_devices, _LogCapture()];
+
+void audioRouteChanged(List<String> outputs) => _devices.audioRouteChanged(outputs);
 
 /// Where a new Room's session comes from: a test can stand in a core that fails.
 @visibleForTesting
@@ -391,10 +392,8 @@ class _DeviceTelemetry with WidgetsBindingObserver implements _Instrument {
   var _appState = ffi.AppState.foreground;
   var _memory = ffi.MemoryPressure.normal;
   var _network = ffi.NetworkType.unknown;
-  List<ffi.AudioOutput>? _outputs;
   var _running = false;
   StreamSubscription<List<ConnectivityResult>>? _connectivity;
-  StreamSubscription<List<MediaDevice>>? _devices;
   Timer? _memoryRelief;
 
   /// Registers everything before its first step, the initial state: an opt-out that step sees
@@ -405,7 +404,6 @@ class _DeviceTelemetry with WidgetsBindingObserver implements _Instrument {
     try {
       WidgetsBinding.instance.addObserver(this);
     } catch (_) {} // no binding (plain Dart tests): no lifecycle to observe
-    _devices = Hardware.deviceChanges.listen(_devicesChanged);
     if (!lkPlatformIsTest()) {
       // no plugins under `flutter test`
       _connectivity = Connectivity().onConnectivityChanged.listen(_networkChanged);
@@ -424,9 +422,7 @@ class _DeviceTelemetry with WidgetsBindingObserver implements _Instrument {
       WidgetsBinding.instance.removeObserver(this);
     } catch (_) {}
     unawaited(_connectivity?.cancel());
-    unawaited(_devices?.cancel());
     _connectivity = null;
-    _devices = null;
     _memoryRelief?.cancel();
     _running = false;
   }
@@ -484,30 +480,15 @@ class _DeviceTelemetry with WidgetsBindingObserver implements _Instrument {
         : ffi.NetworkType.unknown,
   );
 
-  /// Any device change surfaces here; only a change of the audio outputs is a route change. The
-  /// platform gives no reason.
-  void _devicesChanged(List<MediaDevice> devices) => _change(() {
-    final outputs = [for (final device in devices.where((d) => d.kind == 'audiooutput')) _output(device.label)];
-    final previous = _outputs;
-    _outputs = outputs;
-    if (previous == null || listEquals(previous, outputs)) return;
+  /// Native reports a change of active output categories without exposing device names.
+  void audioRouteChanged(List<String> outputs) => _change(() {
     ffi.telemetryDeviceEvent(
-      event: ffi.AudioRouteChangedDeviceEvent(outputs: outputs, reason: ffi.AudioRouteReason.unknown),
+      event: ffi.AudioRouteChangedDeviceEvent(
+        outputs: outputs.map(ffi.AudioOutput.values.byName).toList(),
+        reason: ffi.AudioRouteReason.unknown,
+      ),
     );
   });
-
-  static ffi.AudioOutput _output(String label) {
-    final l = label.toLowerCase();
-    if (l.contains('bluetooth')) return ffi.AudioOutput.bluetooth;
-    if (l.contains('headphone') || l.contains('headset') || l.contains('wired')) return ffi.AudioOutput.wiredHeadset;
-    if (l.contains('speaker')) return ffi.AudioOutput.speaker;
-    if (l.contains('earpiece') || l.contains('receiver')) return ffi.AudioOutput.receiver;
-    if (l.contains('hdmi')) return ffi.AudioOutput.hdmi;
-    if (l.contains('usb')) return ffi.AudioOutput.usb;
-    if (l.contains('airplay')) return ffi.AudioOutput.airPlay;
-    if (l.contains('carplay') || l.contains('car audio')) return ffi.AudioOutput.carAudio;
-    return ffi.AudioOutput.other;
-  }
 }
 
 // MARK: - Room session
@@ -790,6 +771,9 @@ class _RoomTelemetry implements RoomTelemetry {
     _quiet(() => _scope?.subscribeStarted(track: _spanTrack(publication)));
     _poll(); // the core polls every second until first media
   }
+
+  @override
+  void trackEnded(String sid) => _quiet(() => _scope?.trackEnded(sid: sid));
 
   @override
   void emitCustom(String name, Map<String, String> attributes) =>

@@ -746,6 +746,12 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       final participants = _remoteParticipants.toList();
       _remoteParticipants.clear();
       _activeSpeakers.clear();
+      // Retire pending intents before yielding: the new join can reuse their SIDs.
+      for (final participant in participants) {
+        for (final publication in participant.trackPublications.values) {
+          if (publication.track == null) telemetry?.trackEnded(publication.sid);
+        }
+      }
       for (final participant in participants) {
         _rpcClientManager.onParticipantDisconnected(participant.identity);
         engine.forgetDecryptFailures(participant.identity);

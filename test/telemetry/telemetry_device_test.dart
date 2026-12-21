@@ -26,7 +26,7 @@ import '../mock/e2e_container.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('the device listener observes Hardware without initializing it at Room startup or peer creation', () async {
+  test('telemetry leaves device enumeration to Hardware', () async {
     const channel = MethodChannel('FlutterWebRTC.Method');
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     final calls = <MethodCall>[];
@@ -50,10 +50,9 @@ void main() {
     await container.connectRoom();
     await Future<void>.delayed(Duration.zero);
     expect(calls.map((c) => c.method), ['initialize']);
-    // First explicit Hardware access enumerates devices. The same controller already has
-    // telemetry's listener even under flutter test, and opting out unregisters it.
+    // Inventory describes available devices. It never feeds the active route instrument.
     final devices = Hardware.instance.onDeviceChange;
-    expect(devices.hasListener, isTrue);
+    expect(devices.hasListener, isFalse);
     await Future<void>.delayed(Duration.zero);
     expect(calls.map((c) => c.method), ['initialize', 'getSources']);
     await LiveKitClient.disableTelemetry();

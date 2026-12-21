@@ -21,6 +21,7 @@ import '../../internal/events.dart';
 import '../../logger.dart';
 import '../../stats/audio_source_stats.dart';
 import '../../stats/stats.dart';
+import '../../support/sdk_logger.dart';
 import '../../types/other.dart';
 import '../audio_management.dart';
 import '../local/local.dart';
@@ -99,7 +100,7 @@ class RemoteAudioTrack extends RemoteTrack with AudioTrack, RemoteAudioManagemen
 
       prevStats = stats;
     } catch (e) {
-      logger.warning('failed to get sender stats: $e');
+      logger.warningWithDetails('failed to get sender stats', 'failed to get sender stats: $e');
       return false;
     }
     return true;

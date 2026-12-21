@@ -23,3 +23,5 @@ RoomTelemetry? createRoomTelemetry(Room room) => null;
 Future<void> disableTelemetry() async {}
 
 void captureFailed(LocalTrackOptions options, Object error) {}
+
+void audioRouteChanged(List<String> outputs) {}

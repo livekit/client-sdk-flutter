@@ -666,7 +666,7 @@ Telemetry records can contain:
 
 - Timing and outcome of connect, reconnect, publish and subscribe operations, and the disconnect reason.
 - WebRTC quality statistics per track, for example bytes, packets, packet loss, jitter, round-trip time and frame rate. An audio level is a measured number, not a recording.
-- Device and network state: foreground or background state, memory pressure warnings, network type, the type of each audio output when the outputs change (for example speaker or Bluetooth, without device names), and the device type and reason category when a camera, microphone or screen capture fails to start.
+- Device and network state: foreground or background state, memory pressure warnings, network type, changes to active audio output types reported by the iOS or Android audio session (for example speaker or Bluetooth, without device names), and the device type and reason category when a camera, microphone or screen capture fails to start.
 - Warning and error logs from the SDK's `logger` (the `livekit` logger of the `logging` package), including the warnings and errors that your app logs on it. The SDK does not send WebRTC logs.
 - SDK version, and OS name and version.
 - Identifiers: room name and room ID, local participant identity and ID, remote participant identities, track IDs, and session and trace IDs.

@@ -66,7 +66,14 @@ class LiveKitPlugin : FlutterPlugin, MethodCallHandler {
     channel = MethodChannel(flutterPluginBinding.binaryMessenger, "livekit_client")
     channel.setMethodCallHandler(this)
     binaryMessenger = flutterPluginBinding.binaryMessenger
-    audioSwitchManager = LKAudioSwitchManager(flutterPluginBinding.applicationContext)
+    val routeChannel = channel
+    audioSwitchManager = LKAudioSwitchManager(flutterPluginBinding.applicationContext) { output ->
+      mainHandler.post {
+        if (audioSwitchManager != null && routeChannel === channel) {
+          routeChannel.invokeMethod("onAudioRouteChanged", listOf(output))
+        }
+      }
+    }
     audioDeviceModuleExecutor?.shutdown()
     audioDeviceModuleExecutor = Executors.newSingleThreadExecutor()
   }

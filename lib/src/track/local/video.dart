@@ -27,6 +27,7 @@ import '../../proto/livekit_models.pb.dart' as lk_models;
 import '../../proto/livekit_rtc.pb.dart' as lk_rtc;
 import '../../stats/stats.dart';
 import '../../support/platform.dart';
+import '../../support/sdk_logger.dart';
 import '../../types/other.dart';
 import '../../utils.dart' show isSVCCodec;
 import '../options.dart';
@@ -86,7 +87,7 @@ class LocalVideoTrack extends LocalTrack with VideoTrack {
     try {
       stats = await getSenderStats();
     } catch (e) {
-      logger.warning('Failed to get sender stats: $e');
+      logger.warningWithDetails('Failed to get sender stats', 'Failed to get sender stats: $e');
       return false;
     }
     final Map<String, VideoSenderStats> statsMap = {};
@@ -107,7 +108,7 @@ class LocalVideoTrack extends LocalTrack with VideoTrack {
           _bitrateFoLayers[key] = bitRateForlayer;
           totalBitrate += bitRateForlayer;
         } catch (e) {
-          logger.warning('Failed to compute bitrate for layer: $e');
+          logger.warningWithDetails('Failed to compute bitrate for layer', 'Failed to compute bitrate for layer: $e');
         }
       });
       _currentBitrate = totalBitrate;
@@ -344,7 +345,7 @@ extension LocalVideoTrackExt on LocalVideoTrack {
     try {
       await setPublishingCodecs(subscribedCodecs, this, force: true);
     } catch (e) {
-      logger.warning('Failed to refresh subscribed codecs: $e');
+      logger.warningWithDetails('Failed to refresh subscribed codecs', 'Failed to refresh subscribed codecs: $e');
     }
   }
 
@@ -525,7 +526,7 @@ extension LocalVideoTrackExt on LocalVideoTrack {
           logger.warning('Failed to update sender parameters');
         }
       } catch (e) {
-        logger.warning('Failed to update sender parameters $e');
+        logger.warningWithDetails('Failed to update sender parameters', 'Failed to update sender parameters $e');
       }
     }
   }
@@ -584,7 +585,10 @@ extension LocalVideoTrackExt on LocalVideoTrack {
     try {
       await sender.setParameters(params);
     } catch (e) {
-      logger.warning('Failed to set degradation preference on sender $e');
+      logger.warningWithDetails(
+        'Failed to set degradation preference on sender',
+        'Failed to set degradation preference on sender $e',
+      );
     }
   }
 }

@@ -33,6 +33,7 @@ import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/ffi/ffi_io.dart' as ffi;
 import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
 import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
+import 'package:livekit_client/src/support/native.dart';
 import 'package:livekit_client/src/telemetry/telemetry.dart';
 import '../mock/e2e_container.dart';
 import '../mock/media_stream_mock.dart';
@@ -302,6 +303,7 @@ void main() {
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     for (final channel in [const MethodChannel('livekit_client'), const MethodChannel('FlutterWebRTC.Method')]) {
       messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'getMicrophoneMuteMode') throw PlatformException(code: 'unavailable');
         if (call.method == 'ensureMicrophoneAccess' || call.method == 'getUserMedia') {
           throw PlatformException(code: 'permission', message: 'mic-$marker');
         }
@@ -348,6 +350,9 @@ void main() {
     );
     await publishing.timeout(const Duration(seconds: 5));
 
+    expect(await Native.getMicrophoneMuteMode(), isNull);
+    container.wsConnector.onError(StateError('socket unavailable'));
+
     // The microphone cannot open: the platform's text names the reason.
     unawaited(container.room.preConnectAudioBuffer.agentReadyFuture.then<void>((_) {}, onError: (_) {}));
     await expectLater(container.room.withPreConnectAudio(() async => true), throwsA(anything));
@@ -356,6 +361,11 @@ void main() {
     final logs = await exported(['custom.sink.end.$marker', 'end-$marker']);
 
     final app0 = app.map((r) => r.message).join('\n');
+    expect(app0, contains('getMicrophoneMuteMode did throw PlatformException'));
+    expect(app0, contains('received websocket error Bad state: socket unavailable'));
+    for (final body in ['getMicrophoneMuteMode failed', 'Signal socket error']) {
+      expect(logs.where((l) => l.body == body && l.severity == 13), hasLength(1));
+    }
     expect(app0, contains('Video codec not supported: codec-$marker'), reason: 'the app sees the details');
     expect(app0, contains('[Preconnect audio] failed to create local track: '));
     expect(app0, contains('mic-$marker'));

@@ -26,6 +26,7 @@ import '../internal/events.dart';
 import '../logger.dart';
 import '../managers/event.dart';
 import '../support/platform.dart';
+import '../support/sdk_logger.dart';
 import '../track/local/local.dart';
 import '../track/local/video.dart';
 import '../track/video_track_view_registration.dart';
@@ -162,7 +163,7 @@ class _NativeVideoTrackRendererState extends State<_NativeVideoTrackRenderer> {
       try {
         renderer.srcObject = null;
       } catch (e) {
-        logger.warning('Got error detaching renderer: $e');
+        logger.warningWithDetails('Got error detaching renderer', 'Got error detaching renderer: $e');
       }
       if (dispose && ownsRenderer) unawaited(renderer.dispose());
     } else {
@@ -171,7 +172,7 @@ class _NativeVideoTrackRendererState extends State<_NativeVideoTrackRenderer> {
           await initializing;
           renderer.srcObject = null;
         } catch (e) {
-          logger.warning('Got error detaching renderer: $e');
+          logger.warningWithDetails('Got error detaching renderer', 'Got error detaching renderer: $e');
         } finally {
           if (dispose && ownsRenderer) await renderer.dispose();
         }
