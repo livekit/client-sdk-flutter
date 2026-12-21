@@ -515,8 +515,13 @@ class SignalLeaveEvent with SignalEvent, InternalEvent {
       action == lk_rtc.LeaveRequest_Action.RECONNECT || (action != lk_rtc.LeaveRequest_Action.RESUME && canReconnect);
 
   final lk_rtc.LeaveRequest request;
+
+  /// Whether the socket the Leave came on is still the signal client's current one.
+  final bool Function() socketStillCurrent;
+
   const SignalLeaveEvent({
     required this.request,
+    required this.socketStillCurrent,
   });
 
   @override
