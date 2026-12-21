@@ -19,6 +19,7 @@ import 'dart:io';
 import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter_webrtc/flutter_webrtc.dart' show MediaStreamTrack;
 import 'package:http/http.dart' as http;
 import 'package:logging/logging.dart';
@@ -125,18 +126,23 @@ void _install() {
   }
 }
 
-/// The app's own temporary directory on mobile (purgeable, never backed up); on desktop a per-user
-/// directory named after the app: the user's cache directory on Linux, where the temporary one is
-/// shared by every user. Null (batches in memory only) on Linux without an absolute cache home.
-/// Tests give each process its own (test/flutter_test_config.dart): every test process is the same
-/// executable, and one's opt-out would purge, or its upload take, another's batches.
+/// Cache used by the native pipeline and by opt-out before the first Room.
 @visibleForTesting
 String? storageDirectory = () {
   final base = Platform.isLinux ? _linuxCacheHome() : Directory.systemTemp.path;
-  return base == null
-      ? null
-      : p.join(base, 'livekit-telemetry-${p.basenameWithoutExtension(Platform.resolvedExecutable)}');
+  if (base == null) return null;
+  final executable = Platform.resolvedExecutable;
+  if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
+    return desktopStorageDirectory(base, executable);
+  }
+  return p.join(base, 'livekit-telemetry-${p.basenameWithoutExtension(executable)}');
 }();
+
+/// Directory owned by this executable installation within the desktop cache base.
+@visibleForTesting
+String desktopStorageDirectory(String base, String resolvedExecutable) =>
+    // Use a disjoint prefix: any suffix of the old prefix could have been an executable basename.
+    p.join(base, 'livekit-install-${sha256.convert(utf8.encode(resolvedExecutable))}');
 
 /// `$XDG_CACHE_HOME`, else `$HOME/.cache`; relative or empty values are ignored (XDG Base Directory).
 String? _linuxCacheHome() {
