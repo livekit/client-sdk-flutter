@@ -380,6 +380,53 @@ void main() {
     expect(text, isNot(contains('mic-$marker')));
   });
 
+  for (final (method, body) in [
+    ('getTransceivers', 'Failed to list the video receivers to exclude flexfec-03'),
+    ('getRtpReceiverCapabilities', 'Failed to read the video receiver capabilities to exclude flexfec-03'),
+    ('setCodecPreferences', 'Failed to exclude flexfec-03 from a video receiver'),
+  ]) {
+    test('FlexFEC warning from $method keeps native detail local', skip: skip, () async {
+      final error = PlatformException(code: 'native', message: '$method-$marker');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const webrtc = MethodChannel('FlutterWebRTC.Method');
+      messenger.setMockMethodCallHandler(webrtc, (call) async {
+        if (call.method != 'getRtpReceiverCapabilities') return null;
+        if (call.method == method) throw error;
+        return {
+          'codecs': [
+            {'mimeType': 'video/VP8', 'clockRate': 90000},
+          ],
+          'headerExtensions': [],
+          'fecMechanisms': [],
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(webrtc, null));
+      final container = E2EContainer(
+        roomOptions: const RoomOptions(enableFlexFec: false),
+        peerConnectionCreate: (_, [Map<String, dynamic>? constraints]) async => _FailingReceiverPeerConnection(error),
+      );
+      addTearDown(container.dispose);
+      final warning = logger.onRecord.firstWhere((r) => r.message.startsWith(body));
+      // A dual-PC offer enumerates receivers. A single-PC server requests new video transceivers.
+      final singlePC = method != 'getTransceivers';
+      await container.connectRoom(singlePeerConnection: singlePC);
+      if (singlePC) {
+        container.wsConnector.onData(
+          lk_rtc.SignalResponse(
+            mediaSectionsRequirement: lk_rtc.MediaSectionsRequirement(numVideos: 1),
+          ).writeToBuffer(),
+        );
+      }
+      final record = await warning.timeout(const Duration(seconds: 5));
+      expect(record.level, Level.WARNING);
+      expect(record.message, '$body: $error');
+      container.room.emitTelemetryEvent('sink.end.$marker');
+      final logs = await exported(['custom.sink.end.$marker']);
+      expect(logs.where((l) => l.body == body && l.severity == 13), hasLength(1));
+      expect(File(collectorOutput).readAsStringSync(), isNot(contains('$method-$marker')));
+    });
+  }
+
   test('capture follows the SDK logger across an app\'s logger reconfiguration', skip: skip, () async {
     final hierarchical = hierarchicalLoggingEnabled;
     final rootLevel = Logger.root.level;
@@ -496,4 +543,27 @@ class _ExpiringOptions extends AudioPublishOptions {
     if (appLog) logger.warning('options-$marker');
     throw StateError('expired-$marker');
   }
+}
+
+class _FailingReceiverPeerConnection extends MockPeerConnection {
+  _FailingReceiverPeerConnection(this.error);
+  final PlatformException error;
+
+  @override
+  Future<List<rtc.RTCRtpTransceiver>> getTransceivers() async => throw error;
+
+  @override
+  Future<rtc.RTCRtpTransceiver> addTransceiver({
+    rtc.MediaStreamTrack? track,
+    rtc.RTCRtpMediaType? kind,
+    rtc.RTCRtpTransceiverInit? init,
+  }) async => _FailingReceiverTransceiver(error);
+}
+
+class _FailingReceiverTransceiver extends MockRtpTransceiver {
+  _FailingReceiverTransceiver(this.error) : super(MockRtpSender(null));
+  final PlatformException error;
+
+  @override
+  Future<void> setCodecPreferences(List<rtc.RTCRtpCodecCapability> codecs) async => throw error;
 }

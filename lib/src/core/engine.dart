@@ -2395,7 +2395,8 @@ extension EngineInternalMethods on Engine {
       final caps = await rtc.getRtpReceiverCapabilities('video');
       codecs = [...?caps.codecs?.where((c) => c.mimeType.toLowerCase() != _flexFecMimeType)];
     } catch (e) {
-      logger.warning('Failed to read the video receiver capabilities to exclude flexfec-03: $e');
+      const message = 'Failed to read the video receiver capabilities to exclude flexfec-03';
+      logger.warningWithDetails(message, '$message: $e');
       return;
     }
     if (codecs.isEmpty) return;
@@ -2403,7 +2404,8 @@ extension EngineInternalMethods on Engine {
       try {
         await receiver.setCodecPreferences(codecs);
       } catch (e) {
-        logger.warning('Failed to exclude flexfec-03 from a video receiver: $e');
+        const message = 'Failed to exclude flexfec-03 from a video receiver';
+        logger.warningWithDetails(message, '$message: $e');
       }
     }
   }
@@ -2418,7 +2420,8 @@ extension EngineInternalMethods on Engine {
         receivers.add(transceiver);
       }
     } catch (e) {
-      logger.warning('Failed to list the video receivers to exclude flexfec-03: $e');
+      const message = 'Failed to list the video receivers to exclude flexfec-03';
+      logger.warningWithDetails(message, '$message: $e');
     }
     return receivers;
   }
