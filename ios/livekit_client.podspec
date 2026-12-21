@@ -18,6 +18,9 @@ Pod::Spec.new do |s|
   s.resource_bundles    = { 'livekit_client_privacy' => ['livekit_client/Sources/livekit_client/Resources/PrivacyInfo.xcprivacy'] }
 
   s.dependency 'Flutter'
+  # CocoaPods trunk has been read-only since 2026-12-02, so 150.7871.09 is the
+  # last WebRTC-SDK release on it. With Swift Package Manager, WebRTC comes
+  # from flutter_webrtc's Package.swift instead.
   s.dependency 'WebRTC-SDK', '150.7871.09'
   s.dependency 'flutter_webrtc'
 end
