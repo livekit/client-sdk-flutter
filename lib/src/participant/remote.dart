@@ -126,6 +126,12 @@ class RemoteParticipant extends Participant<RemoteTrackPublication> {
         } else {
           throw UnexpectedStateException('Unknown track type');
         }
+        // Before the publication can be subscribed, so the first settings for its track carry it.
+        if (pub.kind == TrackType.VIDEO) {
+          if (room.initialFecProtection(trackInfo.sid) case final protection?) {
+            pub.applyDefaultFecProtection(protection);
+          }
+        }
         newPubs.add(pub);
         addTrackPublication(pub);
       } else {
