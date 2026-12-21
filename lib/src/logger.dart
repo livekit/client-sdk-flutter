@@ -14,6 +14,8 @@
 
 import 'package:logging/logging.dart';
 
+import 'support/sdk_logger.dart';
+
 enum LoggerLevel {
   kALL,
   kFINEST,
@@ -29,7 +31,7 @@ enum LoggerLevel {
 
 /// The SDK's logger. Its records also reach `Logger.root.onRecord`, which is
 /// where an app usually listens.
-final logger = Logger('livekit');
+final Logger logger = SdkLogger(Logger('livekit'));
 
 /// Silences the SDK's logger. Other loggers are not affected.
 ///

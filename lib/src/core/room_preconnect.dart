@@ -16,6 +16,7 @@ import 'dart:async';
 
 import '../logger.dart';
 import '../preconnect/pre_connect_audio_buffer.dart';
+import '../support/sdk_logger.dart';
 import 'room.dart';
 
 extension RoomPreConnect on Room {
@@ -61,7 +62,12 @@ extension RoomPreConnect on Room {
         try {
           await preConnectAudioBuffer.agentReadyFuture;
         } catch (error, stackTrace) {
-          logger.warning('[Preconnect] agent readiness wait failed: $error', error, stackTrace);
+          logger.warningWithDetails(
+            '[Preconnect] agent readiness wait failed',
+            '[Preconnect] agent readiness wait failed: $error',
+            error,
+            stackTrace,
+          );
         } finally {
           await preConnectAudioBuffer.reset();
         }
@@ -70,7 +76,7 @@ extension RoomPreConnect on Room {
     } catch (error) {
       await preConnectAudioBuffer.stopRecording(withError: error);
       await preConnectAudioBuffer.reset();
-      logger.warning('[Preconnect] operation failed with error: $error');
+      logger.warningWithDetails('[Preconnect] operation failed', '[Preconnect] operation failed with error: $error');
       rethrow;
     }
   }

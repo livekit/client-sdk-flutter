@@ -27,6 +27,7 @@ import '../logger.dart';
 import '../managers/event.dart';
 import '../stats/stats.dart';
 import '../support/disposable.dart';
+import '../support/sdk_logger.dart';
 import '../types/other.dart';
 
 /// Wrapper around a MediaStreamTrack with additional metadata.
@@ -152,7 +153,10 @@ abstract class Track extends DisposableChangeNotifier with EventsEmittable<Track
         mediaStreamTrack.enabled = true;
       }
     } catch (e) {
-      logger.warning('[$objectId] set rtc.mediaStreamTrack.enabled did throw $e');
+      logger.warningWithDetails(
+        'set rtc.mediaStreamTrack.enabled failed',
+        '[$objectId] set rtc.mediaStreamTrack.enabled did throw $e',
+      );
     }
   }
 
@@ -163,7 +167,10 @@ abstract class Track extends DisposableChangeNotifier with EventsEmittable<Track
         mediaStreamTrack.enabled = false;
       }
     } catch (e) {
-      logger.warning('[$objectId] set rtc.mediaStreamTrack.enabled did throw $e');
+      logger.warningWithDetails(
+        'set rtc.mediaStreamTrack.enabled failed',
+        '[$objectId] set rtc.mediaStreamTrack.enabled did throw $e',
+      );
     }
   }
 

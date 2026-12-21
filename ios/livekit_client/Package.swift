@@ -36,6 +36,10 @@ let package = Package(
                 .product(name: "FlutterFramework", package: "FlutterFramework"),
                 .product(name: "flutter-webrtc", package: "flutter_webrtc"),
                 .product(name: "WebRTC", package: "flutter_webrtc")
+            ],
+            resources: [
+                // What the SDK collects, for the app's privacy report (the same file for iOS and macOS).
+                .process("Resources/PrivacyInfo.xcprivacy")
             ]
         )
     ]

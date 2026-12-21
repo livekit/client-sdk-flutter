@@ -14,6 +14,62 @@
 
 import 'package:livekit_ffi/livekit_ffi.dart' as ffi;
 
+// The telemetry types and calls lib/src/telemetry/telemetry_io.dart uses, re-exported so it
+// reaches the core through this file only.
+export 'package:livekit_ffi/livekit_telemetry.dart'
+    show
+        AnswerSentSpanStep,
+        AppState,
+        AttemptSpanStep,
+        AttributeValue,
+        AudioOutput,
+        AudioRouteChangedDeviceEvent,
+        AudioRouteReason,
+        BoolAttributeValue,
+        CaptureDevice,
+        CaptureFailedDeviceEvent,
+        CaptureFailure,
+        ConnectSpanName,
+        DeviceState,
+        DisconnectReason,
+        DoubleAttributeValue,
+        EngineSpanStep,
+        ExportRequest,
+        ExportResponse,
+        IntAttributeValue,
+        JoinRecvSpanStep,
+        LogRecord,
+        LogSource,
+        MemoryPressure,
+        NetworkType,
+        OfferSentSpanStep,
+        PcConnectedSpanStep,
+        PcCreatedSpanStep,
+        PublishSpanName,
+        TelemetryReconnectReason,
+        ReconnectSpanName,
+        RejectedExportException,
+        RetryableExportException,
+        RoomConnectedSpanStep,
+        RoomIdentity,
+        RtcStat,
+        Sdk,
+        Severity,
+        SignalSpanStep,
+        SpanName,
+        SpanOutcome,
+        SpanStep,
+        SpanTrack,
+        StrAttributeValue,
+        TelemetryConfig,
+        TelemetryInstrument,
+        TelemetryResource,
+        ThermalState,
+        TrackKind,
+        TrackSource,
+        WsOpenSpanStep;
+export 'package:livekit_ffi/livekit_ffi.dart';
+
 /// Native implementation of [LiveKitFFI]. See `ffi.dart`.
 ///
 /// This is the only file in the SDK that may import the generated bindings:

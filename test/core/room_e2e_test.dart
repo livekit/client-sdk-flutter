@@ -26,6 +26,7 @@ import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/internal/events.dart';
 import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
 import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
+import 'package:livekit_client/src/support/sdk_logger.dart' show telemetryLogBodyKey;
 import '../mock/e2e_container.dart';
 import '../mock/test_data.dart';
 import '../mock/websocket_mock.dart';
@@ -209,6 +210,51 @@ void main() {
       expect(track.publishAttempts, 1);
       expect(participant.trackPublications.values.map((pub) => pub.track), [track]);
       expect(unpublished, isFalse);
+    });
+
+    test('a processor that throws on republish: the app log gets its text, telemetry only its type', () async {
+      final participant = room.localParticipant!;
+      final track = _ProcessedAudioTrack('local_audio_1');
+      final processor = _ThrowingProcessor('processor-private-text');
+      await track.setProcessor(processor);
+      participant.addTrackPublication(
+        LocalTrackPublication<LocalAudioTrack>(
+          participant: participant,
+          info: remoteAudioTrack.clone()..sid = 'sid_local_audio_1',
+          track: track,
+        ),
+      );
+
+      final failure = logger.onRecord.firstWhere((r) => r.message.startsWith('Failed to re-publish'));
+      container.engine.events.emit(const EngineRestartedEvent());
+      lk_rtc.AddTrackRequest? request;
+      for (var i = 0; i < 100 && request == null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        request = ws.sentData
+            .map(lk_rtc.SignalRequest.fromBuffer)
+            .where((r) => r.hasAddTrack())
+            .map((r) => r.addTrack)
+            .firstOrNull;
+      }
+      expect(request, isNotNull, reason: 'the SDK never sent an AddTrackRequest');
+      ws.onData(
+        lk_rtc.SignalResponse(
+          trackPublished: lk_rtc.TrackPublishedResponse(
+            cid: request!.cid,
+            track: lk_models.TrackInfo(sid: 'sid_local_audio_1', type: lk_models.TrackType.AUDIO),
+          ),
+        ).writeToBuffer(),
+      );
+      final record = await failure.timeout(const Duration(seconds: 2));
+
+      expect(processor.publishes, 1);
+      expect(record.level, Level.WARNING);
+      expect(record.message, contains('processor-private-text'));
+      expect(record.message, contains('sid_local_audio_1'));
+      expect(record.error, isA<StateError>());
+      expect(record.stackTrace, isNotNull);
+      expect(record.zone?[telemetryLogBodyKey], 'Failed to re-publish a track (microphone, StateError)');
+      expect(participant.trackPublications.values.map((pub) => pub.track), [track]);
     });
   });
 
@@ -537,6 +583,45 @@ class _OnPublishFailingAudioTrack extends LocalAudioTrack {
     await super.onPublish();
     throw StateError('processor failed');
   }
+}
+
+class _ProcessedAudioTrack extends LocalAudioTrack {
+  _ProcessedAudioTrack(String id)
+    : super(
+        TrackSource.microphone,
+        _FakeMediaStream('local_stream'),
+        _FakeMediaStreamTrack(id: id, kind: 'audio'),
+        const AudioCaptureOptions(),
+      );
+
+  @override
+  Future<void> startCapture() async {}
+}
+
+/// An app's audio processor whose [onPublish] throws an error with app text.
+class _ThrowingProcessor implements TrackProcessor<AudioProcessorOptions> {
+  _ThrowingProcessor(this.text);
+  final String text;
+  int publishes = 0;
+
+  @override
+  String get name => 'throwing';
+  @override
+  Future<void> init(AudioProcessorOptions options) async {}
+  @override
+  Future<void> restart(AudioProcessorOptions options) async {}
+  @override
+  Future<void> destroy() async {}
+  @override
+  Future<void> onPublish(Room room) async {
+    publishes++;
+    throw StateError(text);
+  }
+
+  @override
+  Future<void> onUnpublish() async {}
+  @override
+  rtc.MediaStreamTrack? get processedTrack => null;
 }
 
 class _FailingAudioTrack extends LocalAudioTrack {

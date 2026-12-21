@@ -17,6 +17,7 @@
 package io.livekit.plugin
 
 import android.content.Context
+import android.media.AudioDeviceInfo
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.os.Build
@@ -40,7 +41,10 @@ import com.twilio.audioswitch.LegacyAudioSwitch
  * [AudioSwitch] is not thread-safe, so every interaction with it runs on a
  * single dedicated [HandlerThread].
  */
-internal class LKAudioSwitchManager(private val context: Context) {
+internal class LKAudioSwitchManager(
+  private val context: Context,
+  private val onRouteChanged: (String) -> Unit,
+) {
   // AudioSwitch is not threadsafe, so confine all access to a single long-lived
   // thread. The AudioSwitch instance is recreated per active session, while
   // queued lifecycle work stays serialized on this thread.
@@ -49,6 +53,7 @@ internal class LKAudioSwitchManager(private val context: Context) {
 
   private var audioSwitch: AbstractAudioSwitch? = null
   private var isActive = false
+  private var stopRouteObserver: (() -> Unit)? = null
 
   // Configuration. Defaults mirror a communication/VoIP session and match the
   // AudioSwitchHandler defaults in the LiveKit Android SDK.
@@ -121,6 +126,9 @@ internal class LKAudioSwitchManager(private val context: Context) {
         switch.activate()
         applySpeakerRouting(switch, speakerRouting)
         isActive = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+          stopRouteObserver = observeCommunicationDevice()
+        }
       }
     }
   }
@@ -129,6 +137,8 @@ internal class LKAudioSwitchManager(private val context: Context) {
   @Synchronized
   fun stop() {
     handler.post {
+      stopRouteObserver?.invoke()
+      stopRouteObserver = null
       audioSwitch?.stop()
       audioSwitch = null
       isActive = false
@@ -139,6 +149,8 @@ internal class LKAudioSwitchManager(private val context: Context) {
   @Synchronized
   fun dispose() {
     handler.post {
+      stopRouteObserver?.invoke()
+      stopRouteObserver = null
       audioSwitch?.stop()
       audioSwitch = null
       isActive = false
@@ -182,6 +194,45 @@ internal class LKAudioSwitchManager(private val context: Context) {
     applyConfiguration(switch, sessionConfig)
     switch.start { _, _ -> }
     return switch
+  }
+
+  // The selected device in AudioSwitch may still be a preference. Report only changes
+  // confirmed by the OS during a communication session. Older APIs provide no such signal.
+  @android.annotation.TargetApi(Build.VERSION_CODES.S)
+  private fun observeCommunicationDevice(): (() -> Unit)? {
+    val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    var listening = true
+    return try {
+      var previous = manager.communicationDevice?.let { outputCategory(it) }
+      val listener = AudioManager.OnCommunicationDeviceChangedListener { device ->
+        val output = device?.let { outputCategory(it) }
+        if (listening && manager.mode == AudioManager.MODE_IN_COMMUNICATION &&
+          previous != null && output != null && previous != output) {
+          onRouteChanged(output)
+        }
+        previous = output
+      }
+      manager.addOnCommunicationDeviceChangedListener({ task -> handler.post(task) }, listener)
+      val stop: () -> Unit = {
+        listening = false
+        manager.removeOnCommunicationDeviceChangedListener(listener)
+      }
+      stop
+    } catch (_: SecurityException) {
+      null
+    }
+  }
+
+  @android.annotation.TargetApi(Build.VERSION_CODES.S)
+  private fun outputCategory(device: AudioDeviceInfo): String = when (device.type) {
+    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
+    AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "receiver"
+    AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "wiredHeadset"
+    AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+    AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER -> "bluetooth"
+    AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_ACCESSORY -> "usb"
+    AudioDeviceInfo.TYPE_HDMI -> "hdmi"
+    else -> "other"
   }
 
   private fun applyConfiguration(switch: AbstractAudioSwitch, sessionConfig: SessionConfig) {

@@ -24,7 +24,9 @@ import '../events.dart';
 import '../extensions.dart';
 import '../logger.dart';
 import '../managers/event.dart';
+import '../support/sdk_logger.dart';
 import '../utils.dart';
+import 'decrypt_failure_log.dart';
 import 'events.dart';
 import 'key_provider.dart';
 import 'options.dart';
@@ -265,7 +267,13 @@ class E2EEManager {
       );
       return decryptedData;
     } catch (e) {
-      logger.warning('handleEncryptedData error: $e');
+      // The native error text can name the participant: telemetry gets the error's type.
+      // For an engine decrypt the packet warning carries the bounded export. Direct calls export here.
+      if (reportDecryptFailure(e)) {
+        logger.warningForApp('handleEncryptedData error: $e');
+      } else {
+        logger.warningWithDetails('handleEncryptedData error (${e.runtimeType})', 'handleEncryptedData error: $e');
+      }
       return null;
     }
   }

@@ -19,6 +19,7 @@ import '../data_stream/stream_reader.dart';
 import '../logger.dart';
 import '../participant/local.dart';
 import '../proto/livekit_models.pb.dart' as lk_models;
+import '../support/sdk_logger.dart';
 import '../types/data_stream.dart';
 import '../types/other.dart';
 import '../types/rpc.dart';
@@ -91,7 +92,11 @@ class RpcServerManager {
       return;
     }
     if (versionStr != kRpcRequestVersionV2) {
-      logger.warning('v2 RPC request stream has unexpected version "$versionStr"; ignoring');
+      // The version comes from the remote participant: the app's log only.
+      logger.warningWithDetails(
+        'v2 RPC request stream has an unexpected version; ignoring',
+        'v2 RPC request stream has unexpected version "$versionStr"; ignoring',
+      );
       return;
     }
 
@@ -151,10 +156,12 @@ class RpcServerManager {
       if (error is RpcError) {
         responseError = error;
       } else {
-        logger.warning(
-          'Uncaught error returned by RPC handler for $method. Returning RpcError.applicationError instead. $error',
+        final detail = error.toString();
+        logger.warningWithDetails(
+          'Uncaught error returned by RPC handler',
+          'Uncaught error returned by RPC handler for $method. Returning RpcError.applicationError instead. $detail',
         );
-        responseError = RpcError(code: RpcError.applicationError, message: error.toString());
+        responseError = RpcError(code: RpcError.applicationError, message: detail);
       }
     }
 

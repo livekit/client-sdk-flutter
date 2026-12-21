@@ -25,6 +25,7 @@ import '../logger.dart';
 import '../managers/event.dart';
 import '../participant/remote.dart';
 import '../support/disposable.dart';
+import '../support/sdk_logger.dart';
 import '../token_source/jwt.dart';
 import '../token_source/token_source.dart';
 import '../types/other.dart';
@@ -234,7 +235,7 @@ class Session extends DisposableChangeNotifier {
         _agentTimeoutTimer = null;
       }
     } catch (error, stackTrace) {
-      logger.warning('Session.start() failed: $error', error, stackTrace);
+      logger.warningWithDetails('Session.start() failed', 'Session.start() failed: $error', error, stackTrace);
       _setError(SessionError.connection(error));
       _setConnectionState(ConnectionState.disconnected);
       _agent.disconnected();
@@ -271,7 +272,7 @@ class Session extends DisposableChangeNotifier {
       }
       return message;
     } catch (error, stackTrace) {
-      logger.warning('Session.sendText() failed: $error', error, stackTrace);
+      logger.warningWithDetails('Session.sendText() failed', 'Session.sendText() failed: $error', error, stackTrace);
       _setError(SessionError.sender(error));
       return null;
     }
@@ -316,7 +317,7 @@ class Session extends DisposableChangeNotifier {
           }
         },
         onError: (Object error, StackTrace stackTrace) {
-          logger.warning('Session receiver error: $error', error, stackTrace);
+          logger.warningWithDetails('Session receiver error', 'Session receiver error: $error', error, stackTrace);
           _setError(SessionError.receiver(error));
         },
       );

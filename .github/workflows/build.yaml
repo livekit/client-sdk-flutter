@@ -89,11 +89,23 @@ jobs:
   dart-test-check:
     name: Dart Test
     runs-on: ubuntu-latest
+    # The telemetry end-to-end test posts OTLP here and reads back what the collector wrote
+    # (test/telemetry/otelcol.yaml). On CI the story fails instead of skipping without it.
+    env:
+      LK_TELEMETRY_ENDPOINT: http://127.0.0.1:4319
 
     steps:
       - name: Clone repository
         uses: actions/checkout@v7
       - uses: ./.github/actions/setup-flutter
+      # Started once for both test steps below, which run one after the other.
+      - name: Start OTel Collector
+        run: |
+          curl -sSfL -o otelcol.tar.gz "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v0.162.0/otelcol-contrib_0.162.0_linux_amd64.tar.gz"
+          echo "fcc063749f730f8c21fe29f2d340ff174f5f1c5885bd3156fb6c985a3036fcc3  otelcol.tar.gz" | sha256sum -c -
+          tar -xzf otelcol.tar.gz otelcol-contrib
+          nohup ./otelcol-contrib --config test/telemetry/otelcol.yaml > "$RUNNER_TEMP/otelcol.log" 2>&1 &
+          timeout 30 bash -c 'until curl -s -o /dev/null http://127.0.0.1:4319; do sleep 1; done' || { cat "$RUNNER_TEMP/otelcol.log"; exit 1; }
       # The mock server speaks both signal paths. Each run pins the tests that do not choose a
       # mode to one of them, so both stay covered whichever one is the default.
       - name: Dart Test Check (two peer connections)

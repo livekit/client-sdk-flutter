@@ -34,6 +34,7 @@ import '../proto/livekit_rtc.pb.dart' as lk_rtc;
 import '../support/disposable.dart';
 import '../support/http_client.dart';
 import '../support/platform.dart';
+import '../support/sdk_logger.dart';
 import '../support/websocket.dart';
 import '../types/other.dart';
 import '../utils.dart' show Utils, UriExt;
@@ -550,7 +551,7 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
   }
 
   void _onSocketError(dynamic error) {
-    logger.warning('received websocket error $error');
+    logger.warningWithDetails('Signal socket error', 'received websocket error $error');
   }
 
   void _onSocketDispose() {
