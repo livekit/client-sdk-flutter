@@ -15,7 +15,7 @@
 import 'dart:async';
 import 'dart:collection';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, setEquals;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:fixnum/fixnum.dart';
@@ -79,32 +79,38 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
     return _requestId;
   }
 
+  final Connectivity? _connectivity;
   List<ConnectivityResult> _connectivityResult = [];
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
 
+  bool get _shouldTrackConnectivity => _connectivity != null || (!kIsWeb && !lkPlatformIsTest());
+  Connectivity get _effectiveConnectivity => _connectivity ?? Connectivity();
+
   Future<bool> networkIsAvailable() async {
     // Skip check for web or flutter test
-    if (kIsWeb || lkPlatformIsTest()) {
+    if (!_shouldTrackConnectivity) {
       return true;
     }
-    _connectivityResult = await Connectivity().checkConnectivity();
+    _connectivityResult = await _effectiveConnectivity.checkConnectivity();
     return _connectivityResult.isNotEmpty && !_connectivityResult.contains(ConnectivityResult.none);
   }
 
   @internal
-  SignalClient(WebSocketConnector wsConnector) : _wsConnector = wsConnector {
+  SignalClient(
+    WebSocketConnector wsConnector, {
+    @visibleForTesting Connectivity? connectivity,
+  }) : _wsConnector = wsConnector,
+       _connectivity = connectivity {
     events.listen((event) {
       logger.fine('[SignalEvent] $event');
     });
 
     onDispose(() async {
+      await _connectivitySubscription?.cancel();
+      _connectivitySubscription = null;
       await cleanUp();
       await events.cancelAll();
       await events.dispose();
-      if (!kIsWeb && !lkPlatformIsTest()) {
-        await _connectivitySubscription?.cancel();
-        _connectivitySubscription = null;
-      }
     });
   }
 
@@ -123,29 +129,26 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
     bool reconnect = false,
     lk_models.ReconnectReason? reconnectReason,
   }) async {
-    if (!kIsWeb && !lkPlatformIsTest()) {
-      _connectivityResult = await Connectivity().checkConnectivity();
-      await _connectivitySubscription?.cancel();
-      _connectivitySubscription = Connectivity().onConnectivityChanged.listen((List<ConnectivityResult> result) {
-        if (_connectivityResult != result) {
-          if (result.contains(ConnectivityResult.none)) {
-            logger.warning('lost connectivity');
-          } else {
-            logger.info('Connectivity changed, ${_connectivityResult} => ${result}');
+    if (_shouldTrackConnectivity && _connectivitySubscription == null) {
+      final connectivity = _effectiveConnectivity;
+      _connectivityResult = await connectivity.checkConnectivity();
+      if (!isDisposed) {
+        _connectivitySubscription ??= connectivity.onConnectivityChanged.listen((List<ConnectivityResult> result) {
+          if (!setEquals(_connectivityResult.toSet(), result.toSet())) {
+            if (result.isEmpty || result.contains(ConnectivityResult.none)) {
+              logger.warning('lost connectivity');
+            } else {
+              logger.info('Connectivity changed, ${_connectivityResult} => ${result}');
+            }
+            events.emit(
+              SignalConnectivityChangedEvent(
+                oldState: _connectivityResult,
+                state: result,
+              ),
+            );
+            _connectivityResult = result;
           }
-          events.emit(
-            SignalConnectivityChangedEvent(
-              oldState: _connectivityResult,
-              state: result,
-            ),
-          );
-          _connectivityResult = result;
-        }
-      });
-
-      if (_connectivityResult.contains(ConnectivityResult.none)) {
-        logger.warning('no internet connection');
-        throw ConnectException('no internet connection', reason: ConnectionErrorReason.InternalError, statusCode: 503);
+        });
       }
     }
 
