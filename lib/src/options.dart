@@ -329,7 +329,7 @@ class RoomOptions {
 
   /// Negotiate FlexFEC (`flexfec-03`) forward error correction for video in this room, `true` by default.
   ///
-  /// When enabled, published video tracks sent as a single stream add repair packets as set by
+  /// When enabled, published video tracks add repair packets as set by
   /// [VideoPublishOptions.fecProtection], adaptive by default, and every subscribed video track requests adaptive
   /// repair packets from the server until changed with [RemoteTrackPublication.setFecProtection]; the server only
   /// sends and accepts them when FlexFEC is enabled on it. Publishing FlexFEC also needs `enableFlexFec` in
@@ -441,6 +441,9 @@ class BackupVideoCodec {
   final String codec;
   // optional, when unset, it'll be computed based on dimensions and codec
   final VideoEncoding? encoding;
+
+  /// Whether the backup codec is sent with simulcast layers. Only used when
+  /// the primary publish options also enable simulcast.
   final bool simulcast;
   BackupVideoCodec copyWith({
     bool? enabled,
@@ -521,7 +524,8 @@ class VideoPublishOptions extends PublishOptions {
   /// `enableFlexFec` in [LiveKitClient.initialize], both enabled by default, and a server with upstream FlexFEC
   /// enabled. Change it for a published track with [LocalTrackPublication.setFecProtection].
   ///
-  /// A backup codec uses the same protection as the primary codec.
+  /// A backup codec uses the same protection as the primary codec. With simulcast, the repair packets protect only
+  /// the base layer.
   ///
   /// Supported on Android, iOS, macOS, Windows and Linux. It is ignored on the web.
   ///
@@ -529,7 +533,6 @@ class VideoPublishOptions extends PublishOptions {
   /// await room.localParticipant?.publishVideoTrack(
   ///   track,
   ///   publishOptions: const VideoPublishOptions(
-  ///     simulcast: false,
   ///     fecProtection: FecProtection.minimum(FecProtectionLevel.medium),
   ///   ),
   /// );

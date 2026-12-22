@@ -351,6 +351,26 @@ void main() {
       expect(protectionOf(sender.senderId), {'mode': 'minimum', 'protectionFactor': 0.15});
     });
 
+    test('sends a default backup codec of a single-stream track as a single stream with FlexFEC', () async {
+      // The default backup has simulcast on. It follows the primary track, so
+      // with simulcast off it is one encoding and keeps flexfec-03.
+      final pub = await participant().publishVideoTrack(
+        _videoTrack(),
+        publishOptions: const VideoPublishOptions(
+          videoCodec: 'vp9',
+          simulcast: false,
+          fecProtection: FecProtection.fixed(FecProtectionLevel.medium),
+        ),
+      );
+
+      await participant().publishAdditionalCodecForPublication(pub, 'vp8');
+      final backupSender = pub.track!.simulcastCodecs['vp8']!.sender!;
+
+      expect(backupSender.parameters.encodings!.length, 1, reason: 'the backup should be a single stream');
+      expect(protectionOf(backupSender.senderId), {'mode': 'fixed', 'protectionFactor': 0.25});
+      expect(transceiverOf(backupSender).codecPreferences, contains(_flexFec));
+    });
+
     test('applies the protection to a backup codec sender', () async {
       final pub = await participant().publishVideoTrack(
         _videoTrack(),
@@ -370,8 +390,8 @@ void main() {
     });
 
     test('keeps FlexFEC for a simulcast backup codec sender', () async {
-      // An SVC primary keeps simulcast on with a single encoding, so the
-      // backup is sent with simulcast layers.
+      // A simulcast backup keeps flexfec-03 too: the stripping only applies to
+      // rooms without enableFlexFec.
       final pub = await participant().publishVideoTrack(
         _videoTrack(),
         publishOptions: const VideoPublishOptions(

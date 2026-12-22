@@ -61,8 +61,7 @@ class LocalTrackPublication<T extends LocalTrack> extends TrackPublication<T> {
   /// Changes the FlexFEC protection this published video track sends, without renegotiation.
   ///
   /// The protection is kept in the track's publish options, so a republish after a full reconnect uses it. It has
-  /// no effect on the web. In a room without
-  /// [RoomOptions.enableFlexFec] this logs a warning and does nothing.
+  /// no effect on the web. In a room without [RoomOptions.enableFlexFec] this logs a warning and does nothing.
   ///
   /// Throws an [UnsupportedError] for a non-video track.
   Future<void> setFecProtection(FecProtection protection) async {
