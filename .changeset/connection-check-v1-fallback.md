@@ -2,4 +2,4 @@
 livekit_client: patch
 ---
 
-Fall back to two peer connections in the connection check's WebSocket and TURN checks when the server does not support a single peer connection.
+Run the connection check's WebSocket and TURN checks on the /rtc signal path, so they pass on servers that do not support a single peer connection.

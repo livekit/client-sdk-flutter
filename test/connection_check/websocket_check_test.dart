@@ -73,61 +73,31 @@ void main() {
       await check.dispose();
     });
 
-    group('on a server without the single peer connection path', () {
-      late MockWebSocketConnector connector;
-      late WebSocketCheck check;
+    test('joins on /rtc when single peer connection is on', () async {
       final validatePaths = <String>[];
-
-      setUp(() {
-        validatePaths.clear();
-        connector = MockWebSocketConnector()
-          ..connectError = WebSocketException('Failed to connect')
-          ..connectErrorOnce = true;
-        check = WebSocketCheck(
-          exampleUri,
-          token,
-          options: CheckerOptions(connectOptions: const ConnectOptions(singlePeerConnection: true)),
-        );
-        check.wsConnector = connector.connect;
+      sdkHttpClientFactoryForTesting = (_) => MockClient((request) async {
+        validatePaths.add(request.url.path);
+        return http.Response('', 404);
       });
+      final connector = MockWebSocketConnector();
+      final check = WebSocketCheck(
+        exampleUri,
+        token,
+        options: CheckerOptions(connectOptions: const ConnectOptions(singlePeerConnection: true)),
+      );
+      check.wsConnector = connector.connect;
 
-      tearDown(() => check.dispose());
-
-      void answerValidate(int statusCode) {
-        sdkHttpClientFactoryForTesting = (_) => MockClient((request) async {
-          validatePaths.add(request.url.path);
-          return http.Response('', statusCode);
-        });
+      final resultFuture = check.run();
+      while (connector.handlers == null) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
       }
+      connector.onData(joinResponse.writeToBuffer());
 
-      test('connects on /rtc when /rtc/v1 is not found', () async {
-        answerValidate(404);
-
-        final resultFuture = check.run();
-        while (connector.handlers == null) {
-          await Future<void>.delayed(const Duration(milliseconds: 10));
-        }
-        connector.onData(joinResponse.writeToBuffer());
-
-        final info = await resultFuture;
-        expect(info.status, CheckStatus.success);
-        expect(validatePaths, ['/rtc/v1/validate']);
-        expect(connector.uri?.path, '/rtc');
-        expect(
-          info.logs.map((log) => log.message),
-          contains(contains('Server does not support a single peer connection')),
-        );
-      });
-
-      test('does not retry when /rtc/v1 rejects the token', () async {
-        answerValidate(401);
-
-        final info = await check.run();
-        expect(info.status, CheckStatus.failed);
-        expect(validatePaths, ['/rtc/v1/validate']);
-        expect(connector.uri?.path, '/rtc/v1');
-        expect(connector.sockets, isEmpty);
-      });
+      final info = await resultFuture;
+      expect(info.status, CheckStatus.success);
+      expect(connector.uri?.path, '/rtc');
+      expect(validatePaths, isEmpty);
+      await check.dispose();
     });
   });
 }
