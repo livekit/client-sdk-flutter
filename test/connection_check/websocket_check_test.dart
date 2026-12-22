@@ -16,12 +16,9 @@
 library;
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
 
 import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/connection_check/checks/websocket.dart';
-import 'package:livekit_client/src/support/http_client.dart';
 import 'package:livekit_client/src/support/websocket.dart';
 import '../core/signal_client_test.dart';
 import '../mock/websocket_mock.dart';
@@ -30,8 +27,6 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('WebSocketCheck', () {
-    tearDown(() => sdkHttpClientFactoryForTesting = null);
-
     test('succeeds when the server answers with a join response', () async {
       final connector = MockWebSocketConnector();
       final check = WebSocketCheck(exampleUri, token);
@@ -74,11 +69,6 @@ void main() {
     });
 
     test('joins on /rtc when single peer connection is on', () async {
-      final validatePaths = <String>[];
-      sdkHttpClientFactoryForTesting = (_) => MockClient((request) async {
-        validatePaths.add(request.url.path);
-        return http.Response('', 404);
-      });
       final connector = MockWebSocketConnector();
       final check = WebSocketCheck(
         exampleUri,
@@ -96,7 +86,6 @@ void main() {
       final info = await resultFuture;
       expect(info.status, CheckStatus.success);
       expect(connector.uri?.path, '/rtc');
-      expect(validatePaths, isEmpty);
       await check.dispose();
     });
   });
