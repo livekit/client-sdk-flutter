@@ -219,9 +219,12 @@ class ConnectOptions {
 
   final Timeouts timeouts;
 
-  /// When true, will attempt to connect via single peer connection mode.
-  /// Automatically falls back to dual peer connection mode if the server
-  /// does not support the v1 signal path (HTTP 404).
+  /// Publishes and subscribes over a single peer connection, on the v1 signal
+  /// path. Defaults to true.
+  ///
+  /// Falls back to two peer connections when the server does not have the v1
+  /// signal path (HTTP 404), and keeps that for the reconnects of the session.
+  /// Set to false to always connect with two peer connections.
   final bool singlePeerConnection;
 
   /// Tuning for incoming data streams.
@@ -233,7 +236,7 @@ class ConnectOptions {
     this.protocolVersion = ProtocolVersion.v16,
     this.clientProtocolVersion = ClientProtocolVersion.current,
     this.timeouts = Timeouts.defaultTimeouts,
-    this.singlePeerConnection = false,
+    this.singlePeerConnection = true,
     this.dataStream = const DataStreamOptions(),
   });
 
