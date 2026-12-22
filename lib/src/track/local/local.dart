@@ -164,6 +164,11 @@ abstract class LocalTrack extends Track {
   /// Options used for this track
   abstract LocalTrackOptions currentOptions;
 
+  /// Set while the track is published through a [RoomBackend], which owns the
+  /// sender. Hands it the new media track after a restart.
+  @internal
+  Future<void> Function(rtc.MediaStreamTrack track)? backendReplaceTrack;
+
   bool _published = false;
   bool get isPublished => _published;
 
@@ -316,7 +321,8 @@ abstract class LocalTrack extends Track {
   Future<void> restartTrack([
     LocalTrackOptions? options,
   ]) async {
-    if (sender == null) throw TrackCreateException('could not restart track');
+    final backendReplaceTrack = this.backendReplaceTrack;
+    if (sender == null && backendReplaceTrack == null) throw TrackCreateException('could not restart track');
     if (options != null && currentOptions.runtimeType != options.runtimeType) {
       throw Exception('options must be a ${currentOptions.runtimeType}');
     }
@@ -353,6 +359,7 @@ abstract class LocalTrack extends Track {
     // replace track on sender
     try {
       await sender?.replaceTrack(mediaStreamTrack);
+      await backendReplaceTrack?.call(mediaStreamTrack);
       if (this is LocalVideoTrack) {
         final videoTrack = this as LocalVideoTrack;
         await videoTrack.replaceTrackForMultiCodecSimulcast(mediaStreamTrack);

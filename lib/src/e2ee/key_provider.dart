@@ -15,7 +15,10 @@
 import 'dart:math' show min;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
+
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
+import 'package:meta/meta.dart';
 
 import '../logger.dart';
 
@@ -50,6 +53,18 @@ abstract class KeyProvider {
   rtc.KeyProvider get keyProvider;
 }
 
+/// Where a [BaseKeyProvider] without a native key provider sends its keys.
+/// On web that is the livekit-client key provider of the connected room.
+@internal
+abstract interface class KeyProviderBackend {
+  /// Sets [key] at [keyIndex], for [participantId] or as the shared key when
+  /// it is null, and makes [keyIndex] the current index.
+  Future<void> setKey(Uint8List key, {String? participantId, required int keyIndex});
+
+  /// Ratchets the key at [keyIndex] and returns the new key.
+  Future<Uint8List> ratchetKey({String? participantId, required int keyIndex});
+}
+
 class BaseKeyProvider implements KeyProvider {
   final Map<String, int> _latestSetIndex = {};
   int _latestSharedIndex = 0;
@@ -64,13 +79,54 @@ class BaseKeyProvider implements KeyProvider {
 
   Uint8List? _sharedKey;
   final rtc.KeyProviderOptions options;
-  final rtc.KeyProvider _keyProvider;
+
+  /// Null when the keys go to a [KeyProviderBackend] instead.
+  final rtc.KeyProvider? _keyProvider;
+
+  /// The room's key provider while a room without a native key provider is
+  /// connected.
+  KeyProviderBackend? _backend;
+
+  /// Not available on web, where E2EE runs in livekit-client.
   @override
-  rtc.KeyProvider get keyProvider => _keyProvider;
+  rtc.KeyProvider get keyProvider =>
+      _keyProvider ?? (throw UnsupportedError('There is no native key provider on web, E2EE runs in livekit-client'));
 
   Uint8List? get sharedKey => _sharedKey;
 
-  BaseKeyProvider(this._keyProvider, this.options);
+  BaseKeyProvider(rtc.KeyProvider keyProvider, this.options) : _keyProvider = keyProvider;
+
+  /// A key provider that keeps its keys in Dart and hands them to the
+  /// [KeyProviderBackend] of the connected room.
+  @internal
+  BaseKeyProvider.forBackend(this.options) : _keyProvider = null;
+
+  /// Hands every key set so far to [backend], and later keys as they are set.
+  @internal
+  Future<void> attachBackend(KeyProviderBackend backend) async {
+    _backend = backend;
+    if (options.sharedKey) {
+      if (_sharedKey case final key?) await backend.setKey(key, keyIndex: _latestSharedIndex);
+      return;
+    }
+    for (final MapEntry(key: participantId, value: keys) in _keys.entries) {
+      // The current index goes last, a key set at an index becomes current.
+      final latest = _latestSetIndex[participantId];
+      final indexes = keys.keys.where((index) => _ringIndex(index) != latest).toList()
+        ..addAll(keys.keys.where((index) => _ringIndex(index) == latest));
+      for (final index in indexes) {
+        await backend.setKey(keys[index]!, participantId: participantId, keyIndex: index);
+      }
+    }
+  }
+
+  @internal
+  void detachBackend(KeyProviderBackend backend) {
+    if (identical(_backend, backend)) _backend = null;
+  }
+
+  KeyProviderBackend _requireBackend() =>
+      _backend ?? (throw StateError('Keys can only be ratcheted while the room is connected on web'));
 
   static Future<BaseKeyProvider> create({
     bool sharedKey = true,
@@ -90,6 +146,9 @@ class BaseKeyProvider implements KeyProvider {
       keyRingSize: keyRingSize ?? defaultKeyRingSize,
       discardFrameWhenCryptorNotReady: discardFrameWhenCryptorNotReady ?? defaultDiscardFrameWhenCryptorNotReady,
     );
+    // On web the room runs E2EE in livekit-client, which gets the keys when
+    // the room connects.
+    if (kIsWeb) return BaseKeyProvider.forBackend(options);
     final keyProvider = await rtc.frameCryptorFactory.createDefaultKeyProvider(options);
     return BaseKeyProvider(keyProvider, options);
   }
@@ -99,7 +158,10 @@ class BaseKeyProvider implements KeyProvider {
     _sharedKey = Uint8List.fromList(key.codeUnits);
     final index = keyIndex ?? 0;
     _latestSharedIndex = _ringIndex(index) ?? _latestSharedIndex;
-    return _keyProvider.setSharedKey(key: _sharedKey!, index: index);
+    if (_keyProvider case final keyProvider?) {
+      return keyProvider.setSharedKey(key: _sharedKey!, index: index);
+    }
+    await _backend?.setKey(_sharedKey!, keyIndex: index);
   }
 
   /// The key ring slot a key set at [keyIndex] lands in, or null when the
@@ -122,7 +184,10 @@ class BaseKeyProvider implements KeyProvider {
     if (_sharedKey == null) {
       throw Exception('shared key not set');
     }
-    _sharedKey = await _keyProvider.ratchetSharedKey(index: keyIndex ?? 0);
+    _sharedKey = switch (_keyProvider) {
+      final keyProvider? => await keyProvider.ratchetSharedKey(index: keyIndex ?? 0),
+      null => await _requireBackend().ratchetKey(keyIndex: keyIndex ?? 0),
+    };
     return _sharedKey!;
   }
 
@@ -131,16 +196,31 @@ class BaseKeyProvider implements KeyProvider {
     if (_sharedKey == null) {
       throw Exception('shared key not set');
     }
-    return _keyProvider.exportSharedKey(index: keyIndex ?? 0);
+    if (_keyProvider case final keyProvider?) {
+      return keyProvider.exportSharedKey(index: keyIndex ?? 0);
+    }
+    // Without a native key provider Dart keeps only the latest shared key.
+    return _sharedKey!;
   }
 
   @override
-  Future<Uint8List> ratchetKey(String participantId, int? keyIndex) =>
-      _keyProvider.ratchetKey(participantId: participantId, index: keyIndex ?? 0);
+  Future<Uint8List> ratchetKey(String participantId, int? keyIndex) async {
+    if (_keyProvider case final keyProvider?) {
+      return keyProvider.ratchetKey(participantId: participantId, index: keyIndex ?? 0);
+    }
+    final key = await _requireBackend().ratchetKey(participantId: participantId, keyIndex: keyIndex ?? 0);
+    (_keys[participantId] ??= {})[keyIndex ?? 0] = key;
+    return key;
+  }
 
   @override
-  Future<Uint8List> exportKey(String participantId, int? keyIndex) =>
-      _keyProvider.exportKey(participantId: participantId, index: keyIndex ?? 0);
+  Future<Uint8List> exportKey(String participantId, int? keyIndex) async {
+    if (_keyProvider case final keyProvider?) {
+      return keyProvider.exportKey(participantId: participantId, index: keyIndex ?? 0);
+    }
+    return _keys[participantId]?[keyIndex ?? 0] ??
+        (throw StateError('No key at index ${keyIndex ?? 0} for $participantId'));
+  }
 
   @override
   Future<void> setKey(String key, {String? participantId, int? keyIndex}) async {
@@ -170,15 +250,21 @@ class BaseKeyProvider implements KeyProvider {
     if (index != null) {
       _latestSetIndex[keyInfo.participantId] = index;
     }
-    await _keyProvider.setKey(
-      participantId: keyInfo.participantId,
-      index: keyInfo.keyIndex,
-      key: keyInfo.key,
-    );
+    if (_keyProvider case final keyProvider?) {
+      await keyProvider.setKey(
+        participantId: keyInfo.participantId,
+        index: keyInfo.keyIndex,
+        key: keyInfo.key,
+      );
+      return;
+    }
+    await _backend?.setKey(keyInfo.key, participantId: keyInfo.participantId, keyIndex: keyInfo.keyIndex);
   }
 
   @override
   Future<void> setSifTrailer(Uint8List trailer) async {
-    return _keyProvider.setSifTrailer(trailer: trailer);
+    // Without a native key provider the room applies the server's trailer
+    // itself.
+    await _keyProvider?.setSifTrailer(trailer: trailer);
   }
 }

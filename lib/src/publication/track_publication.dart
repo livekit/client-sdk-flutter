@@ -12,9 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import 'dart:async';
+
 import 'package:meta/meta.dart';
 
 import '../../livekit_client.dart';
+import '../core/backend/room_backend.dart';
 import '../core/signal_client.dart';
 import '../extensions.dart';
 import '../internal/events.dart';
@@ -121,19 +124,40 @@ abstract class TrackPublication<T extends Track> extends Disposable {
     return true;
   }
 
+  EventsListener<TrackEvent>? _trackListener;
+
   void _attachTrackListener(T track) {
     // listen for Track's muted events
-    final listener = track.createListener()
+    final listener = _trackListener = track.createListener()
       ..on<InternalTrackMuteUpdatedEvent>((event) => _onTrackMuteUpdatedEvent(event));
-    // dispose listener when the track is disposed
-    track.onDispose(() => listener.dispose());
+    // dispose listener when the track is disposed, unless it was detached
+    track.onDispose(() async {
+      if (!listener.isDisposed) await listener.dispose();
+    });
+  }
+
+  /// Stops following the track's mute updates, for a publication that another
+  /// publication of the same track replaced.
+  @internal
+  Future<void> detachTrackListener() async {
+    await _trackListener?.dispose();
+    _trackListener = null;
   }
 
   void _onTrackMuteUpdatedEvent(InternalTrackMuteUpdatedEvent event) {
     // send signal to server (if mute initiated by local user)
     if (event.shouldSendSignal) {
       logger.fine('${this} Sending mute signal... sid:${sid}, muted:${event.muted}');
-      participant.room.engine.signalClient.sendMuteTrack(sid, event.muted);
+      final backend = participant.room.backend;
+      if (backend != null) {
+        unawaited(
+          backend.setTrackMuted(TrackSid(sid), event.muted).catchError((Object e) {
+            logger.warning('${this} backend setTrackMuted() did throw $e');
+          }),
+        );
+      } else {
+        participant.room.engine.signalClient.sendMuteTrack(sid, event.muted);
+      }
     }
     _metadataMuted = event.muted;
     // emit events

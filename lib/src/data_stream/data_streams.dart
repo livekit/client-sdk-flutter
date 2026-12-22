@@ -24,14 +24,13 @@ import 'stream_writer.dart';
 /// Owns the data-stream subsystem for one [Room]: the topic→handler registry, the send path, and
 /// the routing of inbound packets to open readers.
 ///
-/// Two implementations sit behind this interface, chosen by conditional import:
+/// The implementation depends on the platform:
 ///
 /// - **native** ([createDataStreams] in `data_streams_native.dart`) delegates to the Rust core in
 ///   `package:livekit_ffi`, which implements data streams v2 — single-packet inline sends,
 ///   deflate-raw compression, and MTU-bounded headers.
-/// - **web** (`data_streams_web.dart`) keeps the original Dart implementation. There is no way to
-///   load a cdylib in a browser, so web stays on the v1 wire format. That interoperates: a v2
-///   sender sees web's pre-v2 `clientProtocol` and falls back to uncompressed multi-packet.
+/// - **web** has no implementation here. Web rooms run on livekit-client, and its backend hands
+///   [Room] its own data streams (`backend/js/js_data_streams.dart`).
 ///
 /// A [Room] owns exactly one of these for its whole lifetime, created eagerly in the constructor.
 /// It outlives connect/disconnect because handler registrations must survive a reconnect and be

@@ -130,6 +130,13 @@ class E2EEManager {
     }
   }
 
+  /// For a room whose backend encrypts. The manager then attaches no frame
+  /// cryptors and passes [setEnabled] to the backend.
+  @internal
+  void useBackend(Room room) {
+    _room = room;
+  }
+
   BaseKeyProvider get keyProvider => _keyProvider;
 
   Future<void> ratchetKey({String? participantId, int? keyIndex}) async {
@@ -195,6 +202,10 @@ class E2EEManager {
   /// without encryption/decryption
   Future<void> setEnabled(bool enabled) async {
     _enabled = enabled;
+    if (_room?.backend case final backend?) {
+      await backend.setE2EEEnabled(enabled);
+      return;
+    }
     for (var frameCryptor in _frameCryptors.entries.toList()) {
       await frameCryptor.value.setEnabled(enabled);
     }
