@@ -1,5 +1,29 @@
 # CHANGELOG
 
+## 2.16.0
+
+### Minor Changes
+
+- Emit `ParticipantPermissionsUpdatedEvent` for remote participants, and only when the permissions actually change - [#1338](https://github.com/livekit/client-sdk-flutter/pull/1338) ([@Ghon4](https://github.com/Ghon4))
+- Add `RoomOptions.enableFlexFec`, enabled by default, which makes every subscribed video track request adaptive FlexFEC protection and keeps the protection requested for each track across full reconnects; when disabled, subscribed video does not negotiate `flexfec-03` and `RemoteTrackPublication.setFecProtection` is ignored. - [#1334](https://github.com/livekit/client-sdk-flutter/pull/1334) ([@cloudwebrtc](https://github.com/cloudwebrtc))
+- Add `LocalTrackPublication.setFecProtection` to change the FlexFEC protection of a published video track without renegotiation, kept when the track is republished after a full reconnect, and stop offering `flexfec-03` from published video tracks when `RoomOptions.enableFlexFec` is disabled. - [#1363](https://github.com/livekit/client-sdk-flutter/pull/1363) ([@cloudwebrtc](https://github.com/cloudwebrtc))
+- Add `enableFlexFec` to `LiveKitClient.initialize` and `VideoPublishOptions.fecProtection` to send FlexFEC for published video tracks, with the same modes and levels as subscriber FEC protection; both default to enabled (adaptive protection) and follow `RoomOptions.enableFlexFec`. - [#1363](https://github.com/livekit/client-sdk-flutter/pull/1363) ([@cloudwebrtc](https://github.com/cloudwebrtc))
+- Connect over a single peer connection by default, falling back to two peer connections on servers without the v1 signal path - [#1371](https://github.com/livekit/client-sdk-flutter/pull/1371) ([@hiroshihorie](https://github.com/hiroshihorie))
+- Add `RemoteTrackPublication.setFecProtection` to request FlexFEC repair packets from the server for a subscribed video track, and update the protocol to v1.55.0. - [#1334](https://github.com/livekit/client-sdk-flutter/pull/1334) ([@cloudwebrtc](https://github.com/cloudwebrtc))
+
+### Patch Changes
+
+- Apply the preferred codec order to backup video codec transceivers, which asked for the capabilities of an unknown media kind and never got it. - [#1356](https://github.com/livekit/client-sdk-flutter/pull/1356) ([@hiroshihorie](https://github.com/hiroshihorie))
+- `BackupVideoCodec.simulcast` now only applies when the primary track uses simulcast, so the backup codec of a track published without simulcast is sent as a single stream. A single-stream backup without an `encoding` now gets bitrate and frame rate limits based on its captured dimensions, and `BackupVideoCodec.encoding` also applies to screen shares. - [#1363](https://github.com/livekit/client-sdk-flutter/pull/1363) ([@cloudwebrtc](https://github.com/cloudwebrtc))
+- Apply video codec preferences before any offer can include the new transceiver, so a publish that races another negotiation keeps its preferred codec. - [#1356](https://github.com/livekit/client-sdk-flutter/pull/1356) ([@hiroshihorie](https://github.com/hiroshihorie))
+- Run the connection check's WebSocket and TURN checks on the /rtc signal path, so they pass on servers that do not support a single peer connection. - [#1380](https://github.com/livekit/client-sdk-flutter/pull/1380) ([@hiroshihorie](https://github.com/hiroshihorie))
+- Update flutter_webrtc to 1.8.0 and the Android WebRTC SDK to 150.7871.10, which stops an Android crash when a remote track arrives while the app reads the peer connection's transceivers - [#1370](https://github.com/livekit/client-sdk-flutter/pull/1370) ([@hiroshihorie](https://github.com/hiroshihorie))
+- Fix the crash on 32-bit Android (armeabi-v7a) as soon as a Room is created, by updating livekit_ffi to 0.19.0 - [#1376](https://github.com/livekit/client-sdk-flutter/pull/1376) ([@hiroshihorie](https://github.com/hiroshihorie))
+- On native platforms, for an eligible `wss` server, `connect` sends the signal upgrade over the connection that `prepareConnection` opened, without a new TCP and TLS handshake - [#1359](https://github.com/livekit/client-sdk-flutter/pull/1359) ([@pblazej](https://github.com/pblazej))
+- Stop `connect` from using a prepared connection that has outlived its 30 seconds while the device slept - [#1362](https://github.com/livekit/client-sdk-flutter/pull/1362) ([@hiroshihorie](https://github.com/hiroshihorie))
+- Bump proto to v1.56.0 - [#1364](https://github.com/livekit/client-sdk-flutter/pull/1364) ([@hiroshihorie](https://github.com/hiroshihorie))
+- Keep the access token out of the error of a failed connect on web, where the validate request or a WebSocket URL the browser rejected repeated it in SDK logs and in the exception thrown to the app - [#1343](https://github.com/livekit/client-sdk-flutter/pull/1343) ([@hiroshihorie](https://github.com/hiroshihorie))
+
 ## 2.15.0
 
 ### Minor Changes
