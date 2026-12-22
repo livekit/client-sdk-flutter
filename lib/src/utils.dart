@@ -665,14 +665,31 @@ class Utils {
     LocalVideoTrack track,
     BackupVideoCodec backupOpts,
   ) {
+    final isScreenShare = track.source == TrackSource.screenShareVideo;
+    final dimensions = track.currentOptions.params.dimensions;
+
+    var encoding = backupOpts.encoding;
+    if (encoding == null && !backupOpts.simulcast) {
+      // computeVideoEncodings leaves a single stream without an encoding
+      // uncapped, but the backup promises one based on dimensions and codec.
+      encoding = _findAppropriateEncoding(
+        isScreenShare: isScreenShare,
+        dimensions: dimensions,
+        presets: _presetsForDimensions(isScreenShare: isScreenShare, dimensions: dimensions),
+        codec: backupOpts.codec.toLowerCase(),
+      );
+    }
+
     final opts = VideoPublishOptions(
       videoCodec: backupOpts.codec,
-      videoEncoding: backupOpts.encoding,
+      videoEncoding: encoding,
+      // computeVideoEncodings reads this one for a screen share
+      screenShareEncoding: encoding,
       simulcast: backupOpts.simulcast,
     );
     final encodings = computeVideoEncodings(
-      isScreenShare: track.source == TrackSource.screenShareVideo,
-      dimensions: track.currentOptions.params.dimensions,
+      isScreenShare: isScreenShare,
+      dimensions: dimensions,
       options: opts,
     );
     return encodings;

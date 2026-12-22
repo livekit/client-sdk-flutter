@@ -367,6 +367,9 @@ void main() {
       final backupSender = pub.track!.simulcastCodecs['vp8']!.sender!;
 
       expect(backupSender.parameters.encodings!.length, 1, reason: 'the backup should be a single stream');
+      final expected = VideoParametersPresets.h720_169.encoding!;
+      expect(backupSender.parameters.encodings!.single.maxBitrate, expected.maxBitrate);
+      expect(backupSender.parameters.encodings!.single.maxFramerate, expected.maxFramerate);
       expect(protectionOf(backupSender.senderId), {'mode': 'fixed', 'protectionFactor': 0.25});
       expect(transceiverOf(backupSender).codecPreferences, contains(_flexFec));
     });
