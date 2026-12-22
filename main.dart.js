@@ -32701,7 +32701,7 @@ if(d&&a2!=null)l.m(0,"sid",a2)
 l.m(0,"protocol",A.bdY(b.c))
 l.m(0,"client_protocol",B.f.j(b.d.c))
 l.m(0,"sdk","flutter")
-l.m(0,"version","2.15.0")
+l.m(0,"version","2.16.0")
 l.m(0,"network",m)
 if(o!=null){i=A.u(i,i)
 k=o.a
@@ -32734,7 +32734,7 @@ case 4:o=a5
 if(o==null)o=A.baB(null,null,null)
 g=o.a
 g.bN(1,B.ri)
-g.b_(1,"2.15.0")
+g.b_(1,"2.16.0")
 n=A.j1(A.bdY(b.c),null)
 o.K6(2,n==null?0:n)
 o.K6(11,b.d.c)
@@ -116336,7 +116336,7 @@ A.a5L.prototype={
 L(a){var s,r,q,p=null,o=A.W(a).ok.c
 o=A.bx("Flutter SDK example",p,p,p,p,o==null?p:o.aJ_(B.dZ,0),p,p)
 s=A.W(a).ok.w
-s=A.bx("SDK Version 2.15.0",p,p,p,p,s==null?p:s.bJ(B.cq),p,p)
+s=A.bx("SDK Version 2.16.0",p,p,p,p,s==null?p:s.bJ(B.cq),p,p)
 r=A.bkL()
 q=A.W(a).ok.x
 return A.dG(A.b([new A.a2X(210,new A.Of("images/logo-dark.svg",p,p,p,p),p,p),B.ki,o,B.dD,s,B.oZ,A.bx(r,p,p,p,p,q==null?p:q.bJ(B.cq),p,p)],t.p),B.b4,B.D,B.at)}}
