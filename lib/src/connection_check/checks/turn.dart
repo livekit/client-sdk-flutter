@@ -67,14 +67,10 @@ class TURNCheck extends Checker {
       await room.connect(
         url,
         token,
-        connectOptions: ConnectOptions(
-          autoSubscribe: baseOptions.autoSubscribe,
+        connectOptions: baseOptions.copyWith(
           rtcConfiguration: baseOptions.rtcConfiguration.copyWith(
             iceTransportPolicy: RTCIceTransportPolicy.relay,
           ),
-          protocolVersion: baseOptions.protocolVersion,
-          clientProtocolVersion: baseOptions.clientProtocolVersion,
-          timeouts: baseOptions.timeouts,
         ),
       );
     } else {

@@ -305,14 +305,18 @@ abstract class Checker extends Disposable with EventsEmittable<CheckerEvent> {
           joinCompleter.complete(event.response);
         }
       });
+      final signalOptions = connectOptions ?? const ConnectOptions();
+      // Always on /rtc, which every server serves and which answers with the same server info
+      // and ICE servers as /rtc/v1. Servers without the single peer connection path would fail
+      // a join on /rtc/v1 even though rooms connect by falling back.
       await signalClient.connect(
         url,
         token,
-        connectOptions: connectOptions ?? const ConnectOptions(),
+        connectOptions: signalOptions.copyWith(singlePeerConnection: false),
         roomOptions: options.roomOptions ?? const RoomOptions(),
       );
       return await joinCompleter.future.timeout(
-        (connectOptions ?? const ConnectOptions()).timeouts.connection,
+        signalOptions.timeouts.connection,
         onTimeout: () => throw const CheckException('Did not receive a join response'),
       );
     } finally {
