@@ -381,15 +381,6 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     Future<lk_models.TrackInfo> negotiate(VideoPublishOptions options) async {
       track.transceiver = await room.engine.createTransceiverRTCRtpSender(track, options, encodings);
 
-      track.codec = options.videoCodec;
-      if (lkBrowser() != BrowserType.firefox) {
-        await room.engine.setPreferredCodec(
-          track.transceiver!,
-          'video',
-          options.videoCodec,
-        );
-      }
-
       await track.setDegradationPreference(
         options.degradationPreference ?? getDefaultDegradationPreference(track.source),
       );
@@ -474,27 +465,9 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
         }
       }
 
-      final transceiverInit = rtc.RTCRtpTransceiverInit(
-        direction: rtc.TransceiverDirection.SendOnly,
-        sendEncodings: encodings,
-      );
-
       logger.fine('publishVideoTrack publisher: ${room.engine.publisher}');
 
-      track.transceiver = await room.engine.publisher?.pc.addTransceiver(
-        track: track.mediaStreamTrack,
-        kind: rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo,
-        init: transceiverInit,
-      );
-
-      track.codec = publishOptions.videoCodec;
-      if (lkBrowser() != BrowserType.firefox) {
-        await room.engine.setPreferredCodec(
-          track.transceiver!,
-          'video',
-          publishOptions.videoCodec,
-        );
-      }
+      track.transceiver = await room.engine.createTransceiverRTCRtpSender(track, publishOptions, encodings);
 
       await track.setDegradationPreference(
         publishOptions.degradationPreference ?? getDefaultDegradationPreference(track.source),
