@@ -328,6 +328,12 @@ void main() {
       expectSingle(backupEncodings(screenShareTrack(params: fps15), backup), fps15.encoding!);
       // maxFrameRate overrides the frame rate of the capture preset
       expectSingle(backupEncodings(screenShareTrack(params: fps5, maxFrameRate: 15), backup), fps15.encoding!);
+      // without any configured frame rate the capture asks for 30 fps
+      const noRate = VideoParameters(dimensions: VideoDimensionsPresets.h720_169);
+      expectSingle(
+        backupEncodings(screenShareTrack(params: noRate), backup),
+        VideoParametersPresets.screenShareH1080FPS30.encoding!,
+      );
     });
 
     test('uses the captured dimensions where the platform reports them', () {

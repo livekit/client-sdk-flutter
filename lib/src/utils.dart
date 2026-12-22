@@ -705,7 +705,9 @@ class Utils {
         codec: backupOpts.codec.toLowerCase(),
         // a screen share preset can be as slow as 5 fps, don't cap below the capture rate
         frameRate: isScreenShare
-            ? track.currentOptions.maxFrameRate ?? track.currentOptions.params.encoding?.maxFramerate.toDouble()
+            ? track.currentOptions.maxFrameRate ??
+                  (track.currentOptions.params.encoding?.maxFramerate ?? VideoParameters.defaultCaptureFrameRate)
+                      .toDouble()
             : null,
       );
     }
