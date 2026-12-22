@@ -305,14 +305,24 @@ abstract class Checker extends Disposable with EventsEmittable<CheckerEvent> {
           joinCompleter.complete(event.response);
         }
       });
-      await signalClient.connect(
-        url,
-        token,
-        connectOptions: connectOptions ?? const ConnectOptions(),
-        roomOptions: options.roomOptions ?? const RoomOptions(),
-      );
+      final signalOptions = connectOptions ?? const ConnectOptions();
+      final roomOptions = options.roomOptions ?? const RoomOptions();
+      try {
+        await signalClient.connect(url, token, connectOptions: signalOptions, roomOptions: roomOptions);
+      } on ConnectException catch (error) {
+        // A server without the single peer connection path still serves /rtc, and a room
+        // connect falls back to it the same way.
+        if (error.reason != ConnectionErrorReason.ServiceNotFound || !signalOptions.singlePeerConnection) rethrow;
+        appendMessage('Server does not support a single peer connection, connecting with two instead');
+        await signalClient.connect(
+          url,
+          token,
+          connectOptions: signalOptions.copyWith(singlePeerConnection: false),
+          roomOptions: roomOptions,
+        );
+      }
       return await joinCompleter.future.timeout(
-        (connectOptions ?? const ConnectOptions()).timeouts.connection,
+        signalOptions.timeouts.connection,
         onTimeout: () => throw const CheckException('Did not receive a join response'),
       );
     } finally {
