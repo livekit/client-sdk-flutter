@@ -441,9 +441,6 @@ class BackupVideoCodec {
   final String codec;
   // optional, when unset, it'll be computed based on dimensions and codec
   final VideoEncoding? encoding;
-
-  /// Whether the backup codec is sent with simulcast layers. Only used when
-  /// the primary publish options also enable simulcast.
   final bool simulcast;
   BackupVideoCodec copyWith({
     bool? enabled,
@@ -524,9 +521,7 @@ class VideoPublishOptions extends PublishOptions {
   /// `enableFlexFec` in [LiveKitClient.initialize], both enabled by default, and a server with upstream FlexFEC
   /// enabled. Change it for a published track with [LocalTrackPublication.setFecProtection].
   ///
-  /// Simulcast tracks never offer FlexFEC, so this only takes effect when the track is sent as a single stream:
-  /// with [simulcast] set to false, or with an SVC codec. A backup codec uses the same protection when it is sent
-  /// as a single stream.
+  /// A backup codec uses the same protection as the primary codec.
   ///
   /// Supported on Android, iOS, macOS, Windows and Linux. It is ignored on the web.
   ///

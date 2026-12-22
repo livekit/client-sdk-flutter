@@ -2253,7 +2253,7 @@ extension EngineInternalMethods on Engine {
       transceiver,
       'video',
       videoCodec,
-      removeFlexFec: isSimulcastEncodings(encodings) || !roomOptions.enableFlexFec,
+      removeFlexFec: !roomOptions.enableFlexFec,
     );
     return transceiver.sender;
   }
@@ -2261,9 +2261,7 @@ extension EngineInternalMethods on Engine {
   /// Puts [videoCodec] first in the codec preferences of [transceiver].
   ///
   /// [removeFlexFec] also stops offering FlexFEC (`flexfec-03`), keeping the order of the other codecs. Pass it in
-  /// rooms without [RoomOptions.enableFlexFec], and for simulcast senders: WebRTC allocates them no FlexFEC SSRC, and
-  /// builds without the fix for livekit/libwebrtc#351 abort on a stats lookup when such a sender negotiates FlexFEC
-  /// anyway.
+  /// rooms without [RoomOptions.enableFlexFec].
   Future<void> setPreferredCodec(
     rtc.RTCRtpTransceiver transceiver,
     String kind,
@@ -2371,12 +2369,6 @@ extension EngineInternalMethods on Engine {
 }
 
 const _flexFecMimeType = 'video/flexfec-03';
-
-/// Whether a sender with [encodings] sends simulcast, which never offers FlexFEC.
-///
-/// SVC sends a single encoding, so it is not simulcast here.
-@internal
-bool isSimulcastEncodings(List<rtc.RTCRtpEncoding>? encodings) => (encodings?.length ?? 0) > 1;
 
 Future<String?> getConnectedAddress(rtc.RTCPeerConnection pc) async {
   var selectedCandidatePairId = '';

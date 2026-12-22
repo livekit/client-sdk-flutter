@@ -388,14 +388,14 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
           track.transceiver!,
           'video',
           options.videoCodec,
-          removeFlexFec: isSimulcastEncodings(encodings) || !room.roomOptions.enableFlexFec,
+          removeFlexFec: !room.roomOptions.enableFlexFec,
         );
       }
 
       await track.setDegradationPreference(
         options.degradationPreference ?? getDefaultDegradationPreference(track.source),
       );
-      await _applyFecProtection(track, options, encodings);
+      await _applyFecProtection(track, options);
 
       if (kIsWeb && lkBrowser() == BrowserType.firefox && track.kind == TrackType.AUDIO) {
         //TOOD:
@@ -496,14 +496,14 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
           track.transceiver!,
           'video',
           publishOptions.videoCodec,
-          removeFlexFec: isSimulcastEncodings(encodings) || !room.roomOptions.enableFlexFec,
+          removeFlexFec: !room.roomOptions.enableFlexFec,
         );
       }
 
       await track.setDegradationPreference(
         publishOptions.degradationPreference ?? getDefaultDegradationPreference(track.source),
       );
-      await _applyFecProtection(track, publishOptions, encodings);
+      await _applyFecProtection(track, publishOptions);
 
       if (kIsWeb && lkBrowser() == BrowserType.firefox && track.kind == TrackType.AUDIO) {
         //TOOD:
@@ -561,36 +561,9 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
   }
 
   /// Applies the FlexFEC protection of [options] to the senders of [track], or disables it in a room without
-  /// [RoomOptions.enableFlexFec]. Logs when a simulcast sender, which does not offer FlexFEC, makes it ineffective.
-  Future<void> _applyFecProtection(
-    LocalVideoTrack track,
-    VideoPublishOptions options,
-    List<rtc.RTCRtpEncoding>? encodings,
-  ) async {
-    if (!room.roomOptions.enableFlexFec) {
-      await track.setFecProtection(FecProtection.disabled);
-      return;
-    }
-    if (isSimulcastEncodings(encodings)) {
-      _logFecIgnoredForSimulcast(
-        options.fecProtection,
-        'a simulcast track does not offer FlexFEC; publish with simulcast disabled to send FlexFEC',
-      );
-    }
-    await track.setFecProtection(options.fecProtection);
-  }
-
-  /// Logs that [protection] has no effect on a simulcast sender: a warning when the app asked for a level, which it
-  /// did on purpose, and a fine message for adaptive, the default.
-  void _logFecIgnoredForSimulcast(FecProtection protection, String reason) {
-    switch (protection.mode) {
-      case FecProtectionMode.disabled:
-        return;
-      case FecProtectionMode.adaptive:
-        logger.fine('fecProtection $protection is ignored, $reason');
-      case FecProtectionMode.fixed || FecProtectionMode.minimum:
-        logger.warning('fecProtection $protection is ignored, $reason');
-    }
+  /// [RoomOptions.enableFlexFec].
+  Future<void> _applyFecProtection(LocalVideoTrack track, VideoPublishOptions options) async {
+    await track.setFecProtection(room.roomOptions.enableFlexFec ? options.fecProtection : FecProtection.disabled);
   }
 
   Future<void> removePublishedTrack(String trackSid, {bool notify = true}) async {
@@ -993,15 +966,10 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     }
     final track = publication.track as LocalVideoTrack;
 
-    final backupVideoCodec = publication.backupVideoCodec;
-    if (backupVideoCodec == null) {
+    final backupCodecOpts = publication.backupVideoCodec;
+    if (backupCodecOpts == null) {
       throw Exception('backupCodec settings not specified');
     }
-    // The backup only uses simulcast when the primary track does too. An SVC
-    // primary leaves simulcast on with a single encoding, so the backup's own
-    // setting is what keeps it to a single stream, which FlexFEC needs.
-    final primarySimulcast = (track.lastPublishOptions ?? room.roomOptions.defaultVideoPublishOptions).simulcast;
-    final backupCodecOpts = backupVideoCodec.copyWith(simulcast: primarySimulcast && backupVideoCodec.simulcast);
 
     var options = room.roomOptions.defaultVideoPublishOptions;
     options = options.copyWith(simulcast: backupCodecOpts.simulcast);
@@ -1040,13 +1008,6 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     // degradation preference and FlexFEC protection the primary sender uses.
     await track.applyDegradationPreference(simulcastTrack.sender);
     await track.applyFecProtection(simulcastTrack.sender);
-    if (isSimulcastEncodings(encodings)) {
-      _logFecIgnoredForSimulcast(
-        track.fecProtection,
-        'for backup codec $backupCodec, a simulcast track does not offer FlexFEC; set BackupVideoCodec.simulcast to '
-        'false to send FlexFEC',
-      );
-    }
 
     final cid = simulcastTrack.sender!.senderId;
 
