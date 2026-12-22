@@ -21,69 +21,34 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 
 import 'package:livekit_client/livekit_client.dart';
-import 'package:livekit_client/src/core/engine.dart';
-import 'package:livekit_client/src/core/signal_client.dart';
 import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
 import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
-import 'package:livekit_client/src/support/websocket.dart';
 import '../core/signal_client_test.dart';
+import '../mock/e2e_container.dart';
 import '../mock/peerconnection_mock.dart';
 
 /// A websocket that records every outgoing [lk_rtc.SignalRequest] so tests can
 /// assert on what the SDK actually sends to the server.
-class _CapturingWebSocket extends LiveKitWebSocket {
-  final List<lk_rtc.SignalRequest> sent = [];
-
-  @override
-  void send(List<int> data) => sent.add(lk_rtc.SignalRequest.fromBuffer(data));
-}
-
-class _CapturingConnector {
-  final socket = _CapturingWebSocket();
-  WebSocketEventHandlers? handlers;
-
-  WebSocketOnData get onData => handlers!.onData!;
-
-  Future<LiveKitWebSocket> connect(
-    Uri uri, {
-    WebSocketEventHandlers? options,
-    Map<String, String>? headers,
-    NetworkOptions? networkOptions,
-  }) async {
-    handlers = options;
-    return socket;
-  }
-}
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  late _CapturingConnector connector;
+  late E2EContainer container;
   late Room room;
 
   Future<void> connectTestRoom({
     RoomOptions roomOptions = const RoomOptions(),
   }) async {
-    connector = _CapturingConnector();
-    final client = SignalClient(connector.connect);
-    final engine = Engine(
-      connectOptions: const ConnectOptions(),
-      roomOptions: roomOptions,
-      signalClient: client,
-      peerConnectionCreate: MockPeerConnection.create,
-    );
-    room = Room(engine: engine);
+    resetMockDataChannels();
+    container = E2EContainer(roomOptions: roomOptions);
+    room = container.room;
+    await container.connectRoom();
 
-    final connectFuture = room.connect(exampleUri, token);
-    Future.delayed(const Duration(milliseconds: 1), () {
-      connector.onData(joinResponse.writeToBuffer());
-      connector.onData(offerResponse.writeToBuffer());
-    });
-    await connectFuture;
-
-    connector.onData(participantJoinResponse.writeToBuffer());
+    container.wsConnector.onData(participantJoinResponse.writeToBuffer());
     await room.events.waitFor<ParticipantConnectedEvent>(duration: const Duration(seconds: 1));
   }
+
+  List<lk_rtc.SignalRequest> sentRequests() =>
+      container.wsConnector.sentData.map(lk_rtc.SignalRequest.fromBuffer).toList();
 
   setUp(() async {
     // adaptiveStream defaults to false, so no visibility timer runs and the
@@ -97,9 +62,7 @@ void main() {
 
   /// The most recent [lk_rtc.UpdateTrackSettings] the SDK sent for [sid], if any.
   lk_rtc.UpdateTrackSettings? lastSettingsFor(String sid) {
-    final matches = connector.socket.sent
-        .where((r) => r.hasTrackSetting() && r.trackSetting.trackSids.contains(sid))
-        .toList();
+    final matches = sentRequests().where((r) => r.hasTrackSetting() && r.trackSetting.trackSids.contains(sid)).toList();
     return matches.isEmpty ? null : matches.last.trackSetting;
   }
 
@@ -150,12 +113,12 @@ void main() {
       addTearDown(() async => await pub.dispose());
 
       await pub.disable();
-      final countAfterFirst = connector.socket.sent
+      final countAfterFirst = sentRequests()
           .where((r) => r.hasTrackSetting() && r.trackSetting.trackSids.contains(sid))
           .length;
 
       await pub.disable();
-      final countAfterSecond = connector.socket.sent
+      final countAfterSecond = sentRequests()
           .where((r) => r.hasTrackSetting() && r.trackSetting.trackSids.contains(sid))
           .length;
 
@@ -241,6 +204,120 @@ void main() {
       final manualSettings = lastSettingsFor(sid);
       expect(manualSettings!.disabled, isTrue, reason: 'manual video settings should keep hidden tracks disabled');
       expect(manualSettings.quality, lk_models.VideoQuality.LOW);
+    });
+  });
+
+  group('setFecProtection', () {
+    RemoteTrackPublication<RemoteVideoTrack> videoPublication(String sid) {
+      final pub = RemoteTrackPublication<RemoteVideoTrack>(
+        participant: room.remoteParticipants.values.first,
+        info: lk_models.TrackInfo(
+          sid: sid,
+          name: 'video',
+          type: lk_models.TrackType.VIDEO,
+        ),
+      );
+      addTearDown(() async => await pub.dispose());
+      return pub;
+    }
+
+    Future<void> attachTrack(RemoteTrackPublication<RemoteVideoTrack> pub) async {
+      final stream = _FakeMediaStream('stream-${pub.sid}');
+      final track = _FakeMediaStreamTrack(id: pub.sid, kind: 'video');
+      await stream.addTrack(track);
+      await pub.updateTrack(RemoteVideoTrack(TrackSource.camera, stream, track));
+    }
+
+    test('is sent with the rest of the track settings once subscribed', () async {
+      const sid = 'TR_remote_pub_fec';
+      final pub = videoPublication(sid);
+
+      // Not subscribed yet: kept, not sent.
+      await pub.setFecProtection(const FecProtection.fixed(FecProtectionLevel.medium));
+      expect(pub.fecProtection, const FecProtection.fixed(FecProtectionLevel.medium));
+      expect(lastSettingsFor(sid), isNull);
+
+      await attachTrack(pub);
+      final attached = lastSettingsFor(sid);
+      expect(attached, isNotNull, reason: 'attaching the track should send the requested protection');
+      expect(attached!.fec.mode, lk_rtc.FECProtectionMode.FEC_MODE_FIXED);
+      expect(attached.fec.level, lk_rtc.FECProtectionLevel.FEC_LEVEL_MEDIUM);
+      expect(attached.quality, lk_models.VideoQuality.HIGH);
+
+      await pub.setFecProtection(FecProtection.adaptive);
+      expect(lastSettingsFor(sid)!.fec.mode, lk_rtc.FECProtectionMode.FEC_MODE_ADAPTIVE);
+
+      // Other settings repeat the protection, since the server replaces them on every update.
+      await pub.setVideoQuality(VideoQuality.LOW);
+      final quality = lastSettingsFor(sid)!;
+      expect(quality.quality, lk_models.VideoQuality.LOW);
+      expect(quality.fec.mode, lk_rtc.FECProtectionMode.FEC_MODE_ADAPTIVE);
+
+      await pub.setFecProtection(FecProtection.disabled);
+      final disabled = lastSettingsFor(sid)!;
+      expect(disabled.hasFec(), isTrue, reason: 'disabled must be sent explicitly to stop the repairs');
+      expect(disabled.fec.mode, lk_rtc.FECProtectionMode.FEC_MODE_DISABLED);
+    });
+
+    test('is omitted until requested', () async {
+      const sid = 'TR_remote_pub_fec_unset';
+      final pub = videoPublication(sid);
+      await attachTrack(pub);
+
+      await pub.disable();
+      expect(lastSettingsFor(sid)!.hasFec(), isFalse);
+      expect(pub.fecProtection, FecProtection.disabled);
+    });
+
+    test('is sent again for a new subscription', () async {
+      const sid = 'TR_remote_pub_fec_resubscribe';
+      final pub = videoPublication(sid);
+      await attachTrack(pub);
+      await pub.setFecProtection(const FecProtection.minimum(FecProtectionLevel.high));
+
+      await pub.updateTrack(null);
+      container.wsConnector.sentData.clear();
+      await attachTrack(pub);
+
+      final resubscribed = lastSettingsFor(sid);
+      expect(resubscribed, isNotNull);
+      expect(resubscribed!.fec.mode, lk_rtc.FECProtectionMode.FEC_MODE_MINIMUM);
+      expect(resubscribed.fec.level, lk_rtc.FECProtectionLevel.FEC_LEVEL_HIGH);
+    });
+
+    test('is sent again for a new subscription with adaptive stream', () async {
+      await room.dispose();
+      await connectTestRoom(roomOptions: const RoomOptions(adaptiveStream: true));
+
+      const sid = 'TR_remote_pub_fec_adaptive';
+      final pub = videoPublication(sid);
+      await attachTrack(pub);
+      await pub.setFecProtection(FecProtection.adaptive);
+
+      await pub.updateTrack(null);
+      container.wsConnector.sentData.clear();
+      await attachTrack(pub);
+
+      final resubscribed = lastSettingsFor(sid);
+      expect(resubscribed, isNotNull);
+      expect(resubscribed!.fec.mode, lk_rtc.FECProtectionMode.FEC_MODE_ADAPTIVE);
+    });
+
+    test('throws for audio tracks', () async {
+      const sid = 'TR_remote_pub_fec_audio';
+      final pub = RemoteTrackPublication<RemoteAudioTrack>(
+        participant: room.remoteParticipants.values.first,
+        info: lk_models.TrackInfo(
+          sid: sid,
+          name: 'audio',
+          type: lk_models.TrackType.AUDIO,
+        ),
+      );
+      addTearDown(() async => await pub.dispose());
+
+      await expectLater(pub.setFecProtection(FecProtection.adaptive), throwsUnsupportedError);
+      expect(pub.fecProtection, FecProtection.disabled);
+      expect(lastSettingsFor(sid), isNull);
     });
   });
 }

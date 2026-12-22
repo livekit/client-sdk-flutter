@@ -307,7 +307,8 @@ Future<void> _waitForNewSocket(E2EContainer container, WebSocketEventHandlers? p
 Future<bool> _resumeStarted(E2EContainer container) async {
   final deadline = DateTime.now().add(const Duration(seconds: 3));
   while (DateTime.now().isBefore(deadline)) {
-    if (container.wsConnector.uri?.queryParameters['reconnect'] == '1') return true;
+    final uri = container.wsConnector.uri;
+    if (uri != null && isResumeUri(uri)) return true;
     await Future<void>.delayed(const Duration(milliseconds: 5));
   }
   return false;

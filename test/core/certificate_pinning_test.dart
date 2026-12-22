@@ -20,13 +20,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/core/signal_client.dart';
 import 'package:livekit_client/src/internal/events.dart';
+import '../mock/e2e_container.dart';
 import '../mock/websocket_mock.dart';
 
 const exampleUri = 'ws://www.example.com';
 const token = 'token';
 
 void main() {
-  const connectOptions = ConnectOptions();
+  final connectOptions = testConnectOptions();
   const networkOptions = NetworkOptions(
     certificatePinning: CertificatePinningOptions(
       rules: [
@@ -60,8 +61,14 @@ void main() {
     // Utils.buildUri do not break this test
     expect(connector.uri?.scheme, 'ws');
     expect(connector.uri?.host, 'www.example.com');
-    expect(connector.uri?.path, '/rtc');
-    expect(connector.uri?.queryParameters, containsPair('sdk', 'flutter'));
+    if (connectOptions.singlePeerConnection) {
+      // the v1 path carries the client info inside the join request
+      expect(connector.uri?.path, '/rtc/v1');
+      expect(connector.uri?.queryParameters, contains('join_request'));
+    } else {
+      expect(connector.uri?.path, '/rtc');
+      expect(connector.uri?.queryParameters, containsPair('sdk', 'flutter'));
+    }
     expect(connector.headers, {'Authorization': 'Bearer $token'});
     expect(connector.networkOptions, same(roomOptions.networkOptions));
   });

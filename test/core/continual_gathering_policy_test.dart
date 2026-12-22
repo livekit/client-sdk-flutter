@@ -71,10 +71,12 @@ void main() {
       await container.dispose();
     });
 
-    List<Map<String, dynamic>?> createConfigurations() => [
-      (container.engine.publisher?.pc as MockPeerConnection?)?.createConfiguration,
-      (container.engine.subscriber?.pc as MockPeerConnection?)?.createConfiguration,
-    ];
+    /// The configuration of every peer connection, one or two.
+    List<Map<String, dynamic>?> createConfigurations() {
+      final transports = [container.engine.publisher, container.engine.subscriber].nonNulls.toList();
+      expect(transports, hasLength(container.engine.subscriber == null ? 1 : 2));
+      return [for (final t in transports) (t.pc as MockPeerConnection).createConfiguration];
+    }
 
     test('gather continually by default', () async {
       await container.connectRoom();

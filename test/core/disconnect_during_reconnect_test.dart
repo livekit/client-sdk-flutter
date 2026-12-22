@@ -101,9 +101,12 @@ void main() {
       restartPaused.complete();
       await resumeRestart.future;
     });
+    // With two peer connections the room's teardown is also held at the subscriber. One peer
+    // connection has only the publisher, which the full reconnect already holds.
+    final subscriber = container.engine.subscriber;
     final disposePaused = Completer<void>();
     final resumeDispose = Completer<void>();
-    container.engine.subscriber!.onDispose(() async {
+    subscriber?.onDispose(() async {
       disposePaused.complete();
       await resumeDispose.future;
     });
@@ -115,7 +118,7 @@ void main() {
 
     // The room's teardown reaches the subscriber while the full reconnect still holds the publisher.
     final disposing = room.dispose();
-    await disposePaused.future;
+    if (subscriber != null) await disposePaused.future;
     resumeRestart.complete();
     // Give a reconnect that was not stopped time to open its socket.
     await Future<void>.delayed(const Duration(milliseconds: 500));

@@ -528,6 +528,7 @@ enum SignalResponse_Message {
   dataTrackSubscriberHandles,
   storeDataBlobResponse,
   getDataBlobResponse,
+  dataTrackDemandUpdate,
   notSet
 }
 
@@ -563,6 +564,7 @@ class SignalResponse extends $pb.GeneratedMessage {
     DataTrackSubscriberHandles? dataTrackSubscriberHandles,
     StoreDataBlobResponse? storeDataBlobResponse,
     GetDataBlobResponse? getDataBlobResponse,
+    DataTrackDemandUpdate? dataTrackDemandUpdate,
   }) {
     final result = create();
     if (join != null) result.join = join;
@@ -595,6 +597,7 @@ class SignalResponse extends $pb.GeneratedMessage {
     if (dataTrackSubscriberHandles != null) result.dataTrackSubscriberHandles = dataTrackSubscriberHandles;
     if (storeDataBlobResponse != null) result.storeDataBlobResponse = storeDataBlobResponse;
     if (getDataBlobResponse != null) result.getDataBlobResponse = getDataBlobResponse;
+    if (dataTrackDemandUpdate != null) result.dataTrackDemandUpdate = dataTrackDemandUpdate;
     return result;
   }
 
@@ -637,6 +640,7 @@ class SignalResponse extends $pb.GeneratedMessage {
     29: SignalResponse_Message.dataTrackSubscriberHandles,
     30: SignalResponse_Message.storeDataBlobResponse,
     31: SignalResponse_Message.getDataBlobResponse,
+    32: SignalResponse_Message.dataTrackDemandUpdate,
     0: SignalResponse_Message.notSet
   };
   static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'SignalResponse',
@@ -671,7 +675,8 @@ class SignalResponse extends $pb.GeneratedMessage {
       28,
       29,
       30,
-      31
+      31,
+      32
     ])
     ..aOM<JoinResponse>(1, _omitFieldNames ? '' : 'join', subBuilder: JoinResponse.create)
     ..aOM<SessionDescription>(2, _omitFieldNames ? '' : 'answer', subBuilder: SessionDescription.create)
@@ -714,6 +719,8 @@ class SignalResponse extends $pb.GeneratedMessage {
     ..aOM<StoreDataBlobResponse>(30, _omitFieldNames ? '' : 'storeDataBlobResponse',
         subBuilder: StoreDataBlobResponse.create)
     ..aOM<GetDataBlobResponse>(31, _omitFieldNames ? '' : 'getDataBlobResponse', subBuilder: GetDataBlobResponse.create)
+    ..aOM<DataTrackDemandUpdate>(32, _omitFieldNames ? '' : 'dataTrackDemandUpdate',
+        subBuilder: DataTrackDemandUpdate.create)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -763,6 +770,7 @@ class SignalResponse extends $pb.GeneratedMessage {
   @$pb.TagNumber(29)
   @$pb.TagNumber(30)
   @$pb.TagNumber(31)
+  @$pb.TagNumber(32)
   SignalResponse_Message whichMessage() => _SignalResponse_MessageByTag[$_whichOneof(0)]!;
   @$pb.TagNumber(1)
   @$pb.TagNumber(2)
@@ -794,6 +802,7 @@ class SignalResponse extends $pb.GeneratedMessage {
   @$pb.TagNumber(29)
   @$pb.TagNumber(30)
   @$pb.TagNumber(31)
+  @$pb.TagNumber(32)
   void clearMessage() => $_clearField($_whichOneof(0));
 
   /// sent when join is accepted
@@ -1152,6 +1161,18 @@ class SignalResponse extends $pb.GeneratedMessage {
   void clearGetDataBlobResponse() => $_clearField(31);
   @$pb.TagNumber(31)
   GetDataBlobResponse ensureGetDataBlobResponse() => $_ensure(29);
+
+  /// Sent to data track publisher to indicate a change in demand.
+  @$pb.TagNumber(32)
+  DataTrackDemandUpdate get dataTrackDemandUpdate => $_getN(30);
+  @$pb.TagNumber(32)
+  set dataTrackDemandUpdate(DataTrackDemandUpdate value) => $_setField(32, value);
+  @$pb.TagNumber(32)
+  $core.bool hasDataTrackDemandUpdate() => $_has(30);
+  @$pb.TagNumber(32)
+  void clearDataTrackDemandUpdate() => $_clearField(32);
+  @$pb.TagNumber(32)
+  DataTrackDemandUpdate ensureDataTrackDemandUpdate() => $_ensure(30);
 }
 
 class SimulcastCodec extends $pb.GeneratedMessage {
@@ -1885,6 +1906,71 @@ class DataTrackSubscriberHandles extends $pb.GeneratedMessage {
   /// Maps handles from incoming packets to the track SIDs that the packets belong to.
   @$pb.TagNumber(1)
   $pb.PbMap<$core.int, DataTrackSubscriberHandles_PublishedDataTrack> get subHandles => $_getMap(0);
+}
+
+class DataTrackDemandUpdate extends $pb.GeneratedMessage {
+  factory DataTrackDemandUpdate({
+    $core.int? pubHandle,
+    $core.bool? hasSubscribers,
+  }) {
+    final result = create();
+    if (pubHandle != null) result.pubHandle = pubHandle;
+    if (hasSubscribers != null) result.hasSubscribers = hasSubscribers;
+    return result;
+  }
+
+  DataTrackDemandUpdate._();
+
+  factory DataTrackDemandUpdate.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      create()..mergeFromBuffer(data, registry);
+  factory DataTrackDemandUpdate.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      create()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'DataTrackDemandUpdate',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'livekit'), createEmptyInstance: create)
+    ..aI(1, _omitFieldNames ? '' : 'pubHandle', fieldType: $pb.PbFieldType.OU3)
+    ..aOB(2, _omitFieldNames ? '' : 'hasSubscribers')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  DataTrackDemandUpdate clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  DataTrackDemandUpdate copyWith(void Function(DataTrackDemandUpdate) updates) =>
+      super.copyWith((message) => updates(message as DataTrackDemandUpdate)) as DataTrackDemandUpdate;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  static DataTrackDemandUpdate create() => DataTrackDemandUpdate._();
+  @$core.override
+  DataTrackDemandUpdate createEmptyInstance() => create();
+  @$core.pragma('dart2js:noInline')
+  static DataTrackDemandUpdate getDefault() =>
+      _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<DataTrackDemandUpdate>(create);
+  static DataTrackDemandUpdate? _defaultInstance;
+
+  /// Publisher handle of the track.
+  @$pb.TagNumber(1)
+  $core.int get pubHandle => $_getIZ(0);
+  @$pb.TagNumber(1)
+  set pubHandle($core.int value) => $_setUnsignedInt32(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasPubHandle() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearPubHandle() => $_clearField(1);
+
+  /// Whether or not the track currently has any subscribers.
+  @$pb.TagNumber(2)
+  $core.bool get hasSubscribers => $_getBF(1);
+  @$pb.TagNumber(2)
+  set hasSubscribers($core.bool value) => $_setBool(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasHasSubscribers() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearHasSubscribers() => $_clearField(2);
 }
 
 class TrickleRequest extends $pb.GeneratedMessage {
@@ -3035,6 +3121,68 @@ class GetDataBlobResponse extends $pb.GeneratedMessage {
   $0.DataBlob ensureBlob() => $_ensure(1);
 }
 
+class FECProtection extends $pb.GeneratedMessage {
+  factory FECProtection({
+    FECProtectionMode? mode,
+    FECProtectionLevel? level,
+  }) {
+    final result = create();
+    if (mode != null) result.mode = mode;
+    if (level != null) result.level = level;
+    return result;
+  }
+
+  FECProtection._();
+
+  factory FECProtection.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      create()..mergeFromBuffer(data, registry);
+  factory FECProtection.fromJson($core.String json, [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      create()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'FECProtection',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'livekit'), createEmptyInstance: create)
+    ..aE<FECProtectionMode>(1, _omitFieldNames ? '' : 'mode', enumValues: FECProtectionMode.values)
+    ..aE<FECProtectionLevel>(2, _omitFieldNames ? '' : 'level', enumValues: FECProtectionLevel.values)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  FECProtection clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  FECProtection copyWith(void Function(FECProtection) updates) =>
+      super.copyWith((message) => updates(message as FECProtection)) as FECProtection;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  static FECProtection create() => FECProtection._();
+  @$core.override
+  FECProtection createEmptyInstance() => create();
+  @$core.pragma('dart2js:noInline')
+  static FECProtection getDefault() => _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<FECProtection>(create);
+  static FECProtection? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  FECProtectionMode get mode => $_getN(0);
+  @$pb.TagNumber(1)
+  set mode(FECProtectionMode value) => $_setField(1, value);
+  @$pb.TagNumber(1)
+  $core.bool hasMode() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearMode() => $_clearField(1);
+
+  /// Used by FEC_MODE_FIXED and FEC_MODE_MINIMUM; ignored otherwise.
+  @$pb.TagNumber(2)
+  FECProtectionLevel get level => $_getN(1);
+  @$pb.TagNumber(2)
+  set level(FECProtectionLevel value) => $_setField(2, value);
+  @$pb.TagNumber(2)
+  $core.bool hasLevel() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearLevel() => $_clearField(2);
+}
+
 class UpdateTrackSettings extends $pb.GeneratedMessage {
   factory UpdateTrackSettings({
     $core.Iterable<$core.String>? trackSids,
@@ -3044,6 +3192,7 @@ class UpdateTrackSettings extends $pb.GeneratedMessage {
     $core.int? height,
     $core.int? fps,
     $core.int? priority,
+    FECProtection? fec,
   }) {
     final result = create();
     if (trackSids != null) result.trackSids.addAll(trackSids);
@@ -3053,6 +3202,7 @@ class UpdateTrackSettings extends $pb.GeneratedMessage {
     if (height != null) result.height = height;
     if (fps != null) result.fps = fps;
     if (priority != null) result.priority = priority;
+    if (fec != null) result.fec = fec;
     return result;
   }
 
@@ -3074,6 +3224,7 @@ class UpdateTrackSettings extends $pb.GeneratedMessage {
     ..aI(6, _omitFieldNames ? '' : 'height', fieldType: $pb.PbFieldType.OU3)
     ..aI(7, _omitFieldNames ? '' : 'fps', fieldType: $pb.PbFieldType.OU3)
     ..aI(8, _omitFieldNames ? '' : 'priority', fieldType: $pb.PbFieldType.OU3)
+    ..aOM<FECProtection>(9, _omitFieldNames ? '' : 'fec', subBuilder: FECProtection.create)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -3161,6 +3312,24 @@ class UpdateTrackSettings extends $pb.GeneratedMessage {
   $core.bool hasPriority() => $_has(6);
   @$pb.TagNumber(8)
   void clearPriority() => $_clearField(8);
+
+  /// Proactive FlexFEC protection for the subscribed video tracks in track_sids.
+  /// Ignored for audio tracks, and when the server has downstream FlexFEC
+  /// disabled or flexfec-03 was not negotiated with the subscriber.
+  /// Unlike the other fields, omitting this keeps the previous setting; the
+  /// initial setting is FEC_MODE_DISABLED.
+  /// Unknown modes are treated as FEC_MODE_DISABLED; an unknown level is treated
+  /// as FEC_LEVEL_UNSPECIFIED.
+  @$pb.TagNumber(9)
+  FECProtection get fec => $_getN(7);
+  @$pb.TagNumber(9)
+  set fec(FECProtection value) => $_setField(9, value);
+  @$pb.TagNumber(9)
+  $core.bool hasFec() => $_has(7);
+  @$pb.TagNumber(9)
+  void clearFec() => $_clearField(9);
+  @$pb.TagNumber(9)
+  FECProtection ensureFec() => $_ensure(7);
 }
 
 class UpdateLocalAudioTrack extends $pb.GeneratedMessage {
@@ -5538,6 +5707,7 @@ class ConnectionSettings extends $pb.GeneratedMessage {
     $core.bool? subscriberAllowPause,
     $core.bool? disableIceLite,
     $core.bool? autoSubscribeDataTrack,
+    CandidateProtocol? candidateProtocol,
   }) {
     final result = create();
     if (autoSubscribe != null) result.autoSubscribe = autoSubscribe;
@@ -5545,6 +5715,7 @@ class ConnectionSettings extends $pb.GeneratedMessage {
     if (subscriberAllowPause != null) result.subscriberAllowPause = subscriberAllowPause;
     if (disableIceLite != null) result.disableIceLite = disableIceLite;
     if (autoSubscribeDataTrack != null) result.autoSubscribeDataTrack = autoSubscribeDataTrack;
+    if (candidateProtocol != null) result.candidateProtocol = candidateProtocol;
     return result;
   }
 
@@ -5564,6 +5735,7 @@ class ConnectionSettings extends $pb.GeneratedMessage {
     ..aOB(3, _omitFieldNames ? '' : 'subscriberAllowPause')
     ..aOB(4, _omitFieldNames ? '' : 'disableIceLite')
     ..aOB(5, _omitFieldNames ? '' : 'autoSubscribeDataTrack')
+    ..aE<CandidateProtocol>(6, _omitFieldNames ? '' : 'candidateProtocol', enumValues: CandidateProtocol.values)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -5628,6 +5800,16 @@ class ConnectionSettings extends $pb.GeneratedMessage {
   $core.bool hasAutoSubscribeDataTrack() => $_has(4);
   @$pb.TagNumber(5)
   void clearAutoSubscribeDataTrack() => $_clearField(5);
+
+  /// preferred ICE candidate protocol, UDP means no preference
+  @$pb.TagNumber(6)
+  CandidateProtocol get candidateProtocol => $_getN(5);
+  @$pb.TagNumber(6)
+  set candidateProtocol(CandidateProtocol value) => $_setField(6, value);
+  @$pb.TagNumber(6)
+  $core.bool hasCandidateProtocol() => $_has(5);
+  @$pb.TagNumber(6)
+  void clearCandidateProtocol() => $_clearField(6);
 }
 
 class JoinRequest extends $pb.GeneratedMessage {
@@ -5642,6 +5824,7 @@ class JoinRequest extends $pb.GeneratedMessage {
     $0.ReconnectReason? reconnectReason,
     $core.String? participantSid,
     SyncState? syncState,
+    $fixnum.Int64? lastPongTimestamp,
   }) {
     final result = create();
     if (clientInfo != null) result.clientInfo = clientInfo;
@@ -5654,6 +5837,7 @@ class JoinRequest extends $pb.GeneratedMessage {
     if (reconnectReason != null) result.reconnectReason = reconnectReason;
     if (participantSid != null) result.participantSid = participantSid;
     if (syncState != null) result.syncState = syncState;
+    if (lastPongTimestamp != null) result.lastPongTimestamp = lastPongTimestamp;
     return result;
   }
 
@@ -5681,6 +5865,7 @@ class JoinRequest extends $pb.GeneratedMessage {
     ..aE<$0.ReconnectReason>(8, _omitFieldNames ? '' : 'reconnectReason', enumValues: $0.ReconnectReason.values)
     ..aOS(9, _omitFieldNames ? '' : 'participantSid')
     ..aOM<SyncState>(10, _omitFieldNames ? '' : 'syncState', subBuilder: SyncState.create)
+    ..aInt64(11, _omitFieldNames ? '' : 'lastPongTimestamp')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -5788,6 +5973,16 @@ class JoinRequest extends $pb.GeneratedMessage {
   void clearSyncState() => $_clearField(10);
   @$pb.TagNumber(10)
   SyncState ensureSyncState() => $_ensure(9);
+
+  /// `timestamp` of the last Pong the client processed before a resume, 0 if not known
+  @$pb.TagNumber(11)
+  $fixnum.Int64 get lastPongTimestamp => $_getI64(10);
+  @$pb.TagNumber(11)
+  set lastPongTimestamp($fixnum.Int64 value) => $_setInt64(10, value);
+  @$pb.TagNumber(11)
+  $core.bool hasLastPongTimestamp() => $_has(10);
+  @$pb.TagNumber(11)
+  void clearLastPongTimestamp() => $_clearField(11);
 }
 
 class WrappedJoinRequest extends $pb.GeneratedMessage {

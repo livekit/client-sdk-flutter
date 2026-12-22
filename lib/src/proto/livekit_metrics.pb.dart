@@ -437,6 +437,7 @@ class MetricsRecordingHeader extends $pb.GeneratedMessage {
     $core.String? jobId,
     $core.bool? simulated,
     $core.bool? redactionEnabled,
+    $core.String? sessionSummary,
   }) {
     final result = create();
     if (roomId != null) result.roomId = roomId;
@@ -448,6 +449,7 @@ class MetricsRecordingHeader extends $pb.GeneratedMessage {
     if (jobId != null) result.jobId = jobId;
     if (simulated != null) result.simulated = simulated;
     if (redactionEnabled != null) result.redactionEnabled = redactionEnabled;
+    if (sessionSummary != null) result.sessionSummary = sessionSummary;
     return result;
   }
 
@@ -475,6 +477,7 @@ class MetricsRecordingHeader extends $pb.GeneratedMessage {
     ..aOS(8, _omitFieldNames ? '' : 'jobId')
     ..aOB(9, _omitFieldNames ? '' : 'simulated')
     ..aOB(10, _omitFieldNames ? '' : 'redactionEnabled')
+    ..aOS(11, _omitFieldNames ? '' : 'sessionSummary')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -573,6 +576,18 @@ class MetricsRecordingHeader extends $pb.GeneratedMessage {
   $core.bool hasRedactionEnabled() => $_has(8);
   @$pb.TagNumber(10)
   void clearRedactionEnabled() => $_clearField(10);
+
+  /// JSON object of session facts for agent evals, at most 16 KiB. Its schema is
+  /// evalschema/session-summary.schema.json in livekit/cloud-protocol. The collector
+  /// stores it without reading individual keys.
+  @$pb.TagNumber(11)
+  $core.String get sessionSummary => $_getSZ(9);
+  @$pb.TagNumber(11)
+  set sessionSummary($core.String value) => $_setString(9, value);
+  @$pb.TagNumber(11)
+  $core.bool hasSessionSummary() => $_has(9);
+  @$pb.TagNumber(11)
+  void clearSessionSummary() => $_clearField(11);
 }
 
 const $core.bool _omitFieldNames = $core.bool.fromEnvironment('protobuf.omit_field_names');

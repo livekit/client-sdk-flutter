@@ -546,6 +546,7 @@ class ParticipantPermission extends $pb.GeneratedMessage {
     @$core.Deprecated('This field is deprecated.') $core.bool? agent,
     $core.bool? canSubscribeMetrics,
     $core.bool? canManageAgentSession,
+    $core.Iterable<SensitivityClass>? canReceiveSensitiveData,
   }) {
     final result = create();
     if (canSubscribe != null) result.canSubscribe = canSubscribe;
@@ -558,6 +559,7 @@ class ParticipantPermission extends $pb.GeneratedMessage {
     if (agent != null) result.agent = agent;
     if (canSubscribeMetrics != null) result.canSubscribeMetrics = canSubscribeMetrics;
     if (canManageAgentSession != null) result.canManageAgentSession = canManageAgentSession;
+    if (canReceiveSensitiveData != null) result.canReceiveSensitiveData.addAll(canReceiveSensitiveData);
     return result;
   }
 
@@ -583,6 +585,10 @@ class ParticipantPermission extends $pb.GeneratedMessage {
     ..aOB(11, _omitFieldNames ? '' : 'agent')
     ..aOB(12, _omitFieldNames ? '' : 'canSubscribeMetrics')
     ..aOB(13, _omitFieldNames ? '' : 'canManageAgentSession')
+    ..pc<SensitivityClass>(14, _omitFieldNames ? '' : 'canReceiveSensitiveData', $pb.PbFieldType.KE,
+        valueOf: SensitivityClass.valueOf,
+        enumValues: SensitivityClass.values,
+        defaultEnumValue: SensitivityClass.SC_NONE)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -706,6 +712,9 @@ class ParticipantPermission extends $pb.GeneratedMessage {
   $core.bool hasCanManageAgentSession() => $_has(9);
   @$pb.TagNumber(13)
   void clearCanManageAgentSession() => $_clearField(13);
+
+  @$pb.TagNumber(14)
+  $pb.PbList<SensitivityClass> get canReceiveSensitiveData => $_getList(10);
 }
 
 class ParticipantInfo extends $pb.GeneratedMessage {
@@ -2189,6 +2198,7 @@ class DataPacket extends $pb.GeneratedMessage {
     $core.int? sequence,
     $core.String? participantSid,
     EncryptedPacket? encryptedPacket,
+    $core.Iterable<$core.MapEntry<$core.String, $core.List<$core.int>>>? metadata,
   }) {
     final result = create();
     if (kind != null) result.kind = kind;
@@ -2209,6 +2219,7 @@ class DataPacket extends $pb.GeneratedMessage {
     if (sequence != null) result.sequence = sequence;
     if (participantSid != null) result.participantSid = participantSid;
     if (encryptedPacket != null) result.encryptedPacket = encryptedPacket;
+    if (metadata != null) result.metadata.addEntries(metadata);
     return result;
   }
 
@@ -2257,6 +2268,11 @@ class DataPacket extends $pb.GeneratedMessage {
     ..aI(16, _omitFieldNames ? '' : 'sequence', fieldType: $pb.PbFieldType.OU3)
     ..aOS(17, _omitFieldNames ? '' : 'participantSid')
     ..aOM<EncryptedPacket>(18, _omitFieldNames ? '' : 'encryptedPacket', subBuilder: EncryptedPacket.create)
+    ..m<$core.String, $core.List<$core.int>>(19, _omitFieldNames ? '' : 'metadata',
+        entryClassName: 'DataPacket.MetadataEntry',
+        keyFieldType: $pb.PbFieldType.OS,
+        valueFieldType: $pb.PbFieldType.OY,
+        packageName: const $pb.PackageName('livekit'))
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -2499,6 +2515,10 @@ class DataPacket extends $pb.GeneratedMessage {
   void clearEncryptedPacket() => $_clearField(18);
   @$pb.TagNumber(18)
   EncryptedPacket ensureEncryptedPacket() => $_ensure(17);
+
+  /// Set by LiveKit services only. LiveKit Cloud drops packets from other participants that set it.
+  @$pb.TagNumber(19)
+  $pb.PbMap<$core.String, $core.List<$core.int>> get metadata => $_getMap(18);
 }
 
 class EncryptedPacket extends $pb.GeneratedMessage {
@@ -6512,6 +6532,189 @@ class SubscribedAudioCodec extends $pb.GeneratedMessage {
   $core.bool hasEnabled() => $_has(1);
   @$pb.TagNumber(2)
   void clearEnabled() => $_clearField(2);
+}
+
+class SensitiveInputInfo extends $pb.GeneratedMessage {
+  factory SensitiveInputInfo({
+    $core.String? sensitiveInputId,
+  }) {
+    final result = create();
+    if (sensitiveInputId != null) result.sensitiveInputId = sensitiveInputId;
+    return result;
+  }
+
+  SensitiveInputInfo._();
+
+  factory SensitiveInputInfo.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      create()..mergeFromBuffer(data, registry);
+  factory SensitiveInputInfo.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      create()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'SensitiveInputInfo',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'livekit'), createEmptyInstance: create)
+    ..aOS(1, _omitFieldNames ? '' : 'sensitiveInputId')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  SensitiveInputInfo clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  SensitiveInputInfo copyWith(void Function(SensitiveInputInfo) updates) =>
+      super.copyWith((message) => updates(message as SensitiveInputInfo)) as SensitiveInputInfo;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  static SensitiveInputInfo create() => SensitiveInputInfo._();
+  @$core.override
+  SensitiveInputInfo createEmptyInstance() => create();
+  @$core.pragma('dart2js:noInline')
+  static SensitiveInputInfo getDefault() =>
+      _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<SensitiveInputInfo>(create);
+  static SensitiveInputInfo? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.String get sensitiveInputId => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set sensitiveInputId($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasSensitiveInputId() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearSensitiveInputId() => $_clearField(1);
+}
+
+class StopSensitiveInputResponse extends $pb.GeneratedMessage {
+  factory StopSensitiveInputResponse() => create();
+
+  StopSensitiveInputResponse._();
+
+  factory StopSensitiveInputResponse.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      create()..mergeFromBuffer(data, registry);
+  factory StopSensitiveInputResponse.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      create()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'StopSensitiveInputResponse',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'livekit'), createEmptyInstance: create)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  StopSensitiveInputResponse clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  StopSensitiveInputResponse copyWith(void Function(StopSensitiveInputResponse) updates) =>
+      super.copyWith((message) => updates(message as StopSensitiveInputResponse)) as StopSensitiveInputResponse;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  static StopSensitiveInputResponse create() => StopSensitiveInputResponse._();
+  @$core.override
+  StopSensitiveInputResponse createEmptyInstance() => create();
+  @$core.pragma('dart2js:noInline')
+  static StopSensitiveInputResponse getDefault() =>
+      _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<StopSensitiveInputResponse>(create);
+  static StopSensitiveInputResponse? _defaultInstance;
+}
+
+class ListSensitiveInputsResponse extends $pb.GeneratedMessage {
+  factory ListSensitiveInputsResponse({
+    $core.Iterable<SensitiveInputInfo>? sensitiveInputs,
+  }) {
+    final result = create();
+    if (sensitiveInputs != null) result.sensitiveInputs.addAll(sensitiveInputs);
+    return result;
+  }
+
+  ListSensitiveInputsResponse._();
+
+  factory ListSensitiveInputsResponse.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      create()..mergeFromBuffer(data, registry);
+  factory ListSensitiveInputsResponse.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      create()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'ListSensitiveInputsResponse',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'livekit'), createEmptyInstance: create)
+    ..pPM<SensitiveInputInfo>(1, _omitFieldNames ? '' : 'sensitiveInputs', subBuilder: SensitiveInputInfo.create)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  ListSensitiveInputsResponse clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  ListSensitiveInputsResponse copyWith(void Function(ListSensitiveInputsResponse) updates) =>
+      super.copyWith((message) => updates(message as ListSensitiveInputsResponse)) as ListSensitiveInputsResponse;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  static ListSensitiveInputsResponse create() => ListSensitiveInputsResponse._();
+  @$core.override
+  ListSensitiveInputsResponse createEmptyInstance() => create();
+  @$core.pragma('dart2js:noInline')
+  static ListSensitiveInputsResponse getDefault() =>
+      _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<ListSensitiveInputsResponse>(create);
+  static ListSensitiveInputsResponse? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $pb.PbList<SensitiveInputInfo> get sensitiveInputs => $_getList(0);
+}
+
+/// Why a sensitive input request failed, attached to the error.
+class SensitiveInputError extends $pb.GeneratedMessage {
+  factory SensitiveInputError({
+    SensitiveInputErrorReason? reason,
+  }) {
+    final result = create();
+    if (reason != null) result.reason = reason;
+    return result;
+  }
+
+  SensitiveInputError._();
+
+  factory SensitiveInputError.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      create()..mergeFromBuffer(data, registry);
+  factory SensitiveInputError.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      create()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(_omitMessageNames ? '' : 'SensitiveInputError',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'livekit'), createEmptyInstance: create)
+    ..aE<SensitiveInputErrorReason>(1, _omitFieldNames ? '' : 'reason', enumValues: SensitiveInputErrorReason.values)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  SensitiveInputError clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  SensitiveInputError copyWith(void Function(SensitiveInputError) updates) =>
+      super.copyWith((message) => updates(message as SensitiveInputError)) as SensitiveInputError;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  static SensitiveInputError create() => SensitiveInputError._();
+  @$core.override
+  SensitiveInputError createEmptyInstance() => create();
+  @$core.pragma('dart2js:noInline')
+  static SensitiveInputError getDefault() =>
+      _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<SensitiveInputError>(create);
+  static SensitiveInputError? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  SensitiveInputErrorReason get reason => $_getN(0);
+  @$pb.TagNumber(1)
+  set reason(SensitiveInputErrorReason value) => $_setField(1, value);
+  @$pb.TagNumber(1)
+  $core.bool hasReason() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearReason() => $_clearField(1);
 }
 
 const $core.bool _omitFieldNames = $core.bool.fromEnvironment('protobuf.omit_field_names');

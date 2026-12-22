@@ -77,7 +77,7 @@ void main() {
     final firstHandlers = ws.handlers;
     ws.onDispose();
     final resumeUri = await awaitNewSocket(firstHandlers);
-    expect(resumeUri.queryParameters['reconnect'], '1', reason: 'cycle 1 must be a resume');
+    expect(isResumeUri(resumeUri), isTrue, reason: 'cycle 1 must be a resume');
 
     // What a server `Leave{RECONNECT}` mid-resume does.
     container.engine.setFullReconnectOnNext(true);
@@ -87,7 +87,7 @@ void main() {
 
     // The resume stops at once, and cycle 2 is the full reconnect the request asked for.
     final restartUri = await awaitNewSocket(resumeHandlers);
-    expect(restartUri.queryParameters['reconnect'], isNull, reason: 'cycle 2 must re-join, not resume');
+    expect(isResumeUri(restartUri), isFalse, reason: 'cycle 2 must re-join, not resume');
     await cancel();
 
     expect(
@@ -116,7 +116,7 @@ void main() {
     final firstHandlers = ws.handlers;
     ws.onDispose();
     final resumeUri = await awaitNewSocket(firstHandlers);
-    expect(resumeUri.queryParameters['reconnect'], '1', reason: 'cycle 1 must be a resume');
+    expect(isResumeUri(resumeUri), isTrue, reason: 'cycle 1 must be a resume');
 
     // A peer connection fails while the resume waits for its reconnect response. The full
     // reconnect that follows is attempt 1 again: on the last allowed attempt, counting the
@@ -126,7 +126,7 @@ void main() {
     final restartUri = await awaitNewSocket(resumeHandlers);
     await cancel();
 
-    expect(restartUri.queryParameters['reconnect'], isNull, reason: 'cycle 2 must re-join');
+    expect(isResumeUri(restartUri), isFalse, reason: 'cycle 2 must re-join');
     expect(attempts.toSet(), {1}, reason: 'the ended resume was counted as a failed attempt');
   });
 
@@ -142,7 +142,7 @@ void main() {
 
     // The reconnect response is still being applied, so the Leave waits behind it in the
     // serialized signal handlers while the socket closes.
-    final subscriber = container.engine.subscriber!.pc as MockPeerConnection;
+    final subscriber = container.primaryTransport.pc as MockPeerConnection;
     final gate = Completer<void>();
     subscriber.setConfigurationGate = gate.future;
     final resumeHandlers = ws.handlers;
@@ -159,7 +159,7 @@ void main() {
     ws.onDispose();
 
     final restartUri = await awaitNewSocket(resumeHandlers);
-    expect(restartUri.queryParameters['reconnect'], isNull, reason: 'the retry must be the requested re-join');
+    expect(isResumeUri(restartUri), isFalse, reason: 'the retry must be the requested re-join');
 
     // The queued Leave runs only now, while the re-join is in progress. It was already acted on,
     // so it must not request another full reconnect after this one.
@@ -212,7 +212,7 @@ void main() {
 
     // The reconnect response is still being applied, so the Leave and the close wait behind it in
     // the serialized signal handlers.
-    final subscriber = container.engine.subscriber!.pc as MockPeerConnection;
+    final subscriber = container.primaryTransport.pc as MockPeerConnection;
     final gate = Completer<void>();
     subscriber.setConfigurationGate = gate.future;
     final resumeHandlers = ws.handlers;
@@ -256,7 +256,7 @@ void main() {
     final uri = await awaitNewSocket(previousHandlers);
     await cancel();
 
-    expect(uri.queryParameters['reconnect'], isNull, reason: 'the peer-connection failure must still force a re-join');
+    expect(isResumeUri(uri), isFalse, reason: 'the peer-connection failure must still force a re-join');
     expect(roomEvents.whereType<RoomReconnectingEvent>(), isNotEmpty);
     expect(roomEvents.whereType<RoomResumingEvent>(), isEmpty);
   });
@@ -268,7 +268,7 @@ void main() {
     final firstHandlers = ws.handlers;
     ws.onDispose();
     final resumeUri = await awaitNewSocket(firstHandlers);
-    expect(resumeUri.queryParameters['reconnect'], '1', reason: 'cycle 1 must be a resume');
+    expect(isResumeUri(resumeUri), isTrue, reason: 'cycle 1 must be a resume');
 
     // The real request path, not a direct flag write: a PeerConnection reports
     // failed while the resume is in flight. handleReconnect records the
@@ -281,7 +281,7 @@ void main() {
     final restartUri = await awaitNewSocket(resumeHandlers);
     await cancel();
 
-    expect(restartUri.queryParameters['reconnect'], isNull, reason: 'the peer failure must still force a re-join');
+    expect(isResumeUri(restartUri), isFalse, reason: 'the peer failure must still force a re-join');
     expect(roomEvents.whereType<RoomReconnectingEvent>(), isNotEmpty);
     expect(container.engine.fullReconnectOnNext, isFalse, reason: 'the request must be consumed, not left stale');
     expect(
@@ -298,20 +298,22 @@ void main() {
     final firstHandlers = ws.handlers;
     ws.onDispose();
     final resumeUri = await awaitNewSocket(firstHandlers);
-    expect(resumeUri.queryParameters['reconnect'], '1', reason: 'cycle 1 must be a resume');
+    expect(isResumeUri(resumeUri), isTrue, reason: 'cycle 1 must be a resume');
 
     // The primary peer connection is down, so the resume has to wait for it.
     (container.engine.primary!.pc as MockPeerConnection).connectionState =
         RTCPeerConnectionState.RTCPeerConnectionStateDisconnected;
+    // With one peer connection the mock answers the restart offer at once, which would end the wait.
+    container.autoAnswerOffers = false;
 
     final resumeHandlers = ws.handlers;
     ws.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
     // The resume marks the subscriber as restarting right before it waits for the primary, with
     // no await in between, so from here the Leave arrives during that wait.
-    for (var i = 0; i < 200 && !container.engine.subscriber!.restartingIce; i++) {
+    for (var i = 0; i < 200 && !container.primaryTransport.restartingIce; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
-    expect(container.engine.subscriber!.restartingIce, isTrue, reason: 'the resume never waited for the primary');
+    expect(container.primaryTransport.restartingIce, isTrue, reason: 'the resume never waited for the primary');
     expect(roomEvents.whereType<RoomReconnectedEvent>(), isEmpty, reason: 'the resume must still be waiting');
 
     // The server gives up on the session. The resume used to keep waiting for
@@ -328,7 +330,7 @@ void main() {
     final restartUri = await awaitNewSocket(resumeHandlers);
     await cancel();
 
-    expect(restartUri.queryParameters['reconnect'], isNull, reason: 'the next attempt must re-join');
+    expect(isResumeUri(restartUri), isFalse, reason: 'the next attempt must re-join');
     expect(roomEvents.whereType<RoomReconnectedEvent>(), isEmpty, reason: 'the resume must not be reported done');
   });
 
@@ -343,12 +345,14 @@ void main() {
     // The primary peer connection is down, so the resume has to wait for it.
     (container.engine.primary!.pc as MockPeerConnection).connectionState =
         RTCPeerConnectionState.RTCPeerConnectionStateDisconnected;
+    // With one peer connection the mock answers the restart offer at once, which would end the wait.
+    container.autoAnswerOffers = false;
     final resumeHandlers = ws.handlers;
     ws.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
-    for (var i = 0; i < 200 && !container.engine.subscriber!.restartingIce; i++) {
+    for (var i = 0; i < 200 && !container.primaryTransport.restartingIce; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
-    expect(container.engine.subscriber!.restartingIce, isTrue, reason: 'the resume never waited for the primary');
+    expect(container.primaryTransport.restartingIce, isTrue, reason: 'the resume never waited for the primary');
 
     // The socket closes during the wait. The resume used to keep waiting for the primary until
     // its timeout, 10 seconds by default.
@@ -357,7 +361,7 @@ void main() {
     final retryUri = await awaitNewSocket(resumeHandlers);
     await cancel();
 
-    expect(retryUri.queryParameters['reconnect'], '1', reason: 'a lost signal connection is resumed again');
+    expect(isResumeUri(retryUri), isTrue, reason: 'a lost signal connection is resumed again');
     expect(sinceDrop.elapsed, lessThan(const Duration(seconds: 2)));
     expect(roomEvents.whereType<RoomReconnectedEvent>(), isEmpty);
   });
@@ -369,7 +373,7 @@ void main() {
     final firstHandlers = ws.handlers;
     ws.onDispose();
     final resumeUri = await awaitNewSocket(firstHandlers);
-    expect(resumeUri.queryParameters['reconnect'], '1', reason: 'cycle 1 must be a resume');
+    expect(isResumeUri(resumeUri), isTrue, reason: 'cycle 1 must be a resume');
 
     // The socket closes before the server answers, with no Leave, so the next attempt resumes
     // again rather than waiting out the reconnect response timeout.
@@ -379,7 +383,7 @@ void main() {
     final retryUri = await awaitNewSocket(resumeHandlers);
     await cancel();
 
-    expect(retryUri.queryParameters['reconnect'], '1', reason: 'a lost signal connection is resumed again');
+    expect(isResumeUri(retryUri), isTrue, reason: 'a lost signal connection is resumed again');
     expect(sinceDrop.elapsed, lessThan(const Duration(seconds: 2)));
     expect(roomEvents.whereType<RoomReconnectedEvent>(), isEmpty);
 
@@ -400,7 +404,7 @@ void main() {
 
     // The first response is still being applied when its socket closes. A second one waits behind
     // it in the serialized signal handlers.
-    final subscriber = container.engine.subscriber!.pc as MockPeerConnection;
+    final subscriber = container.primaryTransport.pc as MockPeerConnection;
     final gate = Completer<void>();
     subscriber.setConfigurationGate = gate.future;
     final resumeHandlers = ws.handlers;
@@ -461,15 +465,17 @@ void main() {
     // The primary peer connection is down, so the resume has to wait for it.
     (container.engine.primary!.pc as MockPeerConnection).connectionState =
         RTCPeerConnectionState.RTCPeerConnectionStateDisconnected;
+    // With one peer connection the mock answers the restart offer at once, which would end the wait.
+    container.autoAnswerOffers = false;
     final previous = ws.handlers;
     final attempt = container.engine.attemptReconnect(ClientDisconnectReason.leaveReconnect);
     await awaitNewSocket(previous);
     final resumeHandlers = ws.handlers;
     ws.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
-    for (var i = 0; i < 200 && !container.engine.subscriber!.restartingIce; i++) {
+    for (var i = 0; i < 200 && !container.primaryTransport.restartingIce; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
-    expect(container.engine.subscriber!.restartingIce, isTrue, reason: 'the resume never waited for the primary');
+    expect(container.primaryTransport.restartingIce, isTrue, reason: 'the resume never waited for the primary');
 
     await room.disconnect();
     // The attempt ends right away, not when the primary wait times out.
@@ -490,7 +496,7 @@ void main() {
     final firstHandlers = ws.handlers;
     ws.onDispose();
     final resumeUri = await awaitNewSocket(firstHandlers);
-    expect(resumeUri.queryParameters['reconnect'], '1', reason: 'cycle 1 must be a resume');
+    expect(isResumeUri(resumeUri), isTrue, reason: 'cycle 1 must be a resume');
 
     // A server that no longer has the session answers the resume with the Leave alone and closes
     // the socket. The resume used to wait for the reconnect response until its timeout, 10
@@ -510,7 +516,7 @@ void main() {
     final restartUri = await awaitNewSocket(resumeHandlers);
     await cancel();
 
-    expect(restartUri.queryParameters['reconnect'], isNull, reason: 'the next attempt must re-join');
+    expect(isResumeUri(restartUri), isFalse, reason: 'the next attempt must re-join');
     expect(sinceLeave.elapsed, lessThan(const Duration(seconds: 2)));
     expect(roomEvents.whereType<RoomReconnectedEvent>(), isEmpty, reason: 'the resume must not be reported done');
   });
@@ -524,7 +530,7 @@ void main() {
     container.engine.setFullReconnectOnNext(true);
     ws.onDispose();
     final joinUri = await awaitNewSocket(firstHandlers);
-    expect(joinUri.queryParameters['reconnect'], isNull, reason: 'cycle 1 must be a re-join');
+    expect(isResumeUri(joinUri), isFalse, reason: 'cycle 1 must be a re-join');
 
     // The node we are joining asks for another full reconnect before the join
     // completes. restartConnection used to reset the flag after joining, which
@@ -546,7 +552,7 @@ void main() {
     final secondJoinUri = await awaitNewSocket(joinHandlers);
     await cancel();
 
-    expect(secondJoinUri.queryParameters['reconnect'], isNull, reason: 'cycle 2 must be a re-join too');
+    expect(isResumeUri(secondJoinUri), isFalse, reason: 'cycle 2 must be a re-join too');
     expect(roomEvents.whereType<RoomReconnectingEvent>(), hasLength(2));
   });
 
@@ -566,7 +572,7 @@ void main() {
     ws.onDispose();
 
     final retryUri = await awaitNewSocket(resumeHandlers);
-    expect(retryUri.queryParameters['reconnect'], '1', reason: 'a severed signal is retried as a resume');
+    expect(isResumeUri(retryUri), isTrue, reason: 'a severed signal is retried as a resume');
     expect(
       roomEvents.whereType<RoomReconnectedEvent>(),
       isEmpty,

@@ -29,6 +29,57 @@ class SignalTarget extends $pb.ProtobufEnum {
   const SignalTarget._(super.value, super.name);
 }
 
+/// How proactive video FEC protection is controlled for a subscribed track.
+class FECProtectionMode extends $pb.ProtobufEnum {
+  /// No proactive FEC. Zero value, so an empty FECProtection disables FEC.
+  static const FECProtectionMode FEC_MODE_DISABLED = FECProtectionMode._(0, _omitEnumNames ? '' : 'FEC_MODE_DISABLED');
+
+  /// Fully automatic: protection follows observed packet loss, aligned with the
+  /// libwebrtc algorithm. Level is ignored.
+  static const FECProtectionMode FEC_MODE_ADAPTIVE = FECProtectionMode._(1, _omitEnumNames ? '' : 'FEC_MODE_ADAPTIVE');
+
+  /// Constant protection at the given level, regardless of packet loss.
+  static const FECProtectionMode FEC_MODE_FIXED = FECProtectionMode._(2, _omitEnumNames ? '' : 'FEC_MODE_FIXED');
+
+  /// Protection never drops below the given level; it rises adaptively under
+  /// higher packet loss and returns to that floor once loss subsides.
+  static const FECProtectionMode FEC_MODE_MINIMUM = FECProtectionMode._(3, _omitEnumNames ? '' : 'FEC_MODE_MINIMUM');
+
+  static const $core.List<FECProtectionMode> values = <FECProtectionMode>[
+    FEC_MODE_DISABLED,
+    FEC_MODE_ADAPTIVE,
+    FEC_MODE_FIXED,
+    FEC_MODE_MINIMUM,
+  ];
+
+  static final $core.List<FECProtectionMode?> _byValue = $pb.ProtobufEnum.$_initByValueList(values, 3);
+  static FECProtectionMode? valueOf($core.int value) => value < 0 || value >= _byValue.length ? null : _byValue[value];
+
+  const FECProtectionMode._(super.value, super.name);
+}
+
+/// Proactive video FEC presets, matching the publish-track protection levels.
+class FECProtectionLevel extends $pb.ProtobufEnum {
+  /// Server default, currently FEC_LEVEL_LOW.
+  static const FECProtectionLevel FEC_LEVEL_UNSPECIFIED =
+      FECProtectionLevel._(0, _omitEnumNames ? '' : 'FEC_LEVEL_UNSPECIFIED');
+  static const FECProtectionLevel FEC_LEVEL_LOW = FECProtectionLevel._(1, _omitEnumNames ? '' : 'FEC_LEVEL_LOW');
+  static const FECProtectionLevel FEC_LEVEL_MEDIUM = FECProtectionLevel._(2, _omitEnumNames ? '' : 'FEC_LEVEL_MEDIUM');
+  static const FECProtectionLevel FEC_LEVEL_HIGH = FECProtectionLevel._(3, _omitEnumNames ? '' : 'FEC_LEVEL_HIGH');
+
+  static const $core.List<FECProtectionLevel> values = <FECProtectionLevel>[
+    FEC_LEVEL_UNSPECIFIED,
+    FEC_LEVEL_LOW,
+    FEC_LEVEL_MEDIUM,
+    FEC_LEVEL_HIGH,
+  ];
+
+  static final $core.List<FECProtectionLevel?> _byValue = $pb.ProtobufEnum.$_initByValueList(values, 3);
+  static FECProtectionLevel? valueOf($core.int value) => value < 0 || value >= _byValue.length ? null : _byValue[value];
+
+  const FECProtectionLevel._(super.value, super.name);
+}
+
 class StreamState extends $pb.ProtobufEnum {
   static const StreamState ACTIVE = StreamState._(0, _omitEnumNames ? '' : 'ACTIVE');
   static const StreamState PAUSED = StreamState._(1, _omitEnumNames ? '' : 'PAUSED');

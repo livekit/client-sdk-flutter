@@ -55,8 +55,10 @@ void main() {
   late List<RoomEvent> roomEvents;
   late List<lk_models.DataPacket> sent;
 
-  Future<void> connect({ConnectOptions? connectOptions}) async {
-    await container.connectRoom(connectOptions: connectOptions);
+  Future<void> connect({ConnectOptions? connectOptions, bool singlePeerConnection = false}) async {
+    // The tests here answer offers themselves, and each group pins its mode: the publisher wait of
+    // two peer connections, or the single PC group below.
+    await container.connectRoom(connectOptions: connectOptions, singlePeerConnection: singlePeerConnection);
     // Record what is sent instead of looping it back into this room.
     for (final dc in mockDataChannels) {
       dc.onMessageSend = (message) => sent.add(lk_models.DataPacket.fromBuffer(message.binary));
@@ -67,7 +69,7 @@ void main() {
 
   setUp(() {
     resetMockDataChannels();
-    container = E2EContainer();
+    container = E2EContainer(autoAnswerOffers: false);
     room = container.room;
     ws = container.wsConnector;
     engineEvents = [];
@@ -727,7 +729,7 @@ void main() {
     /// Connects in single PC mode. The one peer connection is negotiated on join, before anything
     /// is published, and the connect waits for it, so its offer is answered here.
     Future<void> connectSinglePC(ConnectOptions connectOptions) async {
-      final connected = connect(connectOptions: connectOptions);
+      final connected = connect(connectOptions: connectOptions, singlePeerConnection: true);
       answerOffer(await waitForOffer(after: 0));
       await connected;
       expect(container.engine.subscriber, isNull, reason: 'expected one peer connection');
