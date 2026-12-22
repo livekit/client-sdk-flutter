@@ -69,6 +69,9 @@ class FakeMediaStreamTrack implements rtc.MediaStreamTrack {
   @override
   final String kind;
 
+  /// What [getSettings] reports.
+  final Map<String, dynamic> settings;
+
   @override
   String? get label => '$kind-track';
 
@@ -79,6 +82,7 @@ class FakeMediaStreamTrack implements rtc.MediaStreamTrack {
     required this.id,
     required this.kind,
     this.enabled = true,
+    this.settings = const {},
   });
 
   @override
@@ -102,7 +106,7 @@ class FakeMediaStreamTrack implements rtc.MediaStreamTrack {
   Map<String, dynamic> getConstraints() => const {};
 
   @override
-  Map<String, dynamic> getSettings() => const {};
+  Map<String, dynamic> getSettings() => settings;
 
   @override
   Future<bool> hasTorch() async => false;

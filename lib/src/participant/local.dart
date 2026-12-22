@@ -47,7 +47,6 @@ import '../types/audio_encoding.dart';
 import '../types/data_stream.dart';
 import '../types/fec_protection.dart';
 import '../types/other.dart';
-import '../types/video_dimensions.dart';
 import 'participant.dart';
 
 import '../utils.dart'
@@ -321,23 +320,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
       }
     }
 
-    // use finalraints passed to getUserMedia by default
-    VideoDimensions dimensions = track.currentOptions.params.dimensions;
-
-    if (kIsWeb || lkPlatformIsMobile()) {
-      // getSettings() is only implemented for Web & Mobile
-      try {
-        // try to use getSettings for more accurate resolution
-        final settings = track.mediaStreamTrack.getSettings();
-        if ((settings['width'] is int && settings['width'] as int > 0) &&
-            (settings['height'] is int && settings['height'] as int > 0)) {
-          dimensions = dimensions.copyWith(width: settings['width'] as int);
-          dimensions = dimensions.copyWith(height: settings['height'] as int);
-        }
-      } catch (_) {
-        logger.warning('Failed to call `mediaStreamTrack.getSettings()`');
-      }
-    }
+    final dimensions = Utils.capturedDimensions(track);
 
     logger.fine('Compute encodings with resolution: ${dimensions}, options: ${publishOptions}');
 
@@ -961,14 +944,14 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
       );
     }
 
-    final encodings = Utils.computeTrackBackupEncodings(track, backupCodecOpts);
+    final dimensions = Utils.capturedDimensions(track);
+    final encodings = Utils.computeTrackBackupEncodings(track, backupCodecOpts, dimensions: dimensions);
     if (encodings == null) {
       logger.fine('backup codec has been disabled, ignoring request to add additional codec for track');
       return;
     }
 
     final simulcastTrack = track.addSimulcastTrack(backupCodec, encodings);
-    final dimensions = track.currentOptions.params.dimensions;
 
     final layers = Utils.computeVideoLayers(dimensions, encodings, isSVCCodec(backupCodec));
 

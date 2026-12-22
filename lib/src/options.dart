@@ -524,8 +524,8 @@ class VideoPublishOptions extends PublishOptions {
   /// `enableFlexFec` in [LiveKitClient.initialize], both enabled by default, and a server with upstream FlexFEC
   /// enabled. Change it for a published track with [LocalTrackPublication.setFecProtection].
   ///
-  /// A backup codec uses the same protection as the primary codec. With simulcast, the repair packets protect only
-  /// the base layer.
+  /// A backup codec uses the same protection as the primary codec. Only a track sent as a single stream is protected
+  /// ([simulcast] `false`, or an SVC codec): WebRTC sends no repair packets for a simulcast track.
   ///
   /// Supported on Android, iOS, macOS, Windows and Linux. It is ignored on the web.
   ///

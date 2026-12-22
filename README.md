@@ -227,7 +227,7 @@ and both stay off. It is also where `bypassVoiceProcessing` and Android's `initi
 
 It also enables FlexFEC forward error correction for published video by default (Android, iOS, macOS, Windows and
 Linux); pass `enableFlexFec: false` to opt out for the whole process. Within a room, FlexFEC is controlled by
-`RoomOptions.enableFlexFec`, enabled by default: published video tracks add adaptive repair packets, and subscribed video tracks request adaptive repair packets from the server.
+`RoomOptions.enableFlexFec`, enabled by default: video tracks published as a single stream (`simulcast: false` or an SVC codec) add adaptive repair packets, and subscribed video tracks request adaptive repair packets from the server.
 Choose the protection per track with `VideoPublishOptions.fecProtection`, and change it at any time with
 `LocalTrackPublication.setFecProtection` or `RemoteTrackPublication.setFecProtection`. With
 `RoomOptions(enableFlexFec: false)`, `flexfec-03` is negotiated in neither direction.

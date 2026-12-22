@@ -277,6 +277,9 @@ void main() {
   });
 
   group('backup codec encodings', () {
+    List<rtc.RTCRtpEncoding>? backupEncodings(LocalVideoTrack track, BackupVideoCodec backup) =>
+        Utils.computeTrackBackupEncodings(track, backup, dimensions: Utils.capturedDimensions(track));
+
     LocalVideoTrack cameraTrack() => LocalVideoTrack(
       TrackSource.camera,
       FakeMediaStream('camera-stream'),
@@ -284,11 +287,15 @@ void main() {
       const CameraCaptureOptions(params: VideoParametersPresets.h720_169),
     );
 
-    LocalVideoTrack screenShareTrack() => LocalVideoTrack(
+    LocalVideoTrack screenShareTrack({
+      VideoParameters params = VideoParametersPresets.screenShareH1080FPS15,
+      double? maxFrameRate,
+      Map<String, dynamic> settings = const {},
+    }) => LocalVideoTrack(
       TrackSource.screenShareVideo,
       FakeMediaStream('screen-stream'),
-      FakeMediaStreamTrack(id: 'screen-1', kind: 'video'),
-      const ScreenShareCaptureOptions(params: VideoParametersPresets.screenShareH1080FPS15),
+      FakeMediaStreamTrack(id: 'screen-1', kind: 'video', settings: settings),
+      ScreenShareCaptureOptions(params: params, maxFrameRate: maxFrameRate),
     );
 
     void expectSingle(List<rtc.RTCRtpEncoding>? encodings, VideoEncoding expected) {
@@ -298,7 +305,7 @@ void main() {
     }
 
     test('caps a single stream by its dimensions when no encoding is set', () {
-      final encodings = Utils.computeTrackBackupEncodings(cameraTrack(), const BackupVideoCodec(simulcast: false));
+      final encodings = backupEncodings(cameraTrack(), const BackupVideoCodec(simulcast: false));
 
       expectSingle(encodings, VideoParametersPresets.h720_169.encoding!);
       final layers = Utils.computeVideoLayers(VideoDimensionsPresets.h720_169, encodings, false);
@@ -307,8 +314,32 @@ void main() {
 
     test('caps a single-stream screen share with the screen share presets', () {
       expectSingle(
-        Utils.computeTrackBackupEncodings(screenShareTrack(), const BackupVideoCodec(simulcast: false)),
+        backupEncodings(screenShareTrack(), const BackupVideoCodec(simulcast: false)),
         VideoParametersPresets.screenShareH1080FPS15.encoding!,
+      );
+    });
+
+    test('does not cap a screen share below its capture frame rate', () {
+      const backup = BackupVideoCodec(simulcast: false);
+      const fps5 = VideoParametersPresets.screenShareH720FPS5;
+      const fps15 = VideoParametersPresets.screenShareH720FPS15;
+
+      expectSingle(backupEncodings(screenShareTrack(params: fps5), backup), fps5.encoding!);
+      expectSingle(backupEncodings(screenShareTrack(params: fps15), backup), fps15.encoding!);
+      // maxFrameRate overrides the frame rate of the capture preset
+      expectSingle(backupEncodings(screenShareTrack(params: fps5, maxFrameRate: 15), backup), fps15.encoding!);
+    });
+
+    test('uses the captured dimensions where the platform reports them', () {
+      final track = screenShareTrack(settings: {'width': 2560, 'height': 1440});
+      final dimensions = Utils.capturedDimensions(track, readSettings: true);
+
+      expect(dimensions, const VideoDimensions(2560, 1440));
+      expect(Utils.capturedDimensions(track, readSettings: false), VideoDimensionsPresets.h1080_169);
+      expect(Utils.capturedDimensions(screenShareTrack(), readSettings: true), VideoDimensionsPresets.h1080_169);
+      expectSingle(
+        Utils.computeTrackBackupEncodings(track, const BackupVideoCodec(simulcast: false), dimensions: dimensions),
+        VideoParametersPresets.screenShareH1080FPS30.encoding!,
       );
     });
 
@@ -316,12 +347,12 @@ void main() {
       const encoding = VideoEncoding(maxBitrate: 432 * 1000, maxFramerate: 12);
       const backup = BackupVideoCodec(simulcast: false, encoding: encoding);
 
-      expectSingle(Utils.computeTrackBackupEncodings(cameraTrack(), backup), encoding);
-      expectSingle(Utils.computeTrackBackupEncodings(screenShareTrack(), backup), encoding);
+      expectSingle(backupEncodings(cameraTrack(), backup), encoding);
+      expectSingle(backupEncodings(screenShareTrack(), backup), encoding);
     });
 
     test('keeps the simulcast layers of a simulcast backup', () {
-      final encodings = Utils.computeTrackBackupEncodings(cameraTrack(), const BackupVideoCodec())!;
+      final encodings = backupEncodings(cameraTrack(), const BackupVideoCodec())!;
 
       expect(encodings.map((e) => e.rid), ['q', 'h', 'f']);
       expect(encodings.last.maxBitrate, VideoParametersPresets.h720_169.encoding!.maxBitrate);
