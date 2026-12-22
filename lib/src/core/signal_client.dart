@@ -23,7 +23,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:meta/meta.dart';
 
 import '../events.dart';
-import '../exceptions.dart';
+import '../exceptions.dart' hide TimeoutException;
 import '../extensions.dart';
 import '../internal/events.dart';
 import '../logger.dart';
@@ -40,6 +40,8 @@ import '../utils.dart' show Utils, UriExt;
 
 @internal
 class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
+  static const _maxValidateTimeout = Duration(seconds: 3);
+
   ConnectionState _connectionState = ConnectionState.disconnected;
   ConnectionState get connectionState => _connectionState;
 
@@ -257,12 +259,16 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
                 forceSecure: rtcUri.isSecureScheme,
               );
 
+        final validateTimeout = connectOptions.timeouts.connection < _maxValidateTimeout
+            ? connectOptions.timeouts.connection
+            : _maxValidateTimeout;
         final validateResponse = await sdkHttpGet(
           validateUri,
           headers: {
             'Authorization': 'Bearer $token',
           },
           networkOptions: roomOptions.networkOptions,
+          timeout: validateTimeout,
         );
         if (useV1 && validateResponse.statusCode == 404) {
           finalError = ConnectException(
@@ -279,6 +285,8 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
             statusCode: validateResponse.statusCode,
           );
         }
+      } on TimeoutException {
+        // Validation timed out; keep the original socket error.
       } catch (error) {
         if (socketError.runtimeType != error.runtimeType) {
           finalError = error;

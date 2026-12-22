@@ -31,13 +31,15 @@ Future<http.Response> sdkHttpGet(
   Uri uri, {
   Map<String, String>? headers,
   NetworkOptions networkOptions = const NetworkOptions(),
-}) => _send(uri, networkOptions, (client) => client.get(uri, headers: headers));
+  Duration? timeout,
+}) => _send(uri, networkOptions, (client) => client.get(uri, headers: headers), timeout: timeout);
 
 Future<http.Response> sdkHttpHead(
   Uri uri, {
   Map<String, String>? headers,
   NetworkOptions networkOptions = const NetworkOptions(),
-}) => _send(uri, networkOptions, (client) => client.head(uri, headers: headers));
+  Duration? timeout,
+}) => _send(uri, networkOptions, (client) => client.head(uri, headers: headers), timeout: timeout);
 
 /// Sends one request on a client of its own and closes the client afterwards.
 ///
@@ -48,11 +50,13 @@ Future<http.Response> sdkHttpHead(
 Future<http.Response> _send(
   Uri uri,
   NetworkOptions networkOptions,
-  Future<http.Response> Function(http.Client client) request,
-) async {
+  Future<http.Response> Function(http.Client client) request, {
+  Duration? timeout,
+}) async {
   final client = createSdkHttpClient(networkOptions);
   try {
-    return await request(client);
+    final future = request(client);
+    return await (timeout == null ? future : future.timeout(timeout));
   } on http.ClientException catch (error, stackTrace) {
     final masked = _maskAccessToken(error, uri);
     if (identical(masked, error)) rethrow;

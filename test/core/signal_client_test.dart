@@ -19,6 +19,7 @@ import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:protobuf/protobuf.dart';
 
 import 'package:livekit_client/livekit_client.dart';
@@ -26,6 +27,8 @@ import 'package:livekit_client/src/core/signal_client.dart';
 import 'package:livekit_client/src/internal/events.dart';
 import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
 import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
+import 'package:livekit_client/src/support/http_client.dart';
+import 'package:livekit_client/src/support/websocket.dart';
 import '../mock/test_data.dart';
 import '../mock/websocket_mock.dart';
 
@@ -246,7 +249,53 @@ void main() {
       expect(connectivity.listenCount, 1);
       expect(connectivity.cancelCount, 0);
     });
+
+    test('preserves dial error and closes http client when validate times out', () async {
+      final connectivity = _FakeConnectivity([ConnectivityResult.none]);
+      final httpClient = _HangingHttpClient();
+      sdkHttpClientFactoryForTesting = (_) => httpClient;
+      connector.connectError = WebSocketException('dial failed');
+      final client = SignalClient(connector.connect, connectivity: connectivity);
+      addTearDown(() async {
+        sdkHttpClientFactoryForTesting = null;
+        await client.dispose();
+        await connectivity.close();
+      });
+
+      await expectLater(
+        client.connect(
+          exampleUri,
+          token,
+          connectOptions: const ConnectOptions(
+            timeouts: Timeouts(
+              connection: Duration(milliseconds: 50),
+              debounce: Duration(milliseconds: 20),
+              publish: Duration(seconds: 10),
+              subscribe: Duration(seconds: 10),
+              peerConnection: Duration(seconds: 10),
+              iceRestart: Duration(seconds: 10),
+            ),
+          ),
+          roomOptions: roomOptions,
+        ),
+        throwsA(isA<WebSocketException>()),
+      );
+      expect(httpClient.closed, isTrue);
+    });
   });
+}
+
+class _HangingHttpClient extends http.BaseClient {
+  bool closed = false;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) => Completer<http.StreamedResponse>().future;
+
+  @override
+  void close() {
+    closed = true;
+    super.close();
+  }
 }
 
 class _FakeConnectivity implements Connectivity {
