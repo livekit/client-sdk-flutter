@@ -40,6 +40,10 @@ class SimulcastTrackInfo {
 
   rtc.RTCRtpSender? sender;
 
+  /// The transceiver of [sender], kept so unpublish can stop it.
+  @internal
+  rtc.RTCRtpTransceiver? transceiver;
+
   List<rtc.RTCRtpEncoding>? encodings;
 
   SimulcastTrackInfo({
