@@ -67,5 +67,26 @@ void main() {
       );
       await check.dispose();
     });
+
+    test('joins on /rtc when single peer connection is on', () async {
+      final connector = MockWebSocketConnector();
+      final check = WebSocketCheck(
+        exampleUri,
+        token,
+        options: CheckerOptions(connectOptions: const ConnectOptions(singlePeerConnection: true)),
+      );
+      check.wsConnector = connector.connect;
+
+      final resultFuture = check.run();
+      while (connector.handlers == null) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      connector.onData(joinResponse.writeToBuffer());
+
+      final info = await resultFuture;
+      expect(info.status, CheckStatus.success);
+      expect(connector.uri?.path, '/rtc');
+      await check.dispose();
+    });
   });
 }

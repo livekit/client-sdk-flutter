@@ -40,7 +40,7 @@ import '../proto/livekit_rtc.pb.dart' as lk_rtc;
 import '../publication/local.dart';
 import '../support/abort_token.dart';
 import '../support/disposable.dart';
-import '../support/platform.dart' show lkPlatformIsTest, lkPlatformIs, PlatformType;
+import '../support/platform.dart' show lkBrowser, lkPlatformIsTest, lkPlatformIs, BrowserType, PlatformType;
 import '../support/region_url_provider.dart';
 import '../support/reusable_completer.dart';
 import '../support/websocket.dart';
@@ -1991,6 +1991,10 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
       _midToTrackId = event.midToTrackId;
       await subscriber.setRemoteDescription(event.sd, offerId: event.offerId);
+      // The subscriber answers, so receivers only get codec preferences once the offer created them.
+      if (!roomOptions.enableFlexFec) {
+        await _excludeFlexFecFromReceivers(await _videoReceivers(subscriber.pc));
+      }
 
       try {
         final answer = await subscriber.createAndSetAnswer(event.sd);
@@ -2125,11 +2129,17 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
           init: transceiverInit,
         );
       }
+      final videoReceivers = <rtc.RTCRtpTransceiver>[];
       for (int i = 0; i < event.numVideos; i++) {
-        await publisher!.pc.addTransceiver(
-          kind: rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo,
-          init: transceiverInit,
+        videoReceivers.add(
+          await publisher!.pc.addTransceiver(
+            kind: rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo,
+            init: transceiverInit,
+          ),
         );
+      }
+      if (!roomOptions.enableFlexFec) {
+        await _excludeFlexFecFromReceivers(videoReceivers);
       }
 
       await negotiate();
@@ -2190,27 +2200,30 @@ extension EngineInternalMethods on Engine {
     PublishOptions opts,
     List<rtc.RTCRtpEncoding>? encodings,
   ) async {
+    final publisher = this.publisher;
     if (publisher == null) {
       throw UnexpectedConnectionState('publisher is closed');
     }
 
-    if (track.mediaStreamTrack.kind == 'video' && opts is VideoPublishOptions) {
-      track.codec = opts.videoCodec;
-    }
+    final videoCodec = track.mediaStreamTrack.kind == 'video' && opts is VideoPublishOptions ? opts.videoCodec : null;
+    if (videoCodec != null) track.codec = videoCodec;
     final transceiverInit = rtc.RTCRtpTransceiverInit(
       direction: rtc.TransceiverDirection.SendOnly,
     );
     if (encodings != null) {
       transceiverInit.sendEncodings = encodings;
     }
-    final transceiver = await publisher!.pc.addTransceiver(
+    final codecPreferences = videoCodec != null && lkBrowser() != BrowserType.firefox
+        ? await preferredCodecs('video', videoCodec)
+        : null;
+    return publisher.addTransceiver(
       track: track.mediaStreamTrack,
       kind: track is LocalVideoTrack
           ? rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo
           : rtc.RTCRtpMediaType.RTCRtpMediaTypeAudio,
       init: transceiverInit,
+      codecPreferences: codecPreferences,
     );
-    return transceiver;
   }
 
   @internal
@@ -2225,6 +2238,7 @@ extension EngineInternalMethods on Engine {
     LocalTrackPublication publication,
     String videoCodec,
   ) async {
+    final publisher = this.publisher;
     if (publisher == null) {
       throw Exception('publisher is closed');
     }
@@ -2234,20 +2248,21 @@ extension EngineInternalMethods on Engine {
     if (encodings != null) {
       transceiverInit.sendEncodings = encodings;
     }
-    final transceiver = await publisher!.pc.addTransceiver(
+    final transceiver = await publisher.addTransceiver(
       track: simulcastTrack.mediaStreamTrack,
       kind: rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo,
       init: transceiverInit,
+      codecPreferences: await preferredCodecs('video', videoCodec),
     );
-    await setPreferredCodec(transceiver, track.kind.toString().toLowerCase(), videoCodec);
     return transceiver.sender;
   }
 
-  Future<void> setPreferredCodec(rtc.RTCRtpTransceiver transceiver, String kind, String videoCodec) async {
+  /// The receiver's [kind] codecs ordered so [videoCodec] comes first, or null when there are none.
+  Future<List<rtc.RTCRtpCodecCapability>?> preferredCodecs(String kind, String videoCodec) async {
     // when setting codec preferences, the capabilites need to be read from
     // the RTCRtpReceiver
     final caps = await rtc.getRtpReceiverCapabilities(kind);
-    if (caps.codecs == null) return;
+    if (caps.codecs == null) return null;
 
     logger.fine('get capabilities ${caps.codecs}');
 
@@ -2293,13 +2308,51 @@ extension EngineInternalMethods on Engine {
       }
     }
     matched.addAll([...partialMatched, ...unmatched]);
+    return matched;
+  }
+
+  /// Keeps FlexFEC (`flexfec-03`) out of what the video [receivers] negotiate, for rooms without
+  /// [RoomOptions.enableFlexFec].
+  ///
+  /// Never throws: where codec preferences are not supported, FlexFEC stays negotiable and the receivers only miss
+  /// the repair packets the room does not request anyway.
+  Future<void> _excludeFlexFecFromReceivers(List<rtc.RTCRtpTransceiver> receivers) async {
+    if (receivers.isEmpty) return;
+    final List<rtc.RTCRtpCodecCapability> codecs;
     try {
-      await transceiver.setCodecPreferences(matched);
+      final caps = await rtc.getRtpReceiverCapabilities('video');
+      codecs = [...?caps.codecs?.where((c) => c.mimeType.toLowerCase() != _flexFecMimeType)];
     } catch (e) {
-      logger.warning('setCodecPreferences failed: $e');
+      logger.warning('Failed to read the video receiver capabilities to exclude flexfec-03: $e');
+      return;
+    }
+    if (codecs.isEmpty) return;
+    for (final receiver in receivers) {
+      try {
+        await receiver.setCodecPreferences(codecs);
+      } catch (e) {
+        logger.warning('Failed to exclude flexfec-03 from a video receiver: $e');
+      }
     }
   }
+
+  /// The transceivers of [pc] that receive video only, as every transceiver of the subscriber does.
+  Future<List<rtc.RTCRtpTransceiver>> _videoReceivers(rtc.RTCPeerConnection pc) async {
+    final receivers = <rtc.RTCRtpTransceiver>[];
+    try {
+      for (final transceiver in await pc.getTransceivers()) {
+        if (transceiver.receiver.track?.kind != 'video') continue;
+        if (await transceiver.getDirection() != rtc.TransceiverDirection.RecvOnly) continue;
+        receivers.add(transceiver);
+      }
+    } catch (e) {
+      logger.warning('Failed to list the video receivers to exclude flexfec-03: $e');
+    }
+    return receivers;
+  }
 }
+
+const _flexFecMimeType = 'video/flexfec-03';
 
 Future<String?> getConnectedAddress(rtc.RTCPeerConnection pc) async {
   var selectedCandidatePairId = '';

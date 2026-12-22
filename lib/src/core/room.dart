@@ -50,6 +50,7 @@ import '../track/local/video.dart';
 import '../track/track.dart';
 import '../track/web/_audio_api.dart' if (dart.library.js_interop) '../track/web/_audio_html.dart' as audio;
 import '../types/data_stream.dart';
+import '../types/fec_protection.dart';
 import '../types/other.dart';
 import '../types/rpc.dart';
 import '../types/transcription_segment.dart';
@@ -75,6 +76,10 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
   RoomOptions get roomOptions => engine.roomOptions;
 
   final ParticipantCollection<RemoteParticipant> _remoteParticipants = ParticipantCollection();
+
+  // FlexFEC protection requested for remote video tracks before a full reconnect, keyed by track SID. The server
+  // forgets subscription settings with the old session, so each is requested again when its track is published again.
+  final Map<String, FecProtection> _fecProtectionsToRestore = {};
 
   // Remote participant creation and updates await between reading and
   // writing participant state, so overlapping signal events must not
@@ -681,6 +686,17 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       _serverRegion = null;
 
       final participants = _remoteParticipants.toList();
+
+      // Remember the requested FEC protection, to request it again on the new session. Entries for tracks that do
+      // not come back are replaced on the next full reconnect.
+      _fecProtectionsToRestore
+        ..clear()
+        ..addAll({
+          for (final participant in participants)
+            for (final publication in participant.trackPublications.values)
+              publication.sid: ?publication.requestedFecProtection,
+        });
+
       _remoteParticipants.clear();
       _activeSpeakers.clear();
       for (final participant in participants) {
@@ -1241,6 +1257,7 @@ extension RoomPrivateMethods on Room {
       await participant.dispose();
     }
     _pendingTrackQueue.clear();
+    _fecProtectionsToRestore.clear();
 
     // clean up LocalParticipant
     await localParticipant?.unpublishAllTracks();
@@ -1284,6 +1301,15 @@ extension RoomPrivateMethods on Room {
       _isRecording = room.activeRecording;
       emitWhenConnected(RoomRecordingStatusChanged(activeRecording: _isRecording));
     }
+  }
+
+  /// FlexFEC protection a new remote video publication with [trackSid] requests: the one requested before a full
+  /// reconnect, else adaptive. Null when [RoomOptions.enableFlexFec] is disabled.
+  @internal
+  FecProtection? initialFecProtection(String trackSid) {
+    final restored = _fecProtectionsToRestore.remove(trackSid);
+    if (!roomOptions.enableFlexFec) return null;
+    return restored ?? FecProtection.adaptive;
   }
 
   @internal
