@@ -20,6 +20,7 @@ import 'track/local/audio.dart';
 import 'track/local/video.dart';
 import 'track/options.dart';
 import 'types/audio_encoding.dart';
+import 'types/fec_protection.dart';
 import 'types/other.dart';
 import 'types/video_encoding.dart';
 import 'types/video_parameters.dart';
@@ -331,10 +332,14 @@ class RoomOptions {
 
   /// Negotiate FlexFEC (`flexfec-03`) forward error correction for video in this room, `true` by default.
   ///
-  /// When enabled, every subscribed video track requests adaptive repair packets from the server until changed with
-  /// [RemoteTrackPublication.setFecProtection]; the server only sends them when downstream FlexFEC is enabled on it.
-  /// When disabled, subscribed video tracks do not negotiate `flexfec-03` and
-  /// [RemoteTrackPublication.setFecProtection] is ignored.
+  /// When enabled, published video tracks add repair packets as set by
+  /// [VideoPublishOptions.fecProtection], adaptive by default, and every subscribed video track requests adaptive
+  /// repair packets from the server until changed with [RemoteTrackPublication.setFecProtection]; the server only
+  /// sends and accepts them when FlexFEC is enabled on it. Publishing FlexFEC also needs `enableFlexFec` in
+  /// [LiveKitClient.initialize], which is enabled by default.
+  ///
+  /// When disabled, `flexfec-03` is negotiated in neither direction, published video tracks send no repair packets,
+  /// and [LocalTrackPublication.setFecProtection] and [RemoteTrackPublication.setFecProtection] are ignored.
   final bool enableFlexFec;
 
   /// deprecated, use [createVisualizer] instead
@@ -439,6 +444,9 @@ class BackupVideoCodec {
   final String codec;
   // optional, when unset, it'll be computed based on dimensions and codec
   final VideoEncoding? encoding;
+
+  /// Whether the backup codec is sent with simulcast layers. Only used when
+  /// the primary publish options also enable simulcast.
   final bool simulcast;
   BackupVideoCodec copyWith({
     bool? enabled,
@@ -512,6 +520,28 @@ class VideoPublishOptions extends PublishOptions {
 
   final BackupVideoCodec backupVideoCodec;
 
+  /// FlexFEC protection this client adds to the published track, [FecProtection.adaptive] by default.
+  ///
+  /// Repair packets are sent out of the track's own bitrate, so more protection leaves less bitrate for the video
+  /// itself. They are only sent when FlexFEC was negotiated, which requires [RoomOptions.enableFlexFec] and
+  /// `enableFlexFec` in [LiveKitClient.initialize], both enabled by default, and a server with upstream FlexFEC
+  /// enabled. Change it for a published track with [LocalTrackPublication.setFecProtection].
+  ///
+  /// A backup codec uses the same protection as the primary codec. Only a track sent as a single stream is protected
+  /// ([simulcast] `false`, or an SVC codec): WebRTC sends no repair packets for a simulcast track.
+  ///
+  /// Supported on Android, iOS, macOS, Windows and Linux. It is ignored on the web.
+  ///
+  /// ```dart
+  /// await room.localParticipant?.publishVideoTrack(
+  ///   track,
+  ///   publishOptions: const VideoPublishOptions(
+  ///     fecProtection: FecProtection.minimum(FecProtectionLevel.medium),
+  ///   ),
+  /// );
+  /// ```
+  final FecProtection fecProtection;
+
   const VideoPublishOptions({
     super.name,
     super.stream,
@@ -524,6 +554,7 @@ class VideoPublishOptions extends PublishOptions {
     this.backupVideoCodec = defualtBackupVideoCodec,
     this.scalabilityMode,
     this.degradationPreference,
+    this.fecProtection = FecProtection.adaptive,
   });
 
   VideoPublishOptions copyWith({
@@ -538,6 +569,7 @@ class VideoPublishOptions extends PublishOptions {
     String? scalabilityMode,
     String? name,
     String? stream,
+    FecProtection? fecProtection,
   }) => VideoPublishOptions(
     videoEncoding: videoEncoding ?? this.videoEncoding,
     screenShareEncoding: screenShareEncoding ?? this.screenShareEncoding,
@@ -550,10 +582,12 @@ class VideoPublishOptions extends PublishOptions {
     scalabilityMode: scalabilityMode ?? this.scalabilityMode,
     name: name ?? this.name,
     stream: stream ?? this.stream,
+    fecProtection: fecProtection ?? this.fecProtection,
   );
 
   @override
-  String toString() => '${runtimeType}(videoEncoding: ${videoEncoding}, simulcast: ${simulcast})';
+  String toString() =>
+      '${runtimeType}(videoEncoding: ${videoEncoding}, simulcast: ${simulcast}, fecProtection: ${fecProtection})';
 }
 
 /// Options used when publishing audio.

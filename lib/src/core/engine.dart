@@ -2214,7 +2214,7 @@ extension EngineInternalMethods on Engine {
       transceiverInit.sendEncodings = encodings;
     }
     final codecPreferences = videoCodec != null && lkBrowser() != BrowserType.firefox
-        ? await preferredCodecs('video', videoCodec)
+        ? await preferredCodecs('video', videoCodec, removeFlexFec: !roomOptions.enableFlexFec)
         : null;
     return publisher.addTransceiver(
       track: track.mediaStreamTrack,
@@ -2252,13 +2252,20 @@ extension EngineInternalMethods on Engine {
       track: simulcastTrack.mediaStreamTrack,
       kind: rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo,
       init: transceiverInit,
-      codecPreferences: await preferredCodecs('video', videoCodec),
+      codecPreferences: await preferredCodecs('video', videoCodec, removeFlexFec: !roomOptions.enableFlexFec),
     );
     return transceiver.sender;
   }
 
   /// The receiver's [kind] codecs ordered so [videoCodec] comes first, or null when there are none.
-  Future<List<rtc.RTCRtpCodecCapability>?> preferredCodecs(String kind, String videoCodec) async {
+  ///
+  /// [removeFlexFec] also stops offering FlexFEC (`flexfec-03`), keeping the order of the other codecs. Pass it in
+  /// rooms without [RoomOptions.enableFlexFec].
+  Future<List<rtc.RTCRtpCodecCapability>?> preferredCodecs(
+    String kind,
+    String videoCodec, {
+    bool removeFlexFec = false,
+  }) async {
     // when setting codec preferences, the capabilites need to be read from
     // the RTCRtpReceiver
     final caps = await rtc.getRtpReceiverCapabilities(kind);
@@ -2271,6 +2278,9 @@ extension EngineInternalMethods on Engine {
     final List<rtc.RTCRtpCodecCapability> unmatched = [];
     for (var c in caps.codecs!) {
       final codec = c.mimeType.toLowerCase();
+      if (removeFlexFec && codec == _flexFecMimeType) {
+        continue;
+      }
       if (codec == 'audio/opus') {
         matched.add(c);
         continue;

@@ -17,6 +17,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 
 import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/utils.dart';
+import 'mock/mediastream_mock.dart';
 
 void main() {
   group('retry', () {
@@ -272,6 +273,95 @@ void main() {
       expect(topLayer.scaleResolutionDownBy, 1);
       expect(topLayer.maxFramerate, 15);
       expect(topLayer.maxBitrate, 2500000);
+    });
+  });
+
+  group('backup codec encodings', () {
+    List<rtc.RTCRtpEncoding>? backupEncodings(LocalVideoTrack track, BackupVideoCodec backup) =>
+        Utils.computeTrackBackupEncodings(track, backup, dimensions: Utils.capturedDimensions(track));
+
+    LocalVideoTrack cameraTrack() => LocalVideoTrack(
+      TrackSource.camera,
+      FakeMediaStream('camera-stream'),
+      FakeMediaStreamTrack(id: 'camera-1', kind: 'video'),
+      const CameraCaptureOptions(params: VideoParametersPresets.h720_169),
+    );
+
+    LocalVideoTrack screenShareTrack({
+      VideoParameters params = VideoParametersPresets.screenShareH1080FPS15,
+      double? maxFrameRate,
+      Map<String, dynamic> settings = const {},
+    }) => LocalVideoTrack(
+      TrackSource.screenShareVideo,
+      FakeMediaStream('screen-stream'),
+      FakeMediaStreamTrack(id: 'screen-1', kind: 'video', settings: settings),
+      ScreenShareCaptureOptions(params: params, maxFrameRate: maxFrameRate),
+    );
+
+    void expectSingle(List<rtc.RTCRtpEncoding>? encodings, VideoEncoding expected) {
+      expect(encodings, hasLength(1));
+      expect(encodings!.single.maxBitrate, expected.maxBitrate);
+      expect(encodings.single.maxFramerate, expected.maxFramerate);
+    }
+
+    test('caps a single stream by its dimensions when no encoding is set', () {
+      final encodings = backupEncodings(cameraTrack(), const BackupVideoCodec(simulcast: false));
+
+      expectSingle(encodings, VideoParametersPresets.h720_169.encoding!);
+      final layers = Utils.computeVideoLayers(VideoDimensionsPresets.h720_169, encodings, false);
+      expect(layers.single.bitrate, VideoParametersPresets.h720_169.encoding!.maxBitrate);
+    });
+
+    test('caps a single-stream screen share with the screen share presets', () {
+      expectSingle(
+        backupEncodings(screenShareTrack(), const BackupVideoCodec(simulcast: false)),
+        VideoParametersPresets.screenShareH1080FPS15.encoding!,
+      );
+    });
+
+    test('does not cap a screen share below its capture frame rate', () {
+      const backup = BackupVideoCodec(simulcast: false);
+      const fps5 = VideoParametersPresets.screenShareH720FPS5;
+      const fps15 = VideoParametersPresets.screenShareH720FPS15;
+
+      expectSingle(backupEncodings(screenShareTrack(params: fps5), backup), fps5.encoding!);
+      expectSingle(backupEncodings(screenShareTrack(params: fps15), backup), fps15.encoding!);
+      // maxFrameRate overrides the frame rate of the capture preset
+      expectSingle(backupEncodings(screenShareTrack(params: fps5, maxFrameRate: 15), backup), fps15.encoding!);
+      // without any configured frame rate the capture asks for 30 fps
+      const noRate = VideoParameters(dimensions: VideoDimensionsPresets.h720_169);
+      expectSingle(
+        backupEncodings(screenShareTrack(params: noRate), backup),
+        VideoParametersPresets.screenShareH1080FPS30.encoding!,
+      );
+    });
+
+    test('uses the captured dimensions where the platform reports them', () {
+      final track = screenShareTrack(settings: {'width': 2560, 'height': 1440});
+      final dimensions = Utils.capturedDimensions(track, readSettings: true);
+
+      expect(dimensions, const VideoDimensions(2560, 1440));
+      expect(Utils.capturedDimensions(track, readSettings: false), VideoDimensionsPresets.h1080_169);
+      expect(Utils.capturedDimensions(screenShareTrack(), readSettings: true), VideoDimensionsPresets.h1080_169);
+      expectSingle(
+        Utils.computeTrackBackupEncodings(track, const BackupVideoCodec(simulcast: false), dimensions: dimensions),
+        VideoParametersPresets.screenShareH1080FPS30.encoding!,
+      );
+    });
+
+    test('keeps an explicit encoding', () {
+      const encoding = VideoEncoding(maxBitrate: 432 * 1000, maxFramerate: 12);
+      const backup = BackupVideoCodec(simulcast: false, encoding: encoding);
+
+      expectSingle(backupEncodings(cameraTrack(), backup), encoding);
+      expectSingle(backupEncodings(screenShareTrack(), backup), encoding);
+    });
+
+    test('keeps the simulcast layers of a simulcast backup', () {
+      final encodings = backupEncodings(cameraTrack(), const BackupVideoCodec())!;
+
+      expect(encodings.map((e) => e.rid), ['q', 'h', 'f']);
+      expect(encodings.last.maxBitrate, VideoParametersPresets.h720_169.encoding!.maxBitrate);
     });
   });
 

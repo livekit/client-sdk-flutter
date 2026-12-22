@@ -394,6 +394,7 @@ class Utils {
     required VideoDimensions dimensions,
     required List<VideoParameters> presets,
     String? codec,
+    double? frameRate,
   }) {
     assert(presets.isNotEmpty, 'presets should not be empty');
     VideoEncoding result = presets.first.encoding!;
@@ -403,7 +404,8 @@ class Utils {
 
     for (final preset in presets) {
       result = preset.encoding!;
-      if (preset.dimensions.width >= size) break;
+      // presets of the same size can differ in frame rate
+      if (preset.dimensions.width >= size && preset.encoding!.maxFramerate >= (frameRate ?? 0)) break;
     }
 
     // presets are based on the assumption of vp8 as a codec
@@ -660,19 +662,66 @@ class Utils {
     );
   }
 
+  /// The dimensions [track] is captured with, or the requested ones where the platform does not report them.
+  @internal
+  static VideoDimensions capturedDimensions(
+    LocalVideoTrack track, {
+    @visibleForTesting bool? readSettings,
+  }) {
+    final requested = track.currentOptions.params.dimensions;
+    // getSettings() is only implemented for Web & Mobile
+    if (!(readSettings ?? (kIsWeb || lkPlatformIsMobile()))) {
+      return requested;
+    }
+    try {
+      final settings = track.mediaStreamTrack.getSettings();
+      final width = settings['width'];
+      final height = settings['height'];
+      if (width is int && width > 0 && height is int && height > 0) {
+        return VideoDimensions(width, height);
+      }
+    } catch (_) {
+      logger.warning('Failed to call `mediaStreamTrack.getSettings()`');
+    }
+    return requested;
+  }
+
   @internal
   static List<rtc.RTCRtpEncoding>? computeTrackBackupEncodings(
     LocalVideoTrack track,
-    BackupVideoCodec backupOpts,
-  ) {
+    BackupVideoCodec backupOpts, {
+    required VideoDimensions dimensions,
+  }) {
+    final isScreenShare = track.source == TrackSource.screenShareVideo;
+
+    var encoding = backupOpts.encoding;
+    if (encoding == null && !backupOpts.simulcast) {
+      // computeVideoEncodings leaves a single stream without an encoding
+      // uncapped, but the backup promises one based on dimensions and codec.
+      encoding = _findAppropriateEncoding(
+        isScreenShare: isScreenShare,
+        dimensions: dimensions,
+        presets: _presetsForDimensions(isScreenShare: isScreenShare, dimensions: dimensions),
+        codec: backupOpts.codec.toLowerCase(),
+        // a screen share preset can be as slow as 5 fps, don't cap below the capture rate
+        frameRate: isScreenShare
+            ? track.currentOptions.maxFrameRate ??
+                  (track.currentOptions.params.encoding?.maxFramerate ?? VideoParameters.defaultCaptureFrameRate)
+                      .toDouble()
+            : null,
+      );
+    }
+
     final opts = VideoPublishOptions(
       videoCodec: backupOpts.codec,
-      videoEncoding: backupOpts.encoding,
+      videoEncoding: encoding,
+      // computeVideoEncodings reads this one for a screen share
+      screenShareEncoding: encoding,
       simulcast: backupOpts.simulcast,
     );
     final encodings = computeVideoEncodings(
-      isScreenShare: track.source == TrackSource.screenShareVideo,
-      dimensions: track.currentOptions.params.dimensions,
+      isScreenShare: isScreenShare,
+      dimensions: dimensions,
       options: opts,
     );
     return encodings;

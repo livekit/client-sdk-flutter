@@ -24,10 +24,12 @@ Map<String, dynamic> liveKitWebRTCInitializeOptions({
   required bool includeAndroidAudioConfiguration,
   bool enableWARP = false,
   bool zeroPlayoutDelay = false,
+  bool enableFlexFec = false,
 }) => {
   if (bypassVoiceProcessing) 'bypassVoiceProcessing': bypassVoiceProcessing,
   if (includeAndroidAudioConfiguration && initialAudioSessionOptions != null)
     'androidAudioConfiguration': androidAudioSessionConfigurationToMap(initialAudioSessionOptions.android),
   if (enableWARP) 'enableWARP': enableWARP,
   if (zeroPlayoutDelay) 'zeroPlayoutDelay': zeroPlayoutDelay,
+  if (enableFlexFec) 'enableFlexFec': enableFlexFec,
 };

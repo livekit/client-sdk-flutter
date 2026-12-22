@@ -58,6 +58,10 @@ class VideoParameters implements Comparable<VideoParameters> {
     return result;
   }
 
+  /// The frame rate requested from the capture device when [encoding] is not set.
+  @internal
+  static const defaultCaptureFrameRate = 30;
+
   //
   // TODO: Return constraints that will work for all platforms (Web & Mobile)
   // https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia
@@ -65,7 +69,7 @@ class VideoParameters implements Comparable<VideoParameters> {
   Map<String, dynamic> toMediaConstraintsMap() => <String, dynamic>{
     'width': dimensions.width,
     'height': dimensions.height,
-    'frameRate': encoding?.maxFramerate ?? 30,
+    'frameRate': encoding?.maxFramerate ?? defaultCaptureFrameRate,
   };
 }
 
