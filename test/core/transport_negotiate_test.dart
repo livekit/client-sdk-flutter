@@ -108,6 +108,52 @@ class _SlowRemoteDescriptionPeerConnection extends MockPeerConnection {
 
 void main() {
   group('Transport.negotiate', () {
+    test('does not signal an applied offer whose callback completes after disposal', () async {
+      final gate = Completer<void>();
+      final pc = MockPeerConnection()..setLocalDescriptionGate = gate.future;
+      final transport = await Transport.create(
+        (Map<String, dynamic> configuration, [Map<String, dynamic>? constraints]) async => pc,
+        connectOptions: const ConnectOptions(),
+      );
+      final offers = <int>[];
+      transport.onOffer = (_, id) => offers.add(id);
+
+      final negotiation = transport.createAndSendOffer();
+      await pc.setLocalDescriptionHeld.future;
+      await transport.dispose();
+      gate.complete();
+      await negotiation;
+
+      expect(offers, isEmpty);
+    });
+
+    test('a second offer requested while the first applies renegotiates after its answer', () async {
+      final gate = Completer<void>();
+      final pc = MockPeerConnection()..setLocalDescriptionGate = gate.future;
+      final transport = await Transport.create(
+        (Map<String, dynamic> configuration, [Map<String, dynamic>? constraints]) async => pc,
+        connectOptions: const ConnectOptions(),
+      );
+      addTearDown(transport.dispose);
+      final offers = <int>[];
+      transport.onOffer = (_, id) => offers.add(id);
+
+      final first = transport.createAndSendOffer();
+      await pc.setLocalDescriptionHeld.future;
+      // Requested while the first offer is still being applied, the way a second debounce fires.
+      // It queues on the offer lock, finds a local offer already pending and defers to
+      // [Transport.renegotiate] instead of sending a second one.
+      final second = transport.createAndSendOffer();
+      gate.complete();
+      await Future.wait([first, second]);
+
+      expect(transport.renegotiate, isTrue);
+      expect(offers, [1]);
+
+      await transport.setRemoteDescription(rtc.RTCSessionDescription('v=0', 'answer'), offerId: 1);
+      expect(offers, [1, 2]);
+    });
+
     test('sends an offer that was requested while the answer to the previous one is applied', () async {
       final pc = _SlowRemoteDescriptionPeerConnection();
       final transport = await Transport.create(

@@ -641,6 +641,7 @@ class Transport extends Disposable {
     } catch (e) {
       throw NegotiationError(e.toString());
     }
+    if (isDisposed) return;
     // setMungedSDP falls back to the unmunged SDP on rejection. Only consume the one-shot
     // hint once the SDP carrying it has been accepted locally.
     if (appliedVideoStartBitrate && offer.sdp == mungedSdp) {

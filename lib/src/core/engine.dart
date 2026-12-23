@@ -596,16 +596,8 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         if (_subscriberPrimary || _singlePCMode) {
           // make sure publisher transport is connected
           await ensurePublisherConnected();
-
-          // wait for data channel to open (if not already)
-          if (_publisherDataChannelState(reliability) != rtc.RTCDataChannelState.RTCDataChannelOpen) {
-            logger.fine('Waiting for data channel ${reliability} to open...');
-            await events.waitFor<PublisherDataChannelStateUpdatedEvent>(
-              filter: (event) => event.type == reliability,
-              duration: connectOptions.timeouts.connection,
-            );
-          }
         }
+        await _waitForPublisherDataChannel(reliability);
 
         // chose data channel
         channel = _publisherDataChannel(reliability);
@@ -723,6 +715,43 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     final aligned = await read();
     if (aligned == null) return;
     _reliableMessageBuffer.alignBufferedAmount(aligned);
+  }
+
+  Future<void> _waitForPublisherDataChannel(Reliability reliability) async {
+    final elapsed = Stopwatch()..start();
+    final timeout = connectOptions.timeouts.connection;
+    while (true) {
+      if (_isClosed || isDisposed) {
+        throw UnexpectedConnectionState('Engine disconnected');
+      }
+      final channel = _publisherDataChannel(reliability);
+      if (channel == null) {
+        throw UnexpectedStateException('Data channel for $reliability is null');
+      }
+      final state = channel.state;
+      if (state == rtc.RTCDataChannelState.RTCDataChannelOpen) return;
+      if (state == rtc.RTCDataChannelState.RTCDataChannelClosing ||
+          state == rtc.RTCDataChannelState.RTCDataChannelClosed) {
+        throw UnexpectedConnectionState('Data channel for $reliability closed before opening');
+      }
+      final remaining = timeout - elapsed.elapsed;
+      if (remaining <= Duration.zero) throw TimeoutException('Data channel for $reliability did not open');
+      final event = await events.waitFor<EngineEvent>(
+        duration: remaining,
+        filter: (event) =>
+            event is EngineClosingEvent ||
+            event is EngineDisconnectedEvent ||
+            (event is PublisherDataChannelStateUpdatedEvent &&
+                event.type == reliability &&
+                event.state != rtc.RTCDataChannelState.RTCDataChannelConnecting),
+      );
+      // Terminal on the event itself, not on the flags it travels with: the one emission that
+      // does not set `_isClosed` first is a failed initial connect, and the wait has to end there
+      // too instead of running out the connection timeout.
+      if (event is EngineClosingEvent || event is EngineDisconnectedEvent) {
+        throw UnexpectedConnectionState('Engine disconnected');
+      }
+    }
   }
 
   Future<void> _publisherEnsureConnected() async {
@@ -2187,10 +2216,6 @@ extension EnginePrivateMethods on Engine {
   // publisher data channel for the reliability
   rtc.RTCDataChannel? _publisherDataChannel(Reliability reliability) =>
       reliability == Reliability.reliable ? _reliableDCPub : _lossyDCPub;
-
-  // state of the publisher data channel
-  rtc.RTCDataChannelState _publisherDataChannelState(Reliability reliability) =>
-      _publisherDataChannel(reliability)?.state ?? rtc.RTCDataChannelState.RTCDataChannelClosed;
 }
 
 extension EngineInternalMethods on Engine {
