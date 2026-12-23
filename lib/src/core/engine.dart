@@ -736,7 +736,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       }
       final remaining = timeout - elapsed.elapsed;
       if (remaining <= Duration.zero) throw TimeoutException('Data channel for $reliability did not open');
-      await events.waitFor<EngineEvent>(
+      final event = await events.waitFor<EngineEvent>(
         duration: remaining,
         filter: (event) =>
             event is EngineClosingEvent ||
@@ -745,6 +745,12 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
                 event.type == reliability &&
                 event.state != rtc.RTCDataChannelState.RTCDataChannelConnecting),
       );
+      // Terminal on the event itself, not on the flags it travels with: the one emission that
+      // does not set `_isClosed` first is a failed initial connect, and the wait has to end there
+      // too instead of running out the connection timeout.
+      if (event is EngineClosingEvent || event is EngineDisconnectedEvent) {
+        throw UnexpectedConnectionState('Engine disconnected');
+      }
     }
   }
 
