@@ -203,6 +203,9 @@ void main() {
     /// Makes rtpSenderSetFecProtection fail the way a platform error does.
     late bool failFecCalls;
 
+    /// Makes reading the codec capabilities fail, so no backup codec sender can be created.
+    late bool failCapabilities;
+
     Future<void> connect([RoomOptions roomOptions = const RoomOptions()]) async {
       container = E2EContainer(roomOptions: roomOptions, peerConnectionCreate: _FecPeerConnection.create);
       // Answer every AddTrackRequest the way the server does.
@@ -240,9 +243,13 @@ void main() {
       _FecPeerConnection.created.clear();
       fecCalls = [];
       failFecCalls = false;
+      failCapabilities = false;
       messenger.setMockMethodCallHandler(webrtcChannel, (call) async {
         switch (call.method) {
           case 'getRtpReceiverCapabilities':
+            if (failCapabilities) {
+              throw PlatformException(code: 'getRtpReceiverCapabilitiesFailed');
+            }
             return <String, dynamic>{
               'codecs': (call.arguments as Map)['kind'] == 'video'
                   ? _videoCodecs
@@ -390,6 +397,29 @@ void main() {
 
       expect(protectionOf(backupSender.senderId), {'mode': 'fixed', 'protectionFactor': 0.25});
       expect(transceiverOf(backupSender).codecPreferences, contains(_flexFec));
+    });
+
+    test('publishes a backup codec again after its sender could not be created', () async {
+      final pub = await participant().publishVideoTrack(
+        _videoTrack(),
+        publishOptions: const VideoPublishOptions(videoCodec: 'vp9'),
+      );
+      final track = pub.track!;
+      final vp8Requested = [
+        lk_rtc.SubscribedCodec(
+          codec: 'vp8',
+          qualities: [lk_rtc.SubscribedQuality(quality: lk_models.VideoQuality.HIGH, enabled: true)],
+        ),
+      ];
+
+      failCapabilities = true;
+      await expectLater(participant().publishAdditionalCodecForPublication(pub, 'vp8'), throwsA(anything));
+      expect(await track.setPublishingCodecs(vp8Requested, track), ['vp8'], reason: 'the codec is still missing');
+
+      failCapabilities = false;
+      await participant().publishAdditionalCodecForPublication(pub, 'vp8');
+      expect(track.simulcastCodecs['vp8']!.sender, isNotNull);
+      expect(await track.setPublishingCodecs(vp8Requested, track), isEmpty);
     });
 
     test('keeps FlexFEC for a simulcast backup codec sender', () async {
