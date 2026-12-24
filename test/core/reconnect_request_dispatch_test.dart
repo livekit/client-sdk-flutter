@@ -30,6 +30,7 @@ library;
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:logging/logging.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' show RTCPeerConnectionState;
 
 import 'package:livekit_client/livekit_client.dart';
@@ -306,14 +307,31 @@ void main() {
     // With one peer connection the mock answers the restart offer at once, which would end the wait.
     container.autoAnswerOffers = false;
 
+    // Marks that the resume has reached its wait for the primary connection.
+    var waitingForPrimary = false;
+    final previousLogLevel = Logger.root.level;
+    Logger.root.level = Level.ALL;
+    final logSub = Logger.root.onRecord.listen((record) {
+      if (record.message.contains('resumeConnection: Waiting for primary to connect')) {
+        waitingForPrimary = true;
+      }
+    });
+    addTearDown(() async {
+      await logSub.cancel();
+      Logger.root.level = previousLogLevel;
+    });
     final resumeHandlers = ws.handlers;
     ws.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
-    // The resume marks the subscriber as restarting right before it waits for the primary, with
+    // The resume starts waiting for the primary right after it logs that it waits, with
     // no await in between, so from here the Leave arrives during that wait.
-    for (var i = 0; i < 200 && !container.primaryTransport.restartingIce; i++) {
+    for (var i = 0; i < 200 && !(waitingForPrimary || container.engine.publisher!.restartingIce); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
-    expect(container.primaryTransport.restartingIce, isTrue, reason: 'the resume never waited for the primary');
+    expect(
+      waitingForPrimary || container.engine.publisher!.restartingIce,
+      isTrue,
+      reason: 'the resume never waited for the primary',
+    );
     expect(roomEvents.whereType<RoomReconnectedEvent>(), isEmpty, reason: 'the resume must still be waiting');
 
     // The server gives up on the session. The resume used to keep waiting for
@@ -347,12 +365,29 @@ void main() {
         RTCPeerConnectionState.RTCPeerConnectionStateDisconnected;
     // With one peer connection the mock answers the restart offer at once, which would end the wait.
     container.autoAnswerOffers = false;
+    // Marks that the resume has reached its wait for the primary connection.
+    var waitingForPrimary = false;
+    final previousLogLevel = Logger.root.level;
+    Logger.root.level = Level.ALL;
+    final logSub = Logger.root.onRecord.listen((record) {
+      if (record.message.contains('resumeConnection: Waiting for primary to connect')) {
+        waitingForPrimary = true;
+      }
+    });
+    addTearDown(() async {
+      await logSub.cancel();
+      Logger.root.level = previousLogLevel;
+    });
     final resumeHandlers = ws.handlers;
     ws.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
-    for (var i = 0; i < 200 && !container.primaryTransport.restartingIce; i++) {
+    for (var i = 0; i < 200 && !(waitingForPrimary || container.engine.publisher!.restartingIce); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
-    expect(container.primaryTransport.restartingIce, isTrue, reason: 'the resume never waited for the primary');
+    expect(
+      waitingForPrimary || container.engine.publisher!.restartingIce,
+      isTrue,
+      reason: 'the resume never waited for the primary',
+    );
 
     // The socket closes during the wait. The resume used to keep waiting for the primary until
     // its timeout, 10 seconds by default.
@@ -470,12 +505,29 @@ void main() {
     final previous = ws.handlers;
     final attempt = container.engine.attemptReconnect(ClientDisconnectReason.leaveReconnect);
     await awaitNewSocket(previous);
+    // Marks that the resume has reached its wait for the primary connection.
+    var waitingForPrimary = false;
+    final previousLogLevel = Logger.root.level;
+    Logger.root.level = Level.ALL;
+    final logSub = Logger.root.onRecord.listen((record) {
+      if (record.message.contains('resumeConnection: Waiting for primary to connect')) {
+        waitingForPrimary = true;
+      }
+    });
+    addTearDown(() async {
+      await logSub.cancel();
+      Logger.root.level = previousLogLevel;
+    });
     final resumeHandlers = ws.handlers;
     ws.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
-    for (var i = 0; i < 200 && !container.primaryTransport.restartingIce; i++) {
+    for (var i = 0; i < 200 && !(waitingForPrimary || container.engine.publisher!.restartingIce); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
-    expect(container.primaryTransport.restartingIce, isTrue, reason: 'the resume never waited for the primary');
+    expect(
+      waitingForPrimary || container.engine.publisher!.restartingIce,
+      isTrue,
+      reason: 'the resume never waited for the primary',
+    );
 
     await room.disconnect();
     // The attempt ends right away, not when the primary wait times out.
