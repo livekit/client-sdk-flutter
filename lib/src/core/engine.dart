@@ -1032,7 +1032,10 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
           ),
         );
         logger.fine('subscriber connectionState: $state');
-        if (state.isDisconnected() || state.isFailed()) {
+        // A peer connection of a running full reconnect can fail and then connect before the
+        // attempt ends. The attempt checks its peer connections before it succeeds, so a request from
+        // here would only start another full reconnect after it.
+        if (!_attemptIsFullReconnect && (state.isDisconnected() || state.isFailed())) {
           await handleReconnect(
             state.isFailed()
                 ? ClientDisconnectReason.peerConnectionFailed
@@ -1069,7 +1072,8 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         ),
       );
       logger.fine('publisher connectionState: $state');
-      if (state.isDisconnected() || state.isFailed()) {
+      // left to the running full reconnect, as for the subscriber
+      if (!_attemptIsFullReconnect && (state.isDisconnected() || state.isFailed())) {
         await handleReconnect(
           state.isFailed() ? ClientDisconnectReason.peerConnectionFailed : ClientDisconnectReason.peerConnectionClosed,
           reconnectReason: lk_models.ReconnectReason.RR_PUBLISHER_FAILED,
@@ -1794,6 +1798,15 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
       if (_publisherRequired) {
         await ensurePublisherConnected();
+      }
+
+      // Their handlers leave failures to this attempt, and a failed or closed peer connection
+      // reports no further change. A disconnected one does, and is handled then like any other.
+      for (final transport in [subscriber, publisher]) {
+        final state = transport?.pc.connectionState;
+        if (state != null && (state.isFailed() || state == rtc.RTCPeerConnectionState.RTCPeerConnectionStateClosed)) {
+          throw MediaConnectException('restartConnection: a peer connection is $state after the join');
+        }
       }
 
       // fullReconnectOnNext is not cleared here. attemptReconnect consumed the
