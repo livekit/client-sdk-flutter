@@ -118,7 +118,9 @@ void main() {
 
       expect(track.startAttempts, 1);
       expect(reconnected, isFalse);
-      expect(unpublished, isEmpty, reason: 'the disconnect ended the session');
+      // The room's cleanup unpublishes the track, as it does every published track, and the republish that fails
+      // after it reports nothing more.
+      expect(unpublished.map((event) => event.publication.sid), ['sid_local_audio_1']);
     });
 
     test('a signal drop while a track is republished does not skip the remaining tracks', () async {
