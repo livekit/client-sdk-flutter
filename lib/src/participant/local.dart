@@ -169,6 +169,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     final List<rtc.RTCRtpEncoding> encodings = [audioEncoding.toRTCRtpEncoding()];
 
     final shouldStopOnFailure = !track.isActive;
+    String? frameKey;
     try {
       // Start capture before signaling so create-time audio processing failures
       // abort publish without creating a server-side publication.
@@ -192,8 +193,16 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
         if (publishOptions.preConnect) lk_models.AudioTrackFeature.TF_PRECONNECT_BUFFER,
       ]);
 
+      // Set before negotiating: the value is written into the answer.
+      // One key for the whole publication: getCid() follows the media track, which restartTrack replaces.
+      final key = track.getCid();
+      frameKey = key;
+      track.frameDurationKey = key;
+      room.engine.publisher?.setTrackAudioFrameDuration(key, publishOptions.frameDurationMs);
+
       Future<lk_models.TrackInfo> negotiate(AudioPublishOptions options) async {
         track.transceiver = await room.engine.createTransceiverRTCRtpSender(track, options, encodings);
+        room.engine.publisher?.setTrackAudioFrameTransceiver(key, track.transceiver);
         await room.engine.negotiate();
         return lk_models.TrackInfo();
       }
@@ -215,6 +224,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
           kind: rtc.RTCRtpMediaType.RTCRtpMediaTypeAudio,
           init: transceiverInit,
         );
+        room.engine.publisher?.setTrackAudioFrameTransceiver(key, track.transceiver);
 
         await room.engine.negotiate();
       }
@@ -255,6 +265,10 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
         } catch (stopError) {
           logger.warning('failed to stop audio track after publish failure: $stopError');
         }
+      }
+      if (frameKey != null) {
+        room.engine.publisher?.setTrackAudioFrameDuration(frameKey, null);
+        track.frameDurationKey = null;
       }
       rethrow;
     }
@@ -531,6 +545,12 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     if (track != null) {
       if (room.roomOptions.stopLocalTrackOnUnpublish) {
         await track.stop();
+      }
+
+      if (track is LocalAudioTrack) {
+        final frameKey = track.frameDurationKey;
+        if (frameKey != null) room.engine.publisher?.setTrackAudioFrameDuration(frameKey, null);
+        track.frameDurationKey = null;
       }
 
       final sender = track.transceiver?.sender;
