@@ -1625,9 +1625,14 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     logger.fine('resumeConnection: primary is connected: $isConnected');
 
     if (!isConnected) {
-      if (!_singlePCMode && subscriber != null) {
-        subscriber!.restartingIce = true;
-      }
+      // Do not hold the subscriber's candidates here. The publisher's ICE restart
+      // offer is awaited above, and by then the server's subscriber offer may
+      // already have been applied. Applying that offer clears restartingIce and
+      // flushes the candidates held so far. Setting the flag again afterwards
+      // queues every later candidate, and no further subscriber offer arrives to
+      // flush them, so the subscriber never connects and the resume times out.
+      // The server sends an offer before the candidates that belong to it, so
+      // holding them back protects nothing. Same as livekit/client-sdk-js#2054.
       logger.fine('resumeConnection: Waiting for primary to connect...');
       await abort.guard(
         events.waitFor<EnginePeerStateUpdatedEvent>(

@@ -17,6 +17,7 @@ library;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' show RTCPeerConnectionState;
+import 'package:logging/logging.dart';
 
 import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/internal/events.dart';
@@ -185,16 +186,33 @@ void main() {
     }
     expect(isResumeUri(ws.uri!), isTrue, reason: 'this test needs a resume');
 
+    // Marks that the resume has reached its wait for the primary connection.
+    var waitingForPrimary = false;
+    final previousLogLevel = Logger.root.level;
+    Logger.root.level = Level.ALL;
+    final logSub = Logger.root.onRecord.listen((record) {
+      if (record.message.contains('resumeConnection: Waiting for primary to connect')) {
+        waitingForPrimary = true;
+      }
+    });
+    addTearDown(() async {
+      await logSub.cancel();
+      Logger.root.level = previousLogLevel;
+    });
     final responded = container.engine.events.waitFor<SignalReconnectedEvent>(duration: const Duration(seconds: 2));
     ws.onData(
       lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse(lastMessageSeq: acknowledged)).writeToBuffer(),
     );
     await responded;
-    // The resume sets restartingIce right before it waits for the primary connection.
-    for (var i = 0; i < 200 && !container.primaryTransport.restartingIce; i++) {
+    // With two peer connections the resume logs that it waits for the primary right before the wait. With one, it restarts ICE on the publisher, which sets restartingIce.
+    for (var i = 0; i < 200 && !(waitingForPrimary || container.engine.publisher!.restartingIce); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
-    expect(container.primaryTransport.restartingIce, isTrue, reason: 'the resume never waited for the primary');
+    expect(
+      waitingForPrimary || container.engine.publisher!.restartingIce,
+      isTrue,
+      reason: 'the resume never waited for the primary',
+    );
 
     // The replay is over and the resume is waiting for the primary. A send here used to be parked
     // in the resend buffer, which nothing replayed again.
