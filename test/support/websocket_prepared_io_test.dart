@@ -174,6 +174,54 @@ void main() {
     expect(server.requests, ['GET', 'GET']);
   });
 
+  test('a connect that can be cancelled keeps the trust of the WebSocket client that dart:io cached', () async {
+    final server = await _SignalServer.start();
+    final wsUri = server.wsUri.toString();
+
+    // A fresh isolate: its default trust does not include the test certificate, which only the client dart:io
+    // cached inside the scoped override trusts. The dial's own client fails the handshake, and sends no request.
+    await Isolate.run<void>(() async {
+      await io.HttpOverrides.runWithHttpOverrides(
+        () async => (await io.WebSocket.connect(wsUri)).close(),
+        _TrustTestCertificate(),
+      );
+      final ws = await LiveKitWebSocket.connect(
+        Uri.parse(wsUri),
+        options: WebSocketEventHandlers(cancel: Completer<void>().future),
+      );
+      await ws.dispose();
+    });
+
+    expect(server.requests, ['GET', 'GET']);
+  });
+
+  test('a cancel leaves a dial with HttpOverrides in play to the client they create', () async {
+    final held = Completer<void>();
+    final server = await _SignalServer.start(tls: false, upgrade: (_) => held.future);
+    addTearDown(() {
+      if (!held.isCompleted) held.complete();
+    });
+
+    final cancel = Completer<void>();
+    await io.HttpOverrides.runWithHttpOverrides(() async {
+      // Such a client can have a list of proxies: closing it would start the dial to the next one.
+      unawaited(
+        LiveKitWebSocket.connect(
+          server.wsUri,
+          options: WebSocketEventHandlers(cancel: cancel.future),
+        ).then((ws) => ws.dispose(), onError: (_) => false),
+      );
+      await server.accepted(1);
+      cancel.complete();
+    }, _PlainOverrides());
+
+    await expectLater(
+      server.firstConnectionDone.timeout(const Duration(milliseconds: 500)),
+      throwsA(isA<TimeoutException>()),
+      reason: 'the cancel closed a client that HttpOverrides created',
+    );
+  });
+
   final earlyServerWrites = <String, void Function(io.Socket client)>{
     'a close': (client) => client.destroy(),
     'one byte': (client) => client.add([0x78]),
@@ -492,6 +540,8 @@ class _TrustTestCertificate extends io.HttpOverrides {
     io.SecurityContext(withTrustedRoots: false)..setTrustedCertificatesBytes(ascii.encode(localhostCertificatePem)),
   );
 }
+
+class _PlainOverrides extends io.HttpOverrides {}
 
 // A Room whose signal connects record their URL and fail.
 Room _recordingRoom(List<Uri> dialed) => Room(
