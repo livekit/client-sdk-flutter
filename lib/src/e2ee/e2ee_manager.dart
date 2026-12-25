@@ -32,6 +32,8 @@ import 'options.dart';
 class E2EEManager {
   Room? _room;
   final Map<Map<String, String>, FrameCryptor> _frameCryptors = {};
+  // Kept here because the key provider holds it weakly.
+  late final Future<void> Function(String? participantId) _keyIndexListener = _onKeyIndexChanged;
   final BaseKeyProvider _keyProvider;
   final Algorithm _algorithm = Algorithm.kAesGcm;
   DataPacketCryptor? _dataPacketCryptor;
@@ -47,6 +49,7 @@ class E2EEManager {
     if (_room != room) {
       await _cleanUp();
       _room = room;
+      _keyProvider.addKeyIndexListener(_keyIndexListener);
       _listener = _room!.createListener();
       _listener!
         ..on<LocalTrackPublishedEvent>((event) async {
@@ -141,6 +144,7 @@ class E2EEManager {
   }
 
   Future<void> _cleanUp() async {
+    _keyProvider.removeKeyIndexListener(_keyIndexListener);
     await _listener?.cancelAll();
     await _listener?.dispose();
     _listener = null;
@@ -189,6 +193,27 @@ class E2EEManager {
     return frameCryptor;
   }
 
+  /// Moves the local participant's sender cryptors to its current key index.
+  Future<void> _onKeyIndexChanged(String? participantId) async {
+    final identity = _room?.localParticipant?.identity;
+    if (identity == null || (participantId != null && participantId != identity)) {
+      return;
+    }
+    for (final entry in _frameCryptors.entries.toList()) {
+      // Skips remote tracks, and tracks unpublished while this loop waited.
+      if (entry.key.keys.first != identity || !_frameCryptors.containsKey(entry.key)) {
+        continue;
+      }
+      // Read per cryptor, so a rotation that lands mid-loop wins.
+      final keyIndex = _keyProvider.getLatestIndex(identity);
+      try {
+        await entry.value.setKeyIndex(keyIndex);
+      } catch (error) {
+        logger.warning('failed to move a sender frame cryptor to key index $keyIndex: $error');
+      }
+    }
+  }
+
   /// Enable/Disable frame crypto for the sender and receiver.
   /// @param enabled true to enable, false to disable
   /// if false, the frame cryptor will pass through frames and
@@ -204,8 +229,19 @@ class E2EEManager {
   /// @param keyIndex the key index to set
   /// @param participantIdentity the identity of the participant,
   /// if null, use local participant.
+  ///
+  /// For the local participant the index is also recorded in the key
+  /// provider, so later tracks and data packets use it too. That applies to
+  /// every room using the same key provider. Give rooms with separate key
+  /// schedules separate key providers.
   Future<void> setKeyIndex(int keyIndex, {String? participantIdentity}) async {
-    participantIdentity ??= _room?.localParticipant?.identity;
+    final localIdentity = _room?.localParticipant?.identity;
+    participantIdentity ??= localIdentity;
+    if (participantIdentity == localIdentity) {
+      // Both null before join: still recorded for the shared key.
+      await _keyProvider.setCurrentKeyIndex(keyIndex, participantId: participantIdentity);
+      return;
+    }
     for (var item in _frameCryptors.entries.toList()) {
       if (item.key.keys.first == participantIdentity) {
         await item.value.setKeyIndex(keyIndex);
