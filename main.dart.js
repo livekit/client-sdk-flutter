@@ -107328,8 +107328,7 @@ k=o===!0
 h.F(B.j,"resumeConnection: primary is connected: "+k,null,null)
 s=!k?9:10
 break
-case 9:if(!q.db&&q.f!=null)q.f.w=!0
-h.F(B.j,"resumeConnection: Waiting for primary to connect...",null,null)
+case 9:h.F(B.j,"resumeConnection: Waiting for primary to connect...",null,null)
 o=t.Yy
 s=11
 return A.c(b.p8(i.f2(B.bO,new A.aq4(),new A.aq5(),o),o),$async$mK)
