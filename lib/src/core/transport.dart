@@ -846,9 +846,13 @@ class Transport extends Disposable {
       return _usedForOtherUri(allMedia, mapped, ddExtensionURI) ? null : mapped;
     }
     // reusing the last offer's id keeps the mapping stable across renegotiations,
-    // as long as libwebrtc has not since given it to one of its own extensions
+    // as long as libwebrtc has not since given it to one of its own extensions.
+    // A cached id above 14 is the two-byte form, which #1385 ties to a subscriber
+    // that decodes VP8 key frames only, so drop it when a one-byte id is still free.
     if (cachedId != 0 && !_usedForOtherUri(allMedia, cachedId, ddExtensionURI)) {
-      return cachedId;
+      if (cachedId <= 14) return cachedId;
+      final fresh = _unusedExtensionId(allMedia);
+      return fresh <= 14 ? fresh : cachedId;
     }
     return _unusedExtensionId(allMedia);
   }
@@ -872,13 +876,25 @@ class Transport extends Disposable {
 
   /// Above every id in use rather than filling gaps, so it is less likely to be
   /// an id libwebrtc allocates next, and stepping over 15, which RFC 8285 reserves.
+  ///
+  /// One-byte RTP header extension ids are 1..14. When the next id would be above
+  /// 14, use the lowest unused id in that range if one is left: #1385 shows a
+  /// subscriber decoding only VP8 key frames when the dependency descriptor is
+  /// mapped to 16, which happens once audio has taken the low ids and 14 is used.
   static int _unusedExtensionId(List<dynamic> allMedia) {
+    final used = <int>{};
     var maxId = 0;
     for (final e in _extensions(allMedia)) {
       final value = e['value'] as int;
+      used.add(value);
       if (value > maxId) maxId = value;
     }
-    return maxId + 1 == 15 ? 16 : maxId + 1;
+    final next = maxId + 1 == 15 ? 16 : maxId + 1;
+    if (next <= 14) return next;
+    for (var id = 1; id <= 14; id++) {
+      if (!used.contains(id)) return id;
+    }
+    return next;
   }
 
   /// Creates and applies an answer accepting the server's offered Opus NACK.
