@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 2.16.1
+
+### Patch Changes
+
+- Wait for the selected data channel to open before sending packets and prevent an in-flight offer from being signaled after its transport is disposed. - [#1372](https://github.com/livekit/client-sdk-flutter/pull/1372) ([@xianshijing-lk](https://github.com/xianshijing-lk))
+- Keep applying the subscriber's ICE candidates after a resume in dual peer connection mode. - [#1384](https://github.com/livekit/client-sdk-flutter/pull/1384) ([@ninglinLiu](https://github.com/ninglinLiu))
+
 ## 2.16.0
 
 ### Minor Changes
