@@ -18,9 +18,10 @@ package io.livekit.plugin
 
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
-import org.webrtc.AudioTrack
+
 import org.webrtc.AudioTrackSink
 import java.nio.ByteBuffer
 import kotlin.math.*
@@ -43,6 +44,7 @@ class Visualizer(
     private var hiPass: Int = 80
 
     private var audioFormat = AudioFormat(16, 48000, 1)
+    private var analyzerFailed = false
 
     fun stop() {
         audioTrack?.removeSink(this)
@@ -59,12 +61,25 @@ class Visualizer(
         absoluteCaptureTimestampMs: Long
     ) {
 
-        if (audioFormat.sampleRate != sampleRate || audioFormat.bitsPerSample != bitsPerSample || audioFormat.numberOfChannels != numberOfChannels) {
-            audioFormat = AudioFormat(bitsPerSample, sampleRate, numberOfChannels)
-            ffiAudioAnalyzer.configure(audioFormat)
-        }
+        if (bitsPerSample != 16 || sampleRate <= 0 || numberOfChannels !in 1..2 || numberOfFrames <= 0) return
 
-        ffiAudioAnalyzer.queueInput(audioData)
+        try {
+            if (audioFormat.sampleRate != sampleRate || audioFormat.bitsPerSample != bitsPerSample || audioFormat.numberOfChannels != numberOfChannels) {
+                val newFormat = AudioFormat(bitsPerSample, sampleRate, numberOfChannels)
+                ffiAudioAnalyzer.configure(newFormat)
+                audioFormat = newFormat
+            }
+
+            val validBytes =
+                minOf(audioData.remaining().toLong(), numberOfFrames.toLong() * numberOfChannels * 2).toInt()
+            val input = audioData.duplicate().apply { limit(position() + validBytes) }
+            ffiAudioAnalyzer.queueInput(input)
+            analyzerFailed = false
+        } catch (exception: RuntimeException) {
+            if (!analyzerFailed) Log.w("Visualizer", "Audio analysis failed", exception)
+            analyzerFailed = true
+            return
+        }
         val fft: FloatArray = ffiAudioAnalyzer.fft ?: return
 
         val averages = FloatArray(barCount)
@@ -72,15 +87,15 @@ class Visualizer(
         val sliced = fft.slice(loPass until hiPass)
         amplitudes = calculateAmplitudeBarsFromFFT(sliced, averages, barCount)
 
-        if(bands.size != amplitudes.size) {
+        if (bands.size != amplitudes.size) {
             bands = amplitudes;
         }
 
-        if(this.isCentered) {
+        if (this.isCentered) {
             amplitudes = centerBands(amplitudes)
         }
 
-        if(this.smoothTransition) {
+        if (this.smoothTransition) {
             bands = bands.mapIndexed { index, value ->
                 smoothTransition(value, amplitudes[index], 0.3f)
             }.toFloatArray()
@@ -106,7 +121,10 @@ class Visualizer(
     }
 
     init {
-        eventChannel = EventChannel(binaryMessenger, "io.livekit.audio.visualizer/eventChannel-" + audioTrack.id() + "-" + visualizerId)
+        eventChannel = EventChannel(
+            binaryMessenger,
+            "io.livekit.audio.visualizer/eventChannel-" + audioTrack.id() + "-" + visualizerId
+        )
         eventChannel?.setStreamHandler(this)
         bands = FloatArray(barCount)
         ffiAudioAnalyzer.configure(audioFormat)
@@ -114,7 +132,7 @@ class Visualizer(
     }
 }
 
-private fun centerBands(bands: FloatArray): FloatArray {
+internal fun centerBands(bands: FloatArray): FloatArray {
     val centeredBands = FloatArray(bands.size)
     var leftIndex = bands.size / 2;
     var rightIndex = leftIndex;
@@ -134,7 +152,7 @@ private fun centerBands(bands: FloatArray): FloatArray {
     return centeredBands
 }
 
-private  fun smoothTransition(from: Float, to: Float, factor: Float): Float {
+internal fun smoothTransition(from: Float, to: Float, factor: Float): Float {
     val delta = to - from
     val easedFactor = easeInOutCubic(factor)
     return from + delta * easedFactor
@@ -151,7 +169,7 @@ private fun easeInOutCubic(t: Float): Float {
 private const val MIN_CONST = 0.1f
 private const val MAX_CONST = 8.0f
 
-private fun calculateAmplitudeBarsFromFFT(
+internal fun calculateAmplitudeBarsFromFFT(
     fft: List<Float>,
     averages: FloatArray,
     barCount: Int,
@@ -207,4 +225,3 @@ private fun calculateAmplitudeBarsFromFFT(
 
     return amplitudes
 }
-
