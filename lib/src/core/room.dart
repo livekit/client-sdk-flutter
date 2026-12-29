@@ -11,6 +11,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Modified 2026-12-26 (itswork-app): Retire E2EEManager
+// via idempotent dispose() on Room.dispose(), Room.disconnect(), non-failover
+// EngineDisconnectedEvent, and failed/cancelled Room.connect() paths.
 
 import 'dart:async';
 import 'dart:typed_data' show Uint8List;
@@ -111,6 +115,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
   E2EEManager? get e2eeManager => _e2eeManager;
 
   E2EEManager? _e2eeManager;
+  E2EEManager? _ownedE2eeManager;
   bool get isRecording => _isRecording;
   bool _isRecording = false;
   bool _audioEnabled = true;
@@ -236,6 +241,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
 
     preConnectAudioBuffer = PreConnectAudioBuffer(this);
 
+    onDispose(_disposeE2eeManager);
     onDispose(() async {
       // complete pending getSid() waiters so they don't hang on teardown
       for (final completer in _pendingSidCompleters) {
@@ -262,6 +268,15 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       // dispose the engine
       await this.engine.dispose();
     });
+  }
+
+  Future<void> _disposeE2eeManager({E2EEManager? expected}) async {
+    final manager = _ownedE2eeManager;
+    if (manager == null || (expected != null && !identical(expected, manager))) return;
+    _ownedE2eeManager = null;
+    if (identical(_e2eeManager, manager)) _e2eeManager = null;
+    if (identical(engine.e2eeManager, manager)) engine.setE2eeManager(null);
+    await manager.dispose();
   }
 
   @override
@@ -345,129 +360,155 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     }
     connectOptions ??= ConnectOptions();
     _pendingTrackQueue.updateTtl(connectOptions.timeouts.subscribe);
-    // ignore: deprecated_member_use_from_same_package
-    if ((effectiveRoomOptions.encryption != null || effectiveRoomOptions.e2eeOptions != null) &&
-        engine.e2eeManager == null) {
-      if (!lkPlatformSupportsE2EE()) {
-        throw LiveKitE2EEException('E2EE is not supported on this platform');
-      }
-      // ignore: deprecated_member_use_from_same_package
-      final e2eeOptions = effectiveRoomOptions.encryption ?? effectiveRoomOptions.e2eeOptions;
-      _e2eeManager = E2EEManager(
-        e2eeOptions!.keyProvider,
-        dcEncryptionEnabled: effectiveRoomOptions.encryption != null,
-      );
-      await _e2eeManager!.setup(this);
-      engine.setE2eeManager(_e2eeManager);
-    } else {
-      _e2eeManager = engine.e2eeManager;
+    if (isDisposed) {
+      throw LiveKitE2EEException('Room has been disposed');
     }
-
-    if (_e2eeManager != null) {
-      // Disable backup codec when e2ee is enabled
-      effectiveRoomOptions = effectiveRoomOptions.copyWith(
-        defaultVideoPublishOptions: effectiveRoomOptions.defaultVideoPublishOptions.copyWith(
-          backupVideoCodec: const BackupVideoCodec(enabled: false),
-        ),
-      );
-    }
-
-    if (_regionUrlProvider?.getServerUrl().toString() != url) {
-      _regionUrl = null;
-      _regionUrlProvider = null;
-    }
-    if (isCloudUrl(Uri.parse(url))) {
-      if (_regionUrlProvider == null) {
-        _regionUrlProvider = RegionUrlProvider(
-          url: url,
-          token: token,
-          networkOptions: effectiveRoomOptions.networkOptions,
-        );
-      } else {
-        _regionUrlProvider?.updateToken(token);
-      }
-      // trigger the first fetch without waiting for a response
-      // if initial connection fails, this will speed up picking regional url
-      // on subsequent runs
-      unawaited(
-        _regionUrlProvider
-            ?.fetchRegionSettings()
-            .then((settings) {
-              _regionUrlProvider?.setServerReportedRegions(settings);
-            })
-            .catchError((e) {
-              logger.warning('could not fetch region settings $e');
-            }),
-      );
-    }
-
-    // Bridge a legacy RoomOptions speaker preference into the process-wide
-    // AudioManager once, on the first connect. Skipping it on a later manual
-    // connect of the same Room keeps a runtime speaker change from being
-    // reverted. New code should call setSpeakerOutputPreferred directly.
-    final legacySpeakerOn = effectiveRoomOptions.defaultAudioOutputOptions.speakerOn;
-    if (legacySpeakerOn != null && !_legacySpeakerBridged && lkPlatformIsMobile()) {
-      _legacySpeakerBridged = true;
-      await AudioManager.instance.setSpeakerOutputPreferred(legacySpeakerOn);
-    }
-
-    // configure audio for native platform
-    await NativeAudioManagement.start();
 
     var didConnect = false;
+    var didStartAudio = false;
+    E2EEManager? createdE2eeManager;
     _connectInProgress = true;
     try {
-      await engine.connect(
-        _regionUrl ?? url,
-        token,
-        connectOptions: connectOptions,
-        roomOptions: effectiveRoomOptions,
-        fastConnectOptions: fastConnectOptions,
-        regionUrlProvider: _regionUrlProvider,
-      );
-      didConnect = true;
-    } catch (e) {
-      logger.warning('could not connect to $url $e');
-      if (_regionUrlProvider != null && canFailOverToAnotherRegion(e)) {
-        try {
-          String? nextUrl;
-          try {
-            nextUrl = await _regionUrlProvider!.getNextBestRegionUrl();
-          } catch (error) {
-            if (error is ConnectException && (error.statusCode == 401)) {
-              rethrow;
-            }
-          }
-          if (nextUrl != null) {
-            logger.fine('Initial connection failed with ConnectionError: $e. Retrying with another region: ${nextUrl}');
-            await engine.connect(
-              nextUrl,
-              token,
-              connectOptions: connectOptions,
-              roomOptions: effectiveRoomOptions,
-              fastConnectOptions: fastConnectOptions,
-              regionUrlProvider: _regionUrlProvider,
-            );
-            didConnect = true;
-          } else {
-            rethrow;
-          }
-        } catch (error) {
-          // The cleanup for the failed attempt left the pre-connect audio
-          // buffer recording for a retry, and no retry connected. Stop it
-          // with the error, the way withPreConnectAudio ends a failed
-          // operation, so the native recorder is stopped as well.
-          await preConnectAudioBuffer.stopRecording(withError: error);
-          await preConnectAudioBuffer.reset();
-          rethrow;
+      // ignore: deprecated_member_use_from_same_package
+      if ((effectiveRoomOptions.encryption != null || effectiveRoomOptions.e2eeOptions != null) &&
+          engine.e2eeManager == null) {
+        if (!lkPlatformSupportsE2EE()) {
+          throw LiveKitE2EEException('E2EE is not supported on this platform');
+        }
+        // ignore: deprecated_member_use_from_same_package
+        final e2eeOptions = effectiveRoomOptions.encryption ?? effectiveRoomOptions.e2eeOptions;
+        final manager = E2EEManager(
+          e2eeOptions!.keyProvider,
+          dcEncryptionEnabled: effectiveRoomOptions.encryption != null,
+        );
+        _e2eeManager = manager;
+        _ownedE2eeManager = manager;
+        engine.setE2eeManager(manager);
+        createdE2eeManager = manager;
+        await manager.setup(this);
+        if (isDisposed || manager.isDisposed) {
+          throw LiveKitE2EEException('Room was disposed during E2EE setup');
         }
       } else {
-        rethrow;
+        _e2eeManager = engine.e2eeManager;
+      }
+
+      if (_e2eeManager != null) {
+        // Disable backup codec when e2ee is enabled
+        effectiveRoomOptions = effectiveRoomOptions.copyWith(
+          defaultVideoPublishOptions: effectiveRoomOptions.defaultVideoPublishOptions.copyWith(
+            backupVideoCodec: const BackupVideoCodec(enabled: false),
+          ),
+        );
+      }
+
+      if (_regionUrlProvider?.getServerUrl().toString() != url) {
+        _regionUrl = null;
+        _regionUrlProvider = null;
+      }
+      if (isCloudUrl(Uri.parse(url))) {
+        if (_regionUrlProvider == null) {
+          _regionUrlProvider = RegionUrlProvider(
+            url: url,
+            token: token,
+            networkOptions: effectiveRoomOptions.networkOptions,
+          );
+        } else {
+          _regionUrlProvider?.updateToken(token);
+        }
+        // trigger the first fetch without waiting for a response
+        // if initial connection fails, this will speed up picking regional url
+        // on subsequent runs
+        unawaited(
+          _regionUrlProvider
+              ?.fetchRegionSettings()
+              .then((settings) {
+                _regionUrlProvider?.setServerReportedRegions(settings);
+              })
+              .catchError((e) {
+                logger.warning('could not fetch region settings $e');
+              }),
+        );
+      }
+
+      // Bridge a legacy RoomOptions speaker preference into the process-wide
+      // AudioManager once, on the first connect. Skipping it on a later manual
+      // connect of the same Room keeps a runtime speaker change from being
+      // reverted. New code should call setSpeakerOutputPreferred directly.
+      final legacySpeakerOn = effectiveRoomOptions.defaultAudioOutputOptions.speakerOn;
+      if (legacySpeakerOn != null && !_legacySpeakerBridged && lkPlatformIsMobile()) {
+        _legacySpeakerBridged = true;
+        await AudioManager.instance.setSpeakerOutputPreferred(legacySpeakerOn);
+      }
+
+      // configure audio for native platform
+      await NativeAudioManagement.start();
+      didStartAudio = true;
+
+      if (isDisposed || (_ownedE2eeManager?.isDisposed ?? false)) {
+        throw LiveKitE2EEException('Room was disposed before connect completed');
+      }
+
+      try {
+        await engine.connect(
+          _regionUrl ?? url,
+          token,
+          connectOptions: connectOptions,
+          roomOptions: effectiveRoomOptions,
+          fastConnectOptions: fastConnectOptions,
+          regionUrlProvider: _regionUrlProvider,
+        );
+        didConnect = true;
+      } catch (e) {
+        logger.warning('could not connect to $url $e');
+        if (_regionUrlProvider != null && canFailOverToAnotherRegion(e)) {
+          try {
+            String? nextUrl;
+            try {
+              nextUrl = await _regionUrlProvider!.getNextBestRegionUrl();
+            } catch (error) {
+              if (error is ConnectException && (error.statusCode == 401)) {
+                rethrow;
+              }
+            }
+            if (nextUrl != null) {
+              logger.fine(
+                'Initial connection failed with ConnectionError: $e. Retrying with another region: ${nextUrl}',
+              );
+              await engine.connect(
+                nextUrl,
+                token,
+                connectOptions: connectOptions,
+                roomOptions: effectiveRoomOptions,
+                fastConnectOptions: fastConnectOptions,
+                regionUrlProvider: _regionUrlProvider,
+              );
+              didConnect = true;
+            } else {
+              rethrow;
+            }
+          } catch (error) {
+            // The cleanup for the failed attempt left the pre-connect audio
+            // buffer recording for a retry, and no retry connected. Stop it
+            // with the error, the way withPreConnectAudio ends a failed
+            // operation, so the native recorder is stopped as well.
+            await preConnectAudioBuffer.stopRecording(withError: error);
+            await preConnectAudioBuffer.reset();
+            rethrow;
+          }
+        } else {
+          rethrow;
+        }
       }
     } finally {
       _connectInProgress = false;
-      if (!didConnect) {
+      if (!didConnect && didStartAudio) {
         await NativeAudioManagement.stop();
+      }
+      if (!didConnect && createdE2eeManager != null) {
+        await _disposeE2eeManager(expected: createdE2eeManager);
+      } else if (isDisposed) {
+        await _disposeE2eeManager();
       }
     }
   }
@@ -759,6 +800,9 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
           disposeLocalParticipant: false,
           preservePreConnectAudio: _connectInProgress && event.reason != DisconnectReason.clientInitiated,
         );
+        if (!_connectInProgress || event.reason == DisconnectReason.clientInitiated) {
+          await _disposeE2eeManager();
+        }
         events.emit(RoomDisconnectedEvent(reason: event.reason));
         notifyListeners();
       }
@@ -896,12 +940,14 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     if (_disconnecting) return;
     if (engine.isClosed && !engine.isPendingReconnect && engine.connectionState == ConnectionState.disconnected) {
       logger.warning('Engine is already closed');
+      await _disposeE2eeManager();
       return;
     }
     _disconnecting = true;
     try {
       await engine.disconnect();
       await _cleanUp();
+      await _disposeE2eeManager();
     } finally {
       _disconnecting = false;
     }

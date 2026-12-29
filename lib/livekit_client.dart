@@ -25,7 +25,7 @@ export 'src/core/room_preconnect.dart';
 export 'src/data_stream/errors.dart';
 export 'src/data_stream/stream_reader.dart';
 export 'src/data_stream/stream_writer.dart';
-export 'src/e2ee/e2ee_manager.dart';
+export 'src/e2ee/e2ee_manager.dart' hide E2EEManagerLifecycle;
 export 'src/e2ee/events.dart';
 export 'src/e2ee/key_provider.dart';
 export 'src/e2ee/options.dart';
