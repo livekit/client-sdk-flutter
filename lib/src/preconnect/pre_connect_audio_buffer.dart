@@ -22,6 +22,7 @@ import '../audio/audio_frame_capture.dart';
 import '../core/room.dart';
 import '../events.dart';
 import '../logger.dart';
+import '../options.dart';
 import '../participant/local.dart';
 import '../support/byte_ring_buffer.dart';
 import '../support/native.dart';
@@ -102,7 +103,12 @@ class PreConnectAudioBuffer {
   @visibleForTesting
   Future<LocalAudioTrack> Function() createLocalTrack = LocalAudioTrack.create;
 
+  @internal
+  @visibleForTesting
+  AudioFrameCapture Function() createCapture = createAudioFrameCapture;
+
   LocalAudioTrack? _localTrack;
+  bool _trackHandedOff = false;
   AudioFrameCapture? _audioCapture;
   StreamSubscription? _streamSubscription;
 
@@ -136,6 +142,52 @@ class PreConnectAudioBuffer {
   LocalAudioTrack? get localTrack => _localTrack;
 
   Future<LocalTrackPublishedEvent>? _localTrackPublishedEvent;
+
+  /// A published track is owned by the local participant, not the buffer.
+  @internal
+  bool get hasPublishedTrack => _trackHandedOff;
+
+  /// Invalidate publication immediately, before asynchronous room teardown.
+  @internal
+  void invalidateForTeardown() => _recordingOwner = null;
+
+  /// Publish the current buffer track. The participant takes ownership at
+  /// publication registration, not when negotiation starts or finishes.
+  @internal
+  Future<void> publishTo(LocalParticipant participant, AudioPublishOptions options) async {
+    final track = _localTrack;
+    final owner = _recordingOwner;
+    if (track == null || owner == null || !_isRecording || _trackHandedOff) return;
+    bool isCurrent() =>
+        identical(_recordingOwner, owner) &&
+        identical(_localTrack, track) &&
+        _isRecording &&
+        !_trackHandedOff &&
+        !track.isDisposed &&
+        identical(_room.localParticipant, participant) &&
+        !participant.isDisposed;
+    if (!isCurrent()) return;
+    await participant.publishPreConnectAudioTrack(
+      track,
+      publishOptions: options,
+      isCurrent: isCurrent,
+    );
+  }
+
+  /// Called synchronously by LocalParticipant when the publication owns the
+  /// exact track. It also covers callers that publish a buffer track directly.
+  @internal
+  void didPublishTrack(LocalAudioTrack track) {
+    if (identical(_localTrack, track)) _trackHandedOff = true;
+  }
+
+  Future<void> _disposeUnpublishedTrack() async {
+    final track = _localTrack;
+    if (track == null || _trackHandedOff) return;
+    // Detach before disposal so an in-flight publication fails its owner check.
+    _localTrack = null;
+    if (!track.isDisposed) await track.dispose();
+  }
 
   /// Completes when an agent becomes active and the buffer has been sent.
   ///
@@ -215,6 +267,7 @@ class PreConnectAudioBuffer {
       if (!identical(_recordingOwner, owner) || !identical(_pendingTrackOwner, owner)) return false;
       _pendingTrackOwner = null;
       _localTrack = track;
+      _trackHandedOff = false;
       try {
         await _startCapture(owner, timeout);
       } catch (error) {
@@ -250,7 +303,7 @@ class PreConnectAudioBuffer {
     final rendererId = Uuid().v4();
     logger.info('Starting audio renderer with rendererId: $rendererId');
 
-    _audioCapture = createAudioFrameCapture();
+    _audioCapture = createCapture();
     final result = await _audioCapture!.start(
       track: _localTrack!.mediaStreamTrack,
       rendererId: rendererId,
@@ -288,21 +341,31 @@ class PreConnectAudioBuffer {
     _participantStateListener = _room.events.on<ParticipantStateUpdatedEvent>(
       filter: (event) => event.participant.kind == ParticipantKind.AGENT && event.state == ParticipantState.active,
       (event) async {
+        final owner = _recordingOwner;
+        if (owner == null) return;
         logger.info('[Preconnect audio] Agent is active: ${event.participant.identity}');
         try {
           await sendAudioData(agents: [event.participant.identity]);
-          _agentReadyManager.complete();
+          if (identical(_recordingOwner, owner)) _agentReadyManager.complete();
         } catch (error) {
-          _agentReadyManager.completeError(error);
-          _notifyError(error);
+          if (identical(_recordingOwner, owner)) {
+            _agentReadyManager.completeError(error);
+            _notifyError(error);
+          }
         }
       },
     );
 
-    _localTrackPublishedEvent = _room.events.waitFor<LocalTrackPublishedEvent>(
+    final recordingTrack = _localTrack;
+    final published = _room.events.waitFor<LocalTrackPublishedEvent>(
       duration: Duration(seconds: 10),
-      filter: (event) => event.participant == _room.localParticipant,
+      filter: (event) =>
+          event.participant == _room.localParticipant && identical(event.publication.track, recordingTrack),
     );
+    _localTrackPublishedEvent = published;
+    // Reset may abandon this wait before it times out. Keep the exact future
+    // available for sendAudioData, but prevent an unobserved timeout.
+    unawaited(published.then<void>((_) {}, onError: (Object _, StackTrace _) {}));
 
     // Emit the started event
     _room.events.emit(
@@ -318,8 +381,13 @@ class PreConnectAudioBuffer {
   /// If [withError] is provided, [agentReadyFuture] completes with that error.
   /// Otherwise, [agentReadyFuture] completes successfully (if not already
   /// completed).
-  Future<void> stopRecording({Object? withError}) =>
-      _recordingLifecycle.synchronized(() => _stopRecording(withError: withError));
+  Future<void> stopRecording({Object? withError}) => _recordingLifecycle.synchronized(() async {
+    try {
+      await _stopRecording(withError: withError);
+    } finally {
+      await _disposeUnpublishedTrack();
+    }
+  });
 
   Future<void> _stopRecording({Object? withError}) async {
     if (!_isRecording) return;
@@ -337,8 +405,9 @@ class PreConnectAudioBuffer {
     await _audioCapture?.stop();
     _audioCapture = null;
 
-    // Only stop native recording on error, the room's mic track still uses it.
-    if (withError != null && _nativeRecordingStarted) {
+    // Stop explicit native capture only while the buffer owns the microphone.
+    // A publication keeps using the microphone after buffering finishes.
+    if (_nativeRecordingStarted && !_trackHandedOff) {
       await Native.stopLocalRecording();
     }
 
@@ -363,7 +432,7 @@ class PreConnectAudioBuffer {
   Future<void> reset() {
     // A disconnect invalidates the old wrapper as soon as reset is requested,
     // including when native recording setup is still running.
-    _recordingOwner = null;
+    invalidateForTeardown();
     return _recordingLifecycle.synchronized(() async {
       _recordingOwner = null;
       await _reset();
@@ -371,14 +440,19 @@ class PreConnectAudioBuffer {
   }
 
   Future<void> _reset({Object? withError}) async {
-    await _stopRecording(withError: withError);
+    try {
+      await _stopRecording(withError: withError);
+    } finally {
+      await _disposeUnpublishedTrack();
+    }
     _timeoutTimer?.cancel();
     await _participantStateListener?.call();
     _participantStateListener = null;
     _buffer.clear();
 
-    // Keep the local track because the Room still uses it.
+    // The participant releases a handed-off track via its publication.
     _localTrack = null;
+    _trackHandedOff = false;
 
     _agentReadyManager.reset();
     _localTrackPublishedEvent = null;
@@ -410,7 +484,8 @@ class PreConnectAudioBuffer {
     String topic = dataTopic,
   }) async {
     if (_isBufferSent) return;
-    if (agents.isEmpty) return;
+    final owner = _recordingOwner;
+    if (owner == null || agents.isEmpty) return;
 
     final sampleRate = _renderedSampleRate;
     final rawChannels = _renderedChannels ?? 1;
@@ -425,6 +500,7 @@ class PreConnectAudioBuffer {
 
     // Wait for local track published event
     final localTrackPublishedEvent = await _localTrackPublishedEvent;
+    if (!identical(_recordingOwner, owner) || _isBufferSent) return;
     logger.info('[Preconnect audio] localTrackPublishedEvent: $localTrackPublishedEvent');
 
     final localTrackSid = localTrackPublishedEvent?.publication.track?.sid;
@@ -455,8 +531,12 @@ class PreConnectAudioBuffer {
     logger.info('[Preconnect audio] streamOptions: $streamOptions');
 
     final writer = await _room.localParticipant!.streamBytes(streamOptions);
-    await writer.write(data);
-    await writer.close();
+    try {
+      if (!identical(_recordingOwner, owner)) return;
+      await writer.write(data);
+    } finally {
+      await writer.close();
+    }
 
     // Compute seconds of audio data sent
     final int bytesPerSample = 2; // 16-bit audio

@@ -154,10 +154,32 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     return result! as LocalTrackPublication<LocalAudioTrack>;
   }
 
+  /// Publish a buffer-owned microphone only while the recording is current.
+  /// Do not hold its lifecycle lock while waiting for signaling or negotiation.
+  @internal
+  Future<LocalTrackPublication<LocalAudioTrack>> publishPreConnectAudioTrack(
+    LocalAudioTrack track, {
+    required AudioPublishOptions publishOptions,
+    required bool Function() isCurrent,
+  }) async {
+    final result = await _publishRunner.run(
+      () => _publishAudioTrack(track, publishOptions: publishOptions, preConnectIsCurrent: isCurrent),
+    );
+    return result! as LocalTrackPublication<LocalAudioTrack>;
+  }
+
   Future<LocalTrackPublication<LocalAudioTrack>?> _publishAudioTrack(
     LocalAudioTrack track, {
     AudioPublishOptions? publishOptions,
+    bool Function()? preConnectIsCurrent,
   }) async {
+    void ensureCurrent() {
+      if (track.isDisposed || (preConnectIsCurrent != null && !preConnectIsCurrent())) {
+        throw TrackPublishException('pre-connect recording cancelled before publication');
+      }
+    }
+
+    ensureCurrent();
     if (audioTrackPublications.any((e) => e.track?.mediaStreamTrack.id == track.mediaStreamTrack.id)) {
       throw TrackPublishException('track already exists');
     }
@@ -169,10 +191,14 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     final List<rtc.RTCRtpEncoding> encodings = [audioEncoding.toRTCRtpEncoding()];
 
     final shouldStopOnFailure = !track.isActive;
+    rtc.RTCPeerConnection? publishingPc;
+    rtc.RTCRtpTransceiver? publishingTransceiver;
+    var registered = false;
     try {
       // Start capture before signaling so create-time audio processing failures
       // abort publish without creating a server-side publication.
       await track.start();
+      ensureCurrent();
 
       final req = lk_rtc.AddTrackRequest(
         cid: track.getCid(),
@@ -193,7 +219,12 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
       ]);
 
       Future<lk_models.TrackInfo> negotiate(AudioPublishOptions options) async {
-        track.transceiver = await room.engine.createTransceiverRTCRtpSender(track, options, encodings);
+        ensureCurrent();
+        publishingPc = room.engine.publisher?.pc;
+        final transceiver = await room.engine.createTransceiverRTCRtpSender(track, options, encodings);
+        publishingTransceiver = transceiver;
+        ensureCurrent();
+        track.transceiver = transceiver;
         await room.engine.negotiate();
         return lk_models.TrackInfo();
       }
@@ -204,21 +235,27 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
         trackInfo = rets[0];
       } else {
         trackInfo = await room.engine.addTrack(req);
+        ensureCurrent();
 
         final transceiverInit = rtc.RTCRtpTransceiverInit(
           direction: rtc.TransceiverDirection.SendOnly,
           sendEncodings: encodings,
         );
         // addTransceiver cannot pass in a kind parameter due to a bug in flutter-webrtc (web)
-        track.transceiver = await room.engine.publisher?.pc.addTransceiver(
+        publishingPc = room.engine.publisher?.pc;
+        final transceiver = await publishingPc?.addTransceiver(
           track: track.mediaStreamTrack,
           kind: rtc.RTCRtpMediaType.RTCRtpMediaTypeAudio,
           init: transceiverInit,
         );
+        publishingTransceiver = transceiver;
+        ensureCurrent();
+        track.transceiver = transceiver;
 
         await room.engine.negotiate();
       }
 
+      ensureCurrent();
       logger.fine('publishAudioTrack engine.addTrack response: ${trackInfo}');
 
       track.lastPublishOptions = publishOptions;
@@ -229,10 +266,16 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
         track: track,
       );
       addTrackPublication(pub);
+      // This synchronous boundary transfers ownership to the publication.
+      room.preConnectAudioBuffer.didPublishTrack(track);
+      registered = true;
 
       // did publish
       await track.onPublish();
       await track.processor?.onPublish(room);
+      if (preConnectIsCurrent != null && (track.isDisposed || isDisposed)) {
+        throw TrackPublishException('pre-connect recording cancelled after publication');
+      }
 
       final listener = track.createListener();
       listener.on((TrackEndedEvent event) async {
@@ -249,7 +292,21 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
 
       return pub;
     } catch (error) {
-      if (shouldStopOnFailure) {
+      // If cancellation wins after an RTP sender was created, clean up only
+      // the original peer connection, never a replacement room's connection.
+      if (!registered && preConnectIsCurrent != null && !preConnectIsCurrent()) {
+        final sender = publishingTransceiver?.sender;
+        final pc = publishingPc;
+        if (sender != null && pc != null) {
+          try {
+            await pc.removeTrack(sender);
+          } catch (cleanupError) {
+            logger.warning('failed to remove cancelled pre-connect sender: $cleanupError');
+          }
+        }
+        if (identical(track.transceiver, publishingTransceiver)) track.transceiver = null;
+      }
+      if (shouldStopOnFailure && !track.isDisposed) {
         try {
           await track.stop();
         } catch (stopError) {

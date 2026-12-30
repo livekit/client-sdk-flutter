@@ -15,9 +15,15 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 
 import 'package:livekit_client/livekit_client.dart';
+import 'package:livekit_client/src/audio/audio_frame_capture.dart';
+import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
+import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
 import '../mock/e2e_container.dart';
+import '../mock/mediastream_mock.dart';
+import '../mock/peerconnection_mock.dart';
 
 class _LateAudioTrack extends Fake implements LocalAudioTrack {
   int disposals = 0;
@@ -26,6 +32,76 @@ class _LateAudioTrack extends Fake implements LocalAudioTrack {
   Future<bool> dispose() async {
     disposals++;
     return true;
+  }
+}
+
+class _Capture implements AudioFrameCapture {
+  int starts = 0;
+  int stops = 0;
+  final frames = StreamController<AudioFrame>.broadcast();
+  @override
+  Stream<AudioFrame> get frameStream => frames.stream;
+  @override
+  Future<bool> start({
+    required rtc.MediaStreamTrack track,
+    required String rendererId,
+    required int sampleRate,
+    required int channels,
+    required AudioFormat format,
+  }) async {
+    starts++;
+    return true;
+  }
+
+  @override
+  Future<void> stop() async {
+    stops++;
+    await frames.close();
+  }
+}
+
+class _CountingMediaTrack extends FakeMediaStreamTrack {
+  _CountingMediaTrack() : super(id: 'preconnect-mic', kind: 'audio');
+  int stops = 0;
+  @override
+  Future<void> stop() async {
+    stops++;
+    enabled = false;
+  }
+}
+
+class _CountingStream extends FakeMediaStream {
+  _CountingStream() : super('preconnect-stream');
+  int disposals = 0;
+  @override
+  Future<void> dispose() async {
+    disposals++;
+  }
+}
+
+class _GatedPeerConnection extends MockPeerConnection {
+  Completer<void>? transceiverGate;
+  final transceiverEntered = Completer<void>();
+  int removedSenders = 0;
+
+  @override
+  Future<rtc.RTCRtpTransceiver> addTransceiver({
+    rtc.MediaStreamTrack? track,
+    rtc.RTCRtpMediaType? kind,
+    rtc.RTCRtpTransceiverInit? init,
+  }) async {
+    final gate = transceiverGate;
+    if (gate != null) {
+      transceiverEntered.complete();
+      await gate.future;
+    }
+    return super.addTransceiver(track: track, kind: kind, init: init);
+  }
+
+  @override
+  Future<bool> removeTrack(rtc.RTCRtpSender sender) async {
+    removedSenders++;
+    return super.removeTrack(sender);
   }
 }
 
@@ -237,6 +313,197 @@ void main() {
       permission.complete(lateTrack);
       await rejected;
       expect(lateTrack.disposals, 1);
+    });
+
+    test('closed engine disconnect releases the acquired unpublished microphone', () async {
+      final room = container.room;
+      await room.disconnect();
+      final buffer = room.preConnectAudioBuffer;
+      final media = _CountingMediaTrack();
+      final stream = _CountingStream();
+      await stream.addTrack(media);
+      final track = LocalAudioTrack(TrackSource.microphone, stream, media, const AudioCaptureOptions());
+      final capture = _Capture();
+      buffer.createLocalTrack = () async => track;
+      buffer.createCapture = () => capture;
+      final operationEntered = Completer<void>();
+      final credentialGate = Completer<void>();
+      final operation = room.withPreConnectAudio(() {
+        operationEntered.complete();
+        return credentialGate.future;
+      });
+      await operationEntered.future;
+      try {
+        expect(track.isActive, isTrue);
+        expect(capture.starts, 1);
+        expect(room.localParticipant, isNull);
+        await room.disconnect().timeout(const Duration(seconds: 1));
+        expect(capture.stops, 1);
+        expect(track.isDisposed, isTrue);
+        expect(track.isActive, isFalse);
+        expect(stream.disposals, 1);
+        expect(media.enabled, isFalse);
+      } finally {
+        credentialGate.complete();
+        await operation;
+        if (!track.isDisposed) await track.dispose();
+      }
+    });
+
+    Future<(LocalAudioTrack, _CountingStream, _Capture)> startCapturedTrack() async {
+      final buffer = container.room.preConnectAudioBuffer;
+      final stream = _CountingStream();
+      final media = _CountingMediaTrack();
+      await stream.addTrack(media);
+      final track = LocalAudioTrack(TrackSource.microphone, stream, media, const AudioCaptureOptions());
+      final capture = _Capture();
+      buffer.createLocalTrack = () async => track;
+      buffer.createCapture = () => capture;
+      await buffer.startRecording();
+      return (track, stream, capture);
+    }
+
+    Future<lk_rtc.AddTrackRequest> sentAddTrack() async {
+      for (var i = 0; i < 100; i++) {
+        final request = container.wsConnector.sentData
+            .map(lk_rtc.SignalRequest.fromBuffer)
+            .where((r) => r.hasAddTrack())
+            .map((r) => r.addTrack)
+            .firstOrNull;
+        if (request != null) return request;
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      throw StateError('SDK never sent AddTrackRequest');
+    }
+
+    void answerPublish(lk_rtc.AddTrackRequest request) {
+      container.wsConnector.onData(
+        lk_rtc.SignalResponse(
+          trackPublished: lk_rtc.TrackPublishedResponse(
+            cid: request.cid,
+            track: lk_models.TrackInfo(sid: 'TR_preconnect', type: lk_models.TrackType.AUDIO),
+          ),
+        ).writeToBuffer(),
+      );
+    }
+
+    test('publication handoff preserves participant microphone until room disconnect', () async {
+      await container.connectRoom();
+      final room = container.room;
+      final buffer = room.preConnectAudioBuffer;
+      final (track, stream, capture) = await startCapturedTrack();
+      final publish = buffer.publishTo(room.localParticipant!, const AudioPublishOptions(preConnect: true));
+      answerPublish(await sentAddTrack());
+      await publish;
+      expect(buffer.hasPublishedTrack, isTrue);
+      expect(room.localParticipant!.audioTrackPublications.single.track, same(track));
+      await buffer.reset();
+      expect(capture.stops, 1);
+      expect(track.isActive, isTrue);
+      expect(track.isDisposed, isFalse);
+      expect(stream.disposals, 0);
+      await room.disconnect();
+      expect(track.isDisposed, isTrue);
+      expect(stream.disposals, 1);
+    });
+
+    test('reset while publication awaits server cannot register a disposed microphone', () async {
+      await container.connectRoom();
+      final room = container.room;
+      final buffer = room.preConnectAudioBuffer;
+      final (track, stream, capture) = await startCapturedTrack();
+      final publish = buffer.publishTo(room.localParticipant!, const AudioPublishOptions(preConnect: true));
+      final rejected = expectLater(publish, throwsA(isA<TrackPublishException>()));
+      final request = await sentAddTrack();
+      await buffer.reset().timeout(const Duration(seconds: 1));
+      expect(track.isDisposed, isTrue);
+      expect(stream.disposals, 1);
+      expect(capture.stops, 1);
+      answerPublish(request);
+      await rejected;
+      expect(room.localParticipant!.audioTrackPublications, isEmpty);
+      await room.disconnect();
+      expect(stream.disposals, 1);
+    });
+
+    test('cancel while RTP sender creation is pending releases only that sender', () async {
+      await container.dispose();
+      container = E2EContainer(
+        peerConnectionCreate: (configuration, [constraints = const <String, dynamic>{}]) async =>
+            _GatedPeerConnection(),
+      );
+      await container.connectRoom();
+      final room = container.room;
+      final buffer = room.preConnectAudioBuffer;
+      final (track, stream, capture) = await startCapturedTrack();
+      final pc = container.engine.publisher!.pc as _GatedPeerConnection;
+      final gate = Completer<void>();
+      pc.transceiverGate = gate;
+      final publish = buffer.publishTo(room.localParticipant!, const AudioPublishOptions(preConnect: true));
+      final rejected = expectLater(publish, throwsA(isA<TrackPublishException>()));
+      answerPublish(await sentAddTrack());
+      await pc.transceiverEntered.future;
+      try {
+        await buffer.reset().timeout(const Duration(seconds: 1));
+        expect(track.isDisposed, isTrue);
+        expect(capture.stops, 1);
+        expect(stream.disposals, 1);
+      } finally {
+        gate.complete();
+        await rejected;
+      }
+      expect(pc.removedSenders, 1);
+      expect(room.localParticipant!.audioTrackPublications, isEmpty);
+      await room.disconnect();
+      expect(stream.disposals, 1);
+    });
+
+    test('stale negotiation cannot replace or clear a surviving track sender', () async {
+      await container.dispose();
+      container = E2EContainer(
+        peerConnectionCreate: (configuration, [constraints = const <String, dynamic>{}]) async =>
+            _GatedPeerConnection(),
+      );
+      await container.connectRoom();
+      final room = container.room;
+      final buffer = room.preConnectAudioBuffer;
+      final (track, stream, _) = await startCapturedTrack();
+      final pc = container.engine.publisher!.pc as _GatedPeerConnection;
+      // Stand-in for a replacement publication's already installed sender.
+      final replacementPc = MockPeerConnection();
+      final replacement = await replacementPc.addTransceiver(track: track.mediaStreamTrack);
+      final gate = Completer<void>();
+      pc.transceiverGate = gate;
+      final publish = buffer.publishTo(room.localParticipant!, const AudioPublishOptions(preConnect: true));
+      final rejected = expectLater(publish, throwsA(isA<TrackPublishException>()));
+      answerPublish(await sentAddTrack());
+      await pc.transceiverEntered.future;
+      try {
+        buffer.invalidateForTeardown();
+        track.transceiver = replacement;
+      } finally {
+        gate.complete();
+        await rejected;
+      }
+      expect(pc.removedSenders, 1);
+      expect(track.transceiver, same(replacement));
+      expect(track.isDisposed, isFalse);
+      expect(stream.disposals, 0);
+      await buffer.reset();
+      expect(stream.disposals, 1);
+      await replacementPc.close();
+    });
+
+    test('explicit stop releases unpublished track and repeated reset is idempotent', () async {
+      final buffer = container.room.preConnectAudioBuffer;
+      final (track, stream, capture) = await startCapturedTrack();
+      await buffer.stopRecording();
+      expect(track.isDisposed, isTrue);
+      expect(stream.disposals, 1);
+      await buffer.reset();
+      await buffer.reset();
+      expect(capture.stops, 1);
+      expect(stream.disposals, 1);
     });
 
     test('late successful wrapper waits on its own readiness, not the replacement recording', () async {

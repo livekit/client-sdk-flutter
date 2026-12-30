@@ -669,9 +669,9 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       // Check if preconnect buffer is recording and publish its track
       if (preConnectAudioBuffer.isRecording && preConnectAudioBuffer.localTrack != null) {
         logger.info('Publishing preconnect audio track');
-        await _localParticipant!.publishAudioTrack(
-          preConnectAudioBuffer.localTrack!,
-          publishOptions: roomOptions.defaultAudioPublishOptions.copyWith(preConnect: true),
+        await preConnectAudioBuffer.publishTo(
+          _localParticipant!,
+          roomOptions.defaultAudioPublishOptions.copyWith(preConnect: true),
         );
       }
 
@@ -1341,6 +1341,11 @@ extension RoomPrivateMethods on Room {
   Future<void> _cleanUp({bool disposeLocalParticipant = true, bool preservePreConnectAudio = false}) async {
     logger.fine('[${objectId}] cleanUp()');
 
+    // Keep an unpublished recording across a regional retry, but never reuse
+    // a track the participant has already taken ownership of and will dispose.
+    final preserveRecording = preservePreConnectAudio && !preConnectAudioBuffer.hasPublishedTrack;
+    if (!preserveRecording) preConnectAudioBuffer.invalidateForTeardown();
+
     // Fail any open data streams so their handlers return rather than awaiting a reader that will
     // never finish. Handler registrations deliberately survive, so streams arriving after a
     // reconnect are still routed.
@@ -1367,7 +1372,7 @@ extension RoomPrivateMethods on Room {
 
     _activeSpeakers.clear();
 
-    if (!preservePreConnectAudio) {
+    if (!preserveRecording) {
       await preConnectAudioBuffer.reset();
     }
 
