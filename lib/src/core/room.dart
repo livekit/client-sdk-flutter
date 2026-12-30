@@ -116,6 +116,11 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
 
   E2EEManager? _e2eeManager;
   E2EEManager? _ownedE2eeManager;
+
+  // SDK-owned managers are recreated on rejoin; keep the app's explicit mode
+  // without retaining the retired native cryptors. Caller-owned managers
+  // continue to manage their own mode.
+  bool _ownedE2eeEnabled = true;
   bool get isRecording => _isRecording;
   bool _isRecording = false;
   bool _audioEnabled = true;
@@ -151,6 +156,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
   /// and reports a disconnect before [connect] retries another region, and
   /// that cleanup must not throw away state the retry still needs.
   bool _connectInProgress = false;
+  int _connectGeneration = 0;
 
   /// Lets tests install a provider with known regions, so a failover can be
   /// exercised without reaching a real LiveKit Cloud endpoint.
@@ -367,7 +373,31 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     var didConnect = false;
     var didStartAudio = false;
     E2EEManager? createdE2eeManager;
+    E2EEManager? expectedOwnedManager = _ownedE2eeManager;
+    final generation = ++_connectGeneration;
     _connectInProgress = true;
+
+    // Capture the manager for this attempt, not the mutable Room reference.
+    // A disconnect can clear it while audio setup or region lookup awaits.
+    // A cancelled encrypted join must not reopen the engine without E2EE
+    // or borrow the manager from a new connection on the same Room.
+    bool isE2eeAttemptCurrent() {
+      final expected = expectedOwnedManager;
+      return !isDisposed &&
+          (expected == null ||
+              (!_disconnecting &&
+                  generation == _connectGeneration &&
+                  !expected.isDisposed &&
+                  identical(_ownedE2eeManager, expected) &&
+                  identical(engine.e2eeManager, expected)));
+    }
+
+    void ensureE2eeAttemptCurrent() {
+      if (!isE2eeAttemptCurrent()) {
+        throw LiveKitE2EEException('Room E2EE setup was cancelled during connect');
+      }
+    }
+
     try {
       // ignore: deprecated_member_use_from_same_package
       if ((effectiveRoomOptions.encryption != null || effectiveRoomOptions.e2eeOptions != null) &&
@@ -385,10 +415,13 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
         _ownedE2eeManager = manager;
         engine.setE2eeManager(manager);
         createdE2eeManager = manager;
-        await manager.setup(this);
-        if (isDisposed || manager.isDisposed) {
-          throw LiveKitE2EEException('Room was disposed during E2EE setup');
+        expectedOwnedManager = manager;
+        if (!_ownedE2eeEnabled) {
+          await manager.setEnabled(false);
+          ensureE2eeAttemptCurrent();
         }
+        await manager.setup(this);
+        ensureE2eeAttemptCurrent();
       } else {
         _e2eeManager = engine.e2eeManager;
       }
@@ -445,9 +478,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       await NativeAudioManagement.start();
       didStartAudio = true;
 
-      if (isDisposed || (_ownedE2eeManager?.isDisposed ?? false)) {
-        throw LiveKitE2EEException('Room was disposed before connect completed');
-      }
+      ensureE2eeAttemptCurrent();
 
       try {
         await engine.connect(
@@ -458,8 +489,12 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
           fastConnectOptions: fastConnectOptions,
           regionUrlProvider: _regionUrlProvider,
         );
+        ensureE2eeAttemptCurrent();
         didConnect = true;
       } catch (e) {
+        // Keep the original connect failure for callers, but never retry a
+        // cancelled encrypted attempt.
+        if (!isE2eeAttemptCurrent()) rethrow;
         logger.warning('could not connect to $url $e');
         if (_regionUrlProvider != null && canFailOverToAnotherRegion(e)) {
           try {
@@ -471,6 +506,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
                 rethrow;
               }
             }
+            ensureE2eeAttemptCurrent();
             if (nextUrl != null) {
               logger.fine(
                 'Initial connection failed with ConnectionError: $e. Retrying with another region: ${nextUrl}',
@@ -483,6 +519,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
                 fastConnectOptions: fastConnectOptions,
                 regionUrlProvider: _regionUrlProvider,
               );
+              ensureE2eeAttemptCurrent();
               didConnect = true;
             } else {
               rethrow;
@@ -492,8 +529,10 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
             // buffer recording for a retry, and no retry connected. Stop it
             // with the error, the way withPreConnectAudio ends a failed
             // operation, so the native recorder is stopped as well.
-            await preConnectAudioBuffer.stopRecording(withError: error);
-            await preConnectAudioBuffer.reset();
+            if (generation == _connectGeneration) {
+              await preConnectAudioBuffer.stopRecording(withError: error);
+              await preConnectAudioBuffer.reset();
+            }
             rethrow;
           }
         } else {
@@ -501,9 +540,13 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
         }
       }
     } finally {
-      _connectInProgress = false;
-      if (!didConnect && didStartAudio) {
-        await NativeAudioManagement.stop();
+      // An older cancelled attempt may finish after a fresh connect starts.
+      // It must not clear the new attempt's flag or stop its audio session.
+      if (generation == _connectGeneration) {
+        _connectInProgress = false;
+        if (!didConnect && didStartAudio) {
+          await NativeAudioManagement.stop();
+        }
       }
       if (!didConnect && createdE2eeManager != null) {
         await _disposeE2eeManager(expected: createdE2eeManager);
@@ -958,8 +1001,12 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
   }
 
   Future<void> setE2EEEnabled(bool enabled) async {
-    if (_e2eeManager != null) {
-      await _e2eeManager!.setEnabled(enabled);
+    final manager = _e2eeManager;
+    if (manager != null) {
+      if (identical(manager, _ownedE2eeManager)) {
+        _ownedE2eeEnabled = enabled;
+      }
+      await manager.setEnabled(enabled);
     } else {
       throw LiveKitE2EEException('_e2eeManager not setup!');
     }

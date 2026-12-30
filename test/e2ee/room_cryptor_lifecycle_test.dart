@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -19,6 +21,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/core/engine.dart';
 import 'package:livekit_client/src/core/signal_client.dart';
+import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
 import 'package:livekit_client/src/support/region_url_provider.dart';
 import 'package:livekit_client/src/support/websocket.dart';
 import '../mock/e2ee_fake_manager.dart';
@@ -64,7 +67,7 @@ class _CryptorRecorder {
 }
 
 class _TestEngine extends Engine {
-  _TestEngine({required super.roomOptions, this.failConnect = false})
+  _TestEngine({required super.roomOptions, this.failConnect = false, this.failFirstConnect = false})
     : super(
         connectOptions: const ConnectOptions(),
         signalClient: SignalClient((
@@ -78,6 +81,8 @@ class _TestEngine extends Engine {
       );
 
   final bool failConnect;
+  final bool failFirstConnect;
+  int connectCalls = 0;
   bool _connected = false;
 
   @override
@@ -92,6 +97,14 @@ class _TestEngine extends Engine {
     FastConnectOptions? fastConnectOptions,
     RegionUrlProvider? regionUrlProvider,
   }) async {
+    connectCalls++;
+    if (failFirstConnect && connectCalls == 1) {
+      throw ConnectException(
+        'Synthetic region failure',
+        reason: ConnectionErrorReason.NotAllowed,
+        statusCode: 403,
+      );
+    }
     if (failConnect) {
       throw ConnectException(
         'Synthetic connection failure',
@@ -111,6 +124,22 @@ class _TestEngine extends Engine {
   @override
   Future<void> cleanUp() async {
     _connected = false;
+  }
+}
+
+class _GatedRegionProvider extends RegionUrlProvider {
+  _GatedRegionProvider() : super(url: 'wss://test.livekit.cloud', token: 'test-token');
+
+  final lookupStarted = Completer<void>();
+  final nextRegion = Completer<String?>();
+
+  @override
+  Future<lk_rtc.RegionSettings> fetchRegionSettings() async => lk_rtc.RegionSettings();
+
+  @override
+  Future<String?> getNextBestRegionUrl() {
+    lookupStarted.complete();
+    return nextRegion.future;
   }
 }
 
@@ -180,6 +209,118 @@ void main() {
     expect(recorder.activeProviders, hasLength(1));
     await provider.keyProvider.dispose();
   });
+  test('disconnect and rejoin preserve the requested encryption mode on a replacement manager', () async {
+    final (room, provider) = await makeRoom();
+    try {
+      await room.connect('wss://127.0.0.1:7880', 'test-token');
+      final original = room.e2eeManager!;
+      expect(original.isDataChannelEncryptionEnabled, isTrue);
+      await room.setE2EEEnabled(false);
+      expect(original.isDataChannelEncryptionEnabled, isFalse);
+      await room.disconnect();
+      expect(recorder.activeCryptors, isEmpty);
+
+      await room.connect('wss://127.0.0.1:7880', 'test-token');
+      expect(room.e2eeManager, isNot(same(original)));
+      expect(room.e2eeManager!.isDataChannelEncryptionEnabled, isFalse);
+      await room.setE2EEEnabled(true);
+      await room.disconnect();
+      await room.connect('wss://127.0.0.1:7880', 'test-token');
+      expect(room.e2eeManager!.isDataChannelEncryptionEnabled, isTrue);
+      expect(recorder.creations, 3);
+    } finally {
+      await room.dispose();
+      await provider.keyProvider.dispose();
+    }
+    expect(recorder.activeCryptors, isEmpty);
+  });
+
+  test('disconnect during encrypted region lookup cannot start an unencrypted retry', () async {
+    final provider = await BaseKeyProvider.create(sharedKey: true);
+    await provider.setSharedKey('synthetic-test-only-key');
+    final options = RoomOptions(encryption: E2EEOptions(keyProvider: provider));
+    final engine = _TestEngine(roomOptions: options, failFirstConnect: true);
+    final room = Room(roomOptions: options, engine: engine);
+    final regions = _GatedRegionProvider();
+    room.regionUrlProviderForTesting = regions;
+    try {
+      final connecting = room.connect('wss://test.livekit.cloud', 'test-token');
+      final rejected = expectLater(connecting, throwsA(isA<LiveKitE2EEException>()));
+      await regions.lookupStarted.future;
+      expect(engine.e2eeManager!.isDataChannelEncryptionEnabled, isTrue);
+      await room.disconnect();
+      expect(engine.e2eeManager, isNull);
+      expect(recorder.activeCryptors, isEmpty);
+      regions.nextRegion.complete('wss://other.livekit.cloud');
+      await rejected;
+      expect(engine.connectCalls, 1, reason: 'cancelled join must not reach the engine again');
+      expect(room.connectionState, ConnectionState.disconnected);
+    } finally {
+      if (!regions.nextRegion.isCompleted) regions.nextRegion.complete(null);
+      await room.dispose();
+      await provider.keyProvider.dispose();
+    }
+  });
+
+  test('encrypted region failover keeps the same live manager when not cancelled', () async {
+    final provider = await BaseKeyProvider.create(sharedKey: true);
+    await provider.setSharedKey('synthetic-test-only-key');
+    final options = RoomOptions(encryption: E2EEOptions(keyProvider: provider));
+    final engine = _TestEngine(roomOptions: options, failFirstConnect: true);
+    final room = Room(roomOptions: options, engine: engine);
+    final regions = _GatedRegionProvider();
+    room.regionUrlProviderForTesting = regions;
+    try {
+      final connecting = room.connect('wss://test.livekit.cloud', 'test-token');
+      await regions.lookupStarted.future;
+      final manager = engine.e2eeManager!;
+      expect(manager.isDataChannelEncryptionEnabled, isTrue);
+      regions.nextRegion.complete('wss://other.livekit.cloud');
+      await connecting;
+      expect(engine.connectCalls, 2);
+      expect(engine.e2eeManager, same(manager));
+      expect(engine.e2eeManager!.isDataChannelEncryptionEnabled, isTrue);
+      expect(recorder.creations, 1);
+    } finally {
+      if (!regions.nextRegion.isCompleted) regions.nextRegion.complete(null);
+      await room.dispose();
+      await provider.keyProvider.dispose();
+    }
+    expect(recorder.activeCryptors, isEmpty);
+  });
+
+  test('cancelled encrypted attempt cannot retry with the replacement manager of a new join', () async {
+    final provider = await BaseKeyProvider.create(sharedKey: true);
+    await provider.setSharedKey('synthetic-test-only-key');
+    final options = RoomOptions(encryption: E2EEOptions(keyProvider: provider));
+    final engine = _TestEngine(roomOptions: options, failFirstConnect: true);
+    final room = Room(roomOptions: options, engine: engine);
+    final regions = _GatedRegionProvider();
+    room.regionUrlProviderForTesting = regions;
+    try {
+      final connecting = room.connect('wss://test.livekit.cloud', 'test-token');
+      final rejected = expectLater(connecting, throwsA(isA<LiveKitE2EEException>()));
+      await regions.lookupStarted.future;
+      final original = engine.e2eeManager!;
+      await room.disconnect();
+      await room.connect('wss://127.0.0.1:7880', 'test-token');
+      final replacement = engine.e2eeManager!;
+      expect(replacement, isNot(same(original)));
+      regions.nextRegion.complete('wss://other.livekit.cloud');
+      await rejected;
+      expect(engine.connectCalls, 2);
+      expect(engine.e2eeManager, same(replacement));
+      expect(replacement.isDataChannelEncryptionEnabled, isTrue);
+      expect(recorder.activeCryptors, hasLength(1));
+      expect(room.connectionState, ConnectionState.connected);
+    } finally {
+      if (!regions.nextRegion.isCompleted) regions.nextRegion.complete(null);
+      await room.dispose();
+      await provider.keyProvider.dispose();
+    }
+    expect(recorder.activeCryptors, isEmpty);
+  });
+
   test('Room preserves a manager supplied to the engine by its caller', () async {
     const options = RoomOptions();
     final engine = _TestEngine(roomOptions: options);
