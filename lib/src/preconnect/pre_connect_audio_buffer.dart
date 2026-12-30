@@ -59,6 +59,7 @@ class PreConnectAudioBuffer {
   bool _isBufferSent = false;
   final _recordingLifecycle = sync.Lock();
   Object? _recordingOwner;
+  Object? _pendingTrackOwner;
 
   /// The current recording operation, captured before asynchronous work.
   @internal
@@ -70,22 +71,22 @@ class PreConnectAudioBuffer {
   Future<(Object, Future<void>)> startRecordingForOperation({
     required Duration timeout,
     PreConnectOnError? onError,
-  }) => _recordingLifecycle.synchronized(() async {
-    final owner = Object();
-    _recordingOwner = owner;
-    _onError = onError;
-    final ready = agentReadyFuture;
-    // The operation can outlive the recording (including a readiness error).
-    // Attach a handler now; the wrapper will still observe this exact future.
-    unawaited(ready.then<void>((_) {}, onError: (Object _, StackTrace _) {}));
-    try {
-      await _startRecording(timeout: timeout);
-      return (owner, ready);
-    } catch (_) {
-      if (identical(_recordingOwner, owner)) _recordingOwner = null;
-      rethrow;
-    }
-  });
+  }) async {
+    final (owner, ready, acquire) = await _recordingLifecycle.synchronized(() {
+      if (_pendingTrackOwner != null) {
+        throw StateError('Pre-connect recording is starting');
+      }
+      final owner = Object();
+      _recordingOwner = owner;
+      _onError = onError;
+      final ready = agentReadyFuture;
+      // The operation can outlive the recording (including a readiness error).
+      unawaited(ready.then<void>((_) {}, onError: (Object _, StackTrace _) {}));
+      return (owner, ready, _beginRecording(owner, timeout));
+    });
+    if (acquire) await _acquireRecording(owner, timeout);
+    return (owner, ready);
+  }
 
   /// Cleanup may only mutate the recording that initiated it. Serialize the
   /// identity check and native cleanup with new starts and ordinary resets.
@@ -96,6 +97,10 @@ class PreConnectAudioBuffer {
         _recordingOwner = null;
         await _reset(withError: withError);
       });
+
+  @internal
+  @visibleForTesting
+  Future<LocalAudioTrack> Function() createLocalTrack = LocalAudioTrack.create;
 
   LocalAudioTrack? _localTrack;
   AudioFrameCapture? _audioCapture;
@@ -161,29 +166,85 @@ class PreConnectAudioBuffer {
   /// denied or cannot be requested (app not in the foreground).
   Future<void> startRecording({
     Duration timeout = const Duration(seconds: 20),
-  }) => _recordingLifecycle.synchronized(() async {
-    if (!_isRecording) _recordingOwner = Object();
-    await _startRecording(timeout: timeout);
-  });
+  }) async {
+    final owner = await _recordingLifecycle.synchronized(() {
+      if (_isRecording) {
+        logger.warning('Already recording');
+        return null;
+      }
+      final owner = Object();
+      _recordingOwner = owner;
+      _beginRecording(owner, timeout);
+      return owner;
+    });
+    if (owner != null) await _acquireRecording(owner, timeout);
+  }
 
-  Future<void> _startRecording({required Duration timeout}) async {
+  bool _beginRecording(Object owner, Duration timeout) {
     if (_isRecording) {
       logger.warning('Already recording');
-      return;
+      return false;
     }
     _isRecording = true;
-
-    // Set up timeout for agent readiness
+    _pendingTrackOwner = owner;
     _agentReadyManager.setTimer(timeout, timeoutReason: 'Agent did not become ready within timeout');
+    return true;
+  }
 
+  // Microphone permission may remain pending indefinitely. Do not hold the
+  // lifecycle lock during acquisition, and never install a late track after
+  // reset, stop or disconnect has invalidated its owner.
+  Future<void> _acquireRecording(Object owner, Duration timeout) async {
+    if (!identical(_recordingOwner, owner)) {
+      throw StateError('Pre-connect recording was cancelled');
+    }
+    final LocalAudioTrack track;
     try {
-      _localTrack = await LocalAudioTrack.create();
+      track = await createLocalTrack();
     } catch (error) {
-      logger.severe('[Preconnect audio] failed to create local track: $error');
-      _notifyError(error);
-      await _stopRecording(withError: error);
+      await _recordingLifecycle.synchronized(() async {
+        if (!identical(_recordingOwner, owner) || !identical(_pendingTrackOwner, owner)) return;
+        logger.severe('[Preconnect audio] failed to create local track: $error');
+        _notifyError(error);
+        _recordingOwner = null;
+        await _stopRecording(withError: error);
+      });
       rethrow;
     }
+    final installed = await _recordingLifecycle.synchronized(() async {
+      if (!identical(_recordingOwner, owner) || !identical(_pendingTrackOwner, owner)) return false;
+      _pendingTrackOwner = null;
+      _localTrack = track;
+      try {
+        await _startCapture(owner, timeout);
+      } catch (error) {
+        if (identical(_recordingOwner, owner)) {
+          _notifyError(error);
+          _recordingOwner = null;
+        }
+        try {
+          await _stopRecording(withError: error);
+        } finally {
+          _localTrack = null;
+          await track.dispose();
+        }
+        rethrow;
+      }
+      return true;
+    });
+    if (!installed) {
+      await track.dispose();
+      throw StateError('Pre-connect recording was cancelled');
+    }
+  }
+
+  void _ensureRecordingCurrent(Object owner) {
+    if (!identical(_recordingOwner, owner)) {
+      throw StateError('Pre-connect recording was cancelled');
+    }
+  }
+
+  Future<void> _startCapture(Object owner, Duration timeout) async {
     logger.fine('[Preconnect audio] created local track ${_localTrack!.mediaStreamTrack.id}');
 
     final rendererId = Uuid().v4();
@@ -199,26 +260,12 @@ class PreConnectAudioBuffer {
     );
 
     if (!result) {
-      final error = StateError('Failed to start audio renderer ($result)');
-      logger.severe('[Preconnect audio] $error');
-      _notifyError(error);
-      await _stopRecording(withError: error);
-      await _localTrack?.stop();
-      _localTrack = null;
-      throw error;
+      throw StateError('Failed to start audio renderer ($result)');
     }
-
-    try {
-      await _localTrack!.start();
-      _nativeRecordingStarted = lkPlatformSupportsExplicitAudioRecordingStart();
-    } catch (error) {
-      logger.severe('[Preconnect audio] failed to start local recording: $error');
-      _notifyError(error);
-      await _stopRecording(withError: error);
-      await _localTrack?.stop();
-      _localTrack = null;
-      rethrow;
-    }
+    _ensureRecordingCurrent(owner);
+    await _localTrack!.start();
+    _nativeRecordingStarted = lkPlatformSupportsExplicitAudioRecordingStart();
+    _ensureRecordingCurrent(owner);
 
     logger.info('startAudioRenderer result: $result');
 
@@ -277,6 +324,10 @@ class PreConnectAudioBuffer {
   Future<void> _stopRecording({Object? withError}) async {
     if (!_isRecording) return;
     _isRecording = false;
+    if (_pendingTrackOwner != null) {
+      _pendingTrackOwner = null;
+      _recordingOwner = null;
+    }
 
     // Cancel the stream subscription.
     await _streamSubscription?.cancel();

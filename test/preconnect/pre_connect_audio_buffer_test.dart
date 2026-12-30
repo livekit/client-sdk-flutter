@@ -19,6 +19,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:livekit_client/livekit_client.dart';
 import '../mock/e2e_container.dart';
 
+class _LateAudioTrack extends Fake implements LocalAudioTrack {
+  int disposals = 0;
+
+  @override
+  Future<bool> dispose() async {
+    disposals++;
+    return true;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -64,6 +74,169 @@ void main() {
       // still armed, it would complete the unobserved agentReadyFuture with
       // a TimeoutException and fail this test as an unhandled error.
       await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+
+    test('disconnect finishes before pending microphone permission is answered', () async {
+      final room = container.room;
+      final buffer = room.preConnectAudioBuffer;
+      final entered = Completer<void>();
+      final permission = Completer<LocalAudioTrack>();
+      buffer.createLocalTrack = () {
+        entered.complete();
+        return permission.future;
+      };
+      var operationRan = false;
+      final start = room.withPreConnectAudio(() async {
+        operationRan = true;
+      });
+      final rejected = expectLater(start, throwsA(anything));
+      await entered.future;
+      var disconnected = false;
+      final disconnect = room.disconnect().then((_) => disconnected = true);
+      try {
+        await disconnect.timeout(const Duration(milliseconds: 300));
+        expect(disconnected, isTrue);
+        expect(buffer.isRecording, isFalse);
+      } finally {
+        permission.completeError(StateError('permission denied'));
+        await rejected;
+        await disconnect;
+      }
+      expect(operationRan, isFalse);
+    });
+
+    test('late granted permission disposes only the stale track and leaves replacement intact', () async {
+      final room = container.room;
+      final buffer = room.preConnectAudioBuffer;
+      final entered = Completer<void>();
+      final permission = Completer<LocalAudioTrack>();
+      final lateTrack = _LateAudioTrack();
+      buffer.createLocalTrack = () {
+        entered.complete();
+        return permission.future;
+      };
+      var oldOperationRan = false;
+      final start = room.withPreConnectAudio(() async {
+        oldOperationRan = true;
+      });
+      final rejected = expectLater(start, throwsStateError);
+      await entered.future;
+      await room.disconnect().timeout(const Duration(seconds: 1));
+      buffer.markRecordingForTesting();
+      final replacementStarted = Completer<void>();
+      final replacementGate = Completer<void>();
+      final replacement = room.withPreConnectAudio(() {
+        replacementStarted.complete();
+        return replacementGate.future;
+      });
+      await replacementStarted.future;
+      final replacementOwner = buffer.recordingOwner;
+      try {
+        permission.complete(lateTrack);
+        await rejected;
+        expect(lateTrack.disposals, 1);
+        expect(oldOperationRan, isFalse);
+        expect(buffer.recordingOwner, same(replacementOwner));
+        expect(buffer.isRecording, isTrue);
+        expect(buffer.localTrack, isNull);
+      } finally {
+        replacementGate.complete();
+        await replacement;
+      }
+    });
+
+    test('late denial cannot notify the replacement error handler', () async {
+      final room = container.room;
+      final buffer = room.preConnectAudioBuffer;
+      final entered = Completer<void>();
+      final permission = Completer<LocalAudioTrack>();
+      buffer.createLocalTrack = () {
+        entered.complete();
+        return permission.future;
+      };
+      final oldErrors = <Object>[];
+      final replacementErrors = <Object>[];
+      final start = room.withPreConnectAudio(() async {}, onError: oldErrors.add);
+      final rejected = expectLater(start, throwsStateError);
+      await entered.future;
+      await room.disconnect().timeout(const Duration(seconds: 1));
+      buffer.markRecordingForTesting();
+      final replacementStarted = Completer<void>();
+      final replacementGate = Completer<void>();
+      final replacement = room.withPreConnectAudio(() {
+        replacementStarted.complete();
+        return replacementGate.future;
+      }, onError: replacementErrors.add);
+      await replacementStarted.future;
+      final owner = buffer.recordingOwner;
+      try {
+        permission.completeError(StateError('denied'));
+        await rejected;
+        expect(oldErrors, isEmpty);
+        expect(replacementErrors, isEmpty);
+        expect(buffer.recordingOwner, same(owner));
+        expect(buffer.isRecording, isTrue);
+      } finally {
+        replacementGate.complete();
+        await replacement;
+      }
+    });
+
+    for (final action in ['reset', 'stop', 'dispose', 'closed engine disconnect']) {
+      test('$action finishes before permission and releases late track', () async {
+        final room = container.room;
+        final buffer = room.preConnectAudioBuffer;
+        if (action == 'closed engine disconnect') await room.disconnect();
+        final entered = Completer<void>();
+        final permission = Completer<LocalAudioTrack>();
+        final lateTrack = _LateAudioTrack();
+        buffer.createLocalTrack = () {
+          entered.complete();
+          return permission.future;
+        };
+        final start = buffer.startRecording(timeout: const Duration(milliseconds: 10));
+        final rejected = expectLater(start, throwsStateError);
+        await entered.future;
+        // The readiness timer can expire while permission remains unanswered.
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        try {
+          final teardown = switch (action) {
+            'reset' => buffer.reset(),
+            'stop' => buffer.stopRecording(),
+            'dispose' => room.dispose().then<void>((_) {}),
+            _ => room.disconnect(),
+          };
+          await teardown.timeout(const Duration(seconds: 1));
+          expect(buffer.isRecording, isFalse);
+          expect(buffer.recordingOwner, isNull);
+        } finally {
+          permission.complete(lateTrack);
+          await rejected;
+        }
+        expect(lateTrack.disposals, 1);
+      });
+    }
+
+    test('a second wrapped start while acquiring cannot steal the first owner', () async {
+      final room = container.room;
+      final buffer = room.preConnectAudioBuffer;
+      final entered = Completer<void>();
+      final permission = Completer<LocalAudioTrack>();
+      buffer.createLocalTrack = () {
+        entered.complete();
+        return permission.future;
+      };
+      final start = room.withPreConnectAudio(() async {});
+      final rejected = expectLater(start, throwsStateError);
+      await entered.future;
+      final owner = buffer.recordingOwner;
+      await expectLater(room.withPreConnectAudio(() async {}), throwsStateError);
+      expect(buffer.recordingOwner, same(owner));
+      await buffer.reset();
+      final lateTrack = _LateAudioTrack();
+      permission.complete(lateTrack);
+      await rejected;
+      expect(lateTrack.disposals, 1);
     });
 
     test('late successful wrapper waits on its own readiness, not the replacement recording', () async {

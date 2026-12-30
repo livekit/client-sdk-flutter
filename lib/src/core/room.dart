@@ -983,6 +983,11 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     if (_disconnecting) return;
     if (engine.isClosed && !engine.isPendingReconnect && engine.connectionState == ConnectionState.disconnected) {
       logger.warning('Engine is already closed');
+      // A pre-connect wrapper can request microphone access before another
+      // engine connection exists. Cancel it even when the engine is closed.
+      if (preConnectAudioBuffer.isRecording || preConnectAudioBuffer.recordingOwner != null) {
+        await preConnectAudioBuffer.reset();
+      }
       await _disposeE2eeManager();
       return;
     }
