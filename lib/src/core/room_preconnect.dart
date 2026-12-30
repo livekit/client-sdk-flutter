@@ -66,7 +66,11 @@ extension RoomPreConnect on Room {
         } catch (error, stackTrace) {
           logger.warning('[Preconnect] agent readiness wait failed: $error', error, stackTrace);
         } finally {
-          await buffer.resetRecordingIfCurrent(owner);
+          try {
+            await buffer.finishBufferingIfCurrent(owner);
+          } catch (error, stackTrace) {
+            logger.warning('[Preconnect] buffering cleanup failed: $error', error, stackTrace);
+          }
         }
       }());
       return result;

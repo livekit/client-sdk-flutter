@@ -376,6 +376,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     E2EEManager? expectedOwnedManager = _ownedE2eeManager;
     final generation = ++_connectGeneration;
     final recordingOwner = preConnectAudioBuffer.recordingOwner;
+    preConnectAudioBuffer.expectPublication(recordingOwner);
     _connectInProgress = true;
 
     // Capture the manager for this attempt, not the mutable Room reference.
@@ -539,6 +540,11 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
           rethrow;
         }
       }
+    } catch (error) {
+      if (recordingOwner != null && generation == _connectGeneration) {
+        await preConnectAudioBuffer.resetRecordingIfCurrent(recordingOwner, withError: error);
+      }
+      rethrow;
     } finally {
       // An older cancelled attempt may finish after a fresh connect starts.
       // It must not clear the new attempt's flag or stop its audio session.
@@ -648,6 +654,15 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
 
   void _setUpEngineListeners() => _engineListener
     ..on<EngineJoinResponseEvent>((event) async {
+      final generation = _connectGeneration;
+      final publisher = engine.publisher;
+      bool joinIsCurrent() =>
+          !isDisposed &&
+          !_disconnecting &&
+          !engine.isClosed &&
+          generation == _connectGeneration &&
+          identical(engine.publisher, publisher);
+      if (!joinIsCurrent()) return;
       _applyRoomUpdate(event.response.room);
       _serverVersion = event.response.serverVersion;
       _serverRegion = event.response.serverRegion;
@@ -657,22 +672,44 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
         'serverVersion: ${event.response.serverVersion}',
       );
 
-      _localParticipant ??= await LocalParticipant.createFromInfo(
-        room: this,
-        info: event.response.participant,
-      );
+      if (_localParticipant == null) {
+        final participant = await LocalParticipant.createFromInfo(
+          room: this,
+          info: event.response.participant,
+        );
+        if (!joinIsCurrent() || _localParticipant != null) {
+          await participant.dispose();
+          if (!joinIsCurrent()) return;
+        } else {
+          _localParticipant = participant;
+        }
+      }
+      final joinedLocalParticipant = _localParticipant!;
+      bool participantIsCurrent() =>
+          joinIsCurrent() && identical(_localParticipant, joinedLocalParticipant) && !joinedLocalParticipant.isDisposed;
+      if (!participantIsCurrent()) return;
 
       if (engine.isFullReconnectInProgress) {
-        await _localParticipant!.updateFromInfo(event.response.participant);
+        await joinedLocalParticipant.updateFromInfo(event.response.participant);
       }
+      if (!participantIsCurrent()) return;
 
-      // Check if preconnect buffer is recording and publish its track
-      if (preConnectAudioBuffer.isRecording && preConnectAudioBuffer.localTrack != null) {
+      // A pre-connect microphone can outlive the buffering deadline while
+      // publication waits for signaling. Capture this decision before await
+      // so fast-connect cannot open a duplicate microphone after handoff.
+      final usedPreConnectAudio = preConnectAudioBuffer.isRecording || preConnectAudioBuffer.hasTrackForPublication;
+      if (preConnectAudioBuffer.hasTrackForPublication) {
         logger.info('Publishing preconnect audio track');
-        await preConnectAudioBuffer.publishTo(
-          _localParticipant!,
-          roomOptions.defaultAudioPublishOptions.copyWith(preConnect: true),
-        );
+        try {
+          await preConnectAudioBuffer.publishTo(
+            joinedLocalParticipant,
+            roomOptions.defaultAudioPublishOptions.copyWith(preConnect: true),
+          );
+        } on PreConnectPublicationCancelled {
+          if (!participantIsCurrent()) return;
+          logger.fine('Pre-connect recording was cancelled while the room remained connected');
+        }
+        if (!participantIsCurrent()) return;
       }
 
       if (connectOptions.protocolVersion.index >= ProtocolVersion.v8.index &&
@@ -684,7 +721,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
         final bool audioEnabled = audio.enabled == true || audio.track != null;
 
         // Only enable microphone if preconnect buffer is not active
-        if (audioEnabled && !preConnectAudioBuffer.isRecording) {
+        if (audioEnabled && !usedPreConnectAudio) {
           if (audio.track != null) {
             await _localParticipant!.publishAudioTrack(
               audio.track as LocalAudioTrack,
@@ -698,6 +735,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
           }
         }
 
+        if (!participantIsCurrent()) return;
         final video = options.camera;
         final bool videoEnabled = video.enabled == true || video.track != null;
         if (videoEnabled) {
@@ -714,6 +752,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
           }
         }
 
+        if (!participantIsCurrent()) return;
         final screen = options.screen;
         final bool screenEnabled = screen.enabled == true || screen.track != null;
         if (screenEnabled) {
@@ -731,9 +770,11 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
         }
       }
 
+      if (!participantIsCurrent()) return;
       final joinedParticipants = await _participantUpdateLock.synchronized(() async {
         final participants = <RemoteParticipant>[];
         for (final info in event.response.otherParticipants) {
+          if (!participantIsCurrent()) break;
           logger.fine(
             'Creating RemoteParticipant: sid = ${info.sid}(identity:${info.identity}) '
             'tracks:${info.tracks.map((e) => e.sid)}',
@@ -743,13 +784,16 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
         return participants;
       });
       for (final participant in joinedParticipants) {
+        if (!participantIsCurrent()) return;
         await _flushPendingTracks(participant: participant);
       }
 
+      if (!participantIsCurrent()) return;
       if (e2eeManager != null && event.response.sifTrailer.isNotEmpty) {
         await e2eeManager!.keyProvider.setSifTrailer(Uint8List.fromList(event.response.sifTrailer));
       }
 
+      if (!participantIsCurrent()) return;
       logger.fine('Room Connect completed');
 
       events.emit(RoomConnectedEvent(room: this, metadata: _metadata));
@@ -992,6 +1036,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       return;
     }
     _disconnecting = true;
+    preConnectAudioBuffer.invalidateForTeardown();
     try {
       await engine.disconnect();
       await _cleanUp();

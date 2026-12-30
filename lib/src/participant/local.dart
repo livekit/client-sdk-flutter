@@ -52,6 +52,11 @@ import 'participant.dart';
 import '../utils.dart'
     show buildStreamId, computeStartTargetBitrate, mimeTypeToVideoCodecString, Utils, isSVCCodec, isVideoCodec;
 
+/// Expected cancellation of a pending pre-connect microphone publication.
+class PreConnectPublicationCancelled extends TrackPublishException {
+  PreConnectPublicationCancelled() : super('pre-connect recording cancelled during publication');
+}
+
 /// Represents the current participant in the room. Instance of [LocalParticipant] is automatically
 /// created after successfully connecting to a [Room] and will be accessible from [Room.localParticipant].
 class LocalParticipant extends Participant<LocalTrackPublication> {
@@ -174,9 +179,10 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     bool Function()? preConnectIsCurrent,
   }) async {
     void ensureCurrent() {
-      if (track.isDisposed || (preConnectIsCurrent != null && !preConnectIsCurrent())) {
-        throw TrackPublishException('pre-connect recording cancelled before publication');
+      if (preConnectIsCurrent != null && (track.isDisposed || !preConnectIsCurrent())) {
+        throw PreConnectPublicationCancelled();
       }
+      if (track.isDisposed) throw TrackPublishException('track disposed before publication');
     }
 
     ensureCurrent();
@@ -274,7 +280,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
       await track.onPublish();
       await track.processor?.onPublish(room);
       if (preConnectIsCurrent != null && (track.isDisposed || isDisposed)) {
-        throw TrackPublishException('pre-connect recording cancelled after publication');
+        throw PreConnectPublicationCancelled();
       }
 
       final listener = track.createListener();
@@ -305,6 +311,10 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
           }
         }
         if (identical(track.transceiver, publishingTransceiver)) track.transceiver = null;
+        throw PreConnectPublicationCancelled();
+      }
+      if (registered && preConnectIsCurrent != null && (track.isDisposed || isDisposed)) {
+        throw PreConnectPublicationCancelled();
       }
       if (shouldStopOnFailure && !track.isDisposed) {
         try {
