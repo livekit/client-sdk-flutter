@@ -15,6 +15,7 @@
 import 'dart:async';
 
 import 'package:meta/meta.dart';
+import 'package:synchronized/synchronized.dart' as sync;
 import 'package:uuid/uuid.dart';
 
 import '../audio/audio_frame_capture.dart';
@@ -56,6 +57,45 @@ class PreConnectAudioBuffer {
   // Internal states
   bool _isRecording = false;
   bool _isBufferSent = false;
+  final _recordingLifecycle = sync.Lock();
+  Object? _recordingOwner;
+
+  /// The current recording operation, captured before asynchronous work.
+  @internal
+  Object? get recordingOwner => _recordingOwner;
+
+  /// Start a wrapped operation and capture its own readiness future before
+  /// it can be replaced by a reset or another recording.
+  @internal
+  Future<(Object, Future<void>)> startRecordingForOperation({
+    required Duration timeout,
+    PreConnectOnError? onError,
+  }) => _recordingLifecycle.synchronized(() async {
+    final owner = Object();
+    _recordingOwner = owner;
+    _onError = onError;
+    final ready = agentReadyFuture;
+    // The operation can outlive the recording (including a readiness error).
+    // Attach a handler now; the wrapper will still observe this exact future.
+    unawaited(ready.then<void>((_) {}, onError: (Object _, StackTrace _) {}));
+    try {
+      await _startRecording(timeout: timeout);
+      return (owner, ready);
+    } catch (_) {
+      if (identical(_recordingOwner, owner)) _recordingOwner = null;
+      rethrow;
+    }
+  });
+
+  /// Cleanup may only mutate the recording that initiated it. Serialize the
+  /// identity check and native cleanup with new starts and ordinary resets.
+  @internal
+  Future<void> resetRecordingIfCurrent(Object? owner, {Object? withError}) =>
+      _recordingLifecycle.synchronized(() async {
+        if (!identical(_recordingOwner, owner)) return;
+        _recordingOwner = null;
+        await _reset(withError: withError);
+      });
 
   LocalAudioTrack? _localTrack;
   AudioFrameCapture? _audioCapture;
@@ -104,6 +144,7 @@ class PreConnectAudioBuffer {
   @internal
   @visibleForTesting
   void markRecordingForTesting() {
+    if (!_isRecording) _recordingOwner = Object();
     _isRecording = true;
   }
 
@@ -120,7 +161,12 @@ class PreConnectAudioBuffer {
   /// denied or cannot be requested (app not in the foreground).
   Future<void> startRecording({
     Duration timeout = const Duration(seconds: 20),
-  }) async {
+  }) => _recordingLifecycle.synchronized(() async {
+    if (!_isRecording) _recordingOwner = Object();
+    await _startRecording(timeout: timeout);
+  });
+
+  Future<void> _startRecording({required Duration timeout}) async {
     if (_isRecording) {
       logger.warning('Already recording');
       return;
@@ -135,7 +181,7 @@ class PreConnectAudioBuffer {
     } catch (error) {
       logger.severe('[Preconnect audio] failed to create local track: $error');
       _notifyError(error);
-      await stopRecording(withError: error);
+      await _stopRecording(withError: error);
       rethrow;
     }
     logger.fine('[Preconnect audio] created local track ${_localTrack!.mediaStreamTrack.id}');
@@ -156,7 +202,7 @@ class PreConnectAudioBuffer {
       final error = StateError('Failed to start audio renderer ($result)');
       logger.severe('[Preconnect audio] $error');
       _notifyError(error);
-      await stopRecording(withError: error);
+      await _stopRecording(withError: error);
       await _localTrack?.stop();
       _localTrack = null;
       throw error;
@@ -168,7 +214,7 @@ class PreConnectAudioBuffer {
     } catch (error) {
       logger.severe('[Preconnect audio] failed to start local recording: $error');
       _notifyError(error);
-      await stopRecording(withError: error);
+      await _stopRecording(withError: error);
       await _localTrack?.stop();
       _localTrack = null;
       rethrow;
@@ -225,7 +271,10 @@ class PreConnectAudioBuffer {
   /// If [withError] is provided, [agentReadyFuture] completes with that error.
   /// Otherwise, [agentReadyFuture] completes successfully (if not already
   /// completed).
-  Future<void> stopRecording({Object? withError}) async {
+  Future<void> stopRecording({Object? withError}) =>
+      _recordingLifecycle.synchronized(() => _stopRecording(withError: withError));
+
+  Future<void> _stopRecording({Object? withError}) async {
     if (!_isRecording) return;
     _isRecording = false;
 
@@ -260,8 +309,18 @@ class PreConnectAudioBuffer {
 
   /// Stops recording and clears buffered audio and listeners so the instance
   /// can be reused.
-  Future<void> reset() async {
-    await stopRecording();
+  Future<void> reset() {
+    // A disconnect invalidates the old wrapper as soon as reset is requested,
+    // including when native recording setup is still running.
+    _recordingOwner = null;
+    return _recordingLifecycle.synchronized(() async {
+      _recordingOwner = null;
+      await _reset();
+    });
+  }
+
+  Future<void> _reset({Object? withError}) async {
+    await _stopRecording(withError: withError);
     _timeoutTimer?.cancel();
     await _participantStateListener?.call();
     _participantStateListener = null;

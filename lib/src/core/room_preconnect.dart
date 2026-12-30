@@ -53,23 +53,25 @@ extension RoomPreConnect on Room {
     Duration timeout = const Duration(seconds: 10),
     PreConnectOnError? onError,
   }) async {
-    preConnectAudioBuffer.setErrorHandler(onError);
-    await preConnectAudioBuffer.startRecording(timeout: timeout);
+    final buffer = preConnectAudioBuffer;
+    final (owner, ready) = await buffer.startRecordingForOperation(timeout: timeout, onError: onError);
+    if (!identical(buffer.recordingOwner, owner)) {
+      throw StateError('Pre-connect recording was cancelled');
+    }
     try {
       final result = await operation();
       unawaited(() async {
         try {
-          await preConnectAudioBuffer.agentReadyFuture;
+          await ready;
         } catch (error, stackTrace) {
           logger.warning('[Preconnect] agent readiness wait failed: $error', error, stackTrace);
         } finally {
-          await preConnectAudioBuffer.reset();
+          await buffer.resetRecordingIfCurrent(owner);
         }
       }());
       return result;
     } catch (error) {
-      await preConnectAudioBuffer.stopRecording(withError: error);
-      await preConnectAudioBuffer.reset();
+      await buffer.resetRecordingIfCurrent(owner, withError: error);
       logger.warning('[Preconnect] operation failed with error: $error');
       rethrow;
     }

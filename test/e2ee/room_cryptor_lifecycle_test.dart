@@ -321,6 +321,96 @@ void main() {
     expect(recorder.activeCryptors, isEmpty);
   });
 
+  test('cancelled wrapped encrypted join does not reset replacement recording', () async {
+    final provider = await BaseKeyProvider.create(sharedKey: true);
+    await provider.setSharedKey('synthetic-test-only-key');
+    final options = RoomOptions(encryption: E2EEOptions(keyProvider: provider));
+    final engine = _TestEngine(roomOptions: options, failFirstConnect: true);
+    final room = Room(roomOptions: options, engine: engine);
+    final regions = _GatedRegionProvider();
+    room.regionUrlProviderForTesting = regions;
+    final replacementStarted = Completer<void>();
+    final replacementGate = Completer<void>();
+    Future<void>? replacementRejected;
+    try {
+      room.preConnectAudioBuffer.markRecordingForTesting();
+      final original = room.withPreConnectAudio(() => room.connect('wss://test.livekit.cloud', 'test-token'));
+      final originalRejected = expectLater(original, throwsA(isA<LiveKitE2EEException>()));
+      await regions.lookupStarted.future;
+      await room.disconnect();
+      expect(room.preConnectAudioBuffer.isRecording, isFalse);
+
+      room.preConnectAudioBuffer.markRecordingForTesting();
+      final replacement = room.withPreConnectAudio(() async {
+        await room.connect('wss://127.0.0.1:7880', 'test-token');
+        replacementStarted.complete();
+        await replacementGate.future;
+      });
+      replacementRejected = expectLater(replacement, throwsStateError);
+      await replacementStarted.future;
+      expect(room.preConnectAudioBuffer.isRecording, isTrue);
+      regions.nextRegion.complete('wss://other.livekit.cloud');
+      await originalRejected;
+      expect(
+        room.preConnectAudioBuffer.isRecording,
+        isTrue,
+        reason: 'the old wrapper must not reset the replacement recording',
+      );
+      expect(engine.connectCalls, 2);
+    } finally {
+      if (!regions.nextRegion.isCompleted) regions.nextRegion.complete(null);
+      if (replacementRejected != null) {
+        replacementGate.completeError(StateError('test cleanup'));
+        await replacementRejected;
+      }
+      await room.dispose();
+      await provider.keyProvider.dispose();
+    }
+  });
+
+  test('cancelled join cannot reset replacement audio while its token operation has not connected', () async {
+    final provider = await BaseKeyProvider.create(sharedKey: true);
+    await provider.setSharedKey('synthetic-test-only-key');
+    final options = RoomOptions(encryption: E2EEOptions(keyProvider: provider));
+    final engine = _TestEngine(roomOptions: options, failFirstConnect: true);
+    final room = Room(roomOptions: options, engine: engine);
+    final regions = _GatedRegionProvider();
+    room.regionUrlProviderForTesting = regions;
+    final replacementStarted = Completer<void>();
+    final replacementGate = Completer<void>();
+    Future<void>? replacementRejected;
+    try {
+      room.preConnectAudioBuffer.markRecordingForTesting();
+      final original = room.withPreConnectAudio(() => room.connect('wss://test.livekit.cloud', 'test-token'));
+      final originalRejected = expectLater(original, throwsA(isA<LiveKitE2EEException>()));
+      await regions.lookupStarted.future;
+      await room.disconnect();
+
+      room.preConnectAudioBuffer.markRecordingForTesting();
+      final replacement = room.withPreConnectAudio(() async {
+        // Simulate obtaining the next connection token before Room.connect.
+        replacementStarted.complete();
+        await replacementGate.future;
+      });
+      replacementRejected = expectLater(replacement, throwsStateError);
+      await replacementStarted.future;
+      final owner = room.preConnectAudioBuffer.recordingOwner;
+      regions.nextRegion.complete('wss://other.livekit.cloud');
+      await originalRejected;
+      expect(room.preConnectAudioBuffer.isRecording, isTrue);
+      expect(room.preConnectAudioBuffer.recordingOwner, same(owner));
+      expect(engine.connectCalls, 1);
+    } finally {
+      if (!regions.nextRegion.isCompleted) regions.nextRegion.complete(null);
+      if (replacementRejected != null) {
+        replacementGate.completeError(StateError('test cleanup'));
+        await replacementRejected;
+      }
+      await room.dispose();
+      await provider.keyProvider.dispose();
+    }
+  });
+
   test('Room preserves a manager supplied to the engine by its caller', () async {
     const options = RoomOptions();
     final engine = _TestEngine(roomOptions: options);

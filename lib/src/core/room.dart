@@ -375,6 +375,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     E2EEManager? createdE2eeManager;
     E2EEManager? expectedOwnedManager = _ownedE2eeManager;
     final generation = ++_connectGeneration;
+    final recordingOwner = preConnectAudioBuffer.recordingOwner;
     _connectInProgress = true;
 
     // Capture the manager for this attempt, not the mutable Room reference.
@@ -530,8 +531,7 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
             // with the error, the way withPreConnectAudio ends a failed
             // operation, so the native recorder is stopped as well.
             if (generation == _connectGeneration) {
-              await preConnectAudioBuffer.stopRecording(withError: error);
-              await preConnectAudioBuffer.reset();
+              await preConnectAudioBuffer.resetRecordingIfCurrent(recordingOwner, withError: error);
             }
             rethrow;
           }
