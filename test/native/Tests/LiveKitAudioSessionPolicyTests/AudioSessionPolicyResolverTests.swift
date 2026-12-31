@@ -151,6 +151,36 @@ final class EngineLifecycleRecordingTests: XCTestCase {
     }
 }
 
+final class ManagementModeTests: XCTestCase {
+    func testTheRawValuesAreTheNamesDartSends() {
+        XCTAssertEqual(LKAudioSessionManagementMode(rawValue: "automatic"), .automatic)
+        XCTAssertEqual(LKAudioSessionManagementMode(rawValue: "manual"), .manual)
+        XCTAssertEqual(LKAudioSessionManagementMode(rawValue: "externalCallSystem"), .externalCallSystem)
+        XCTAssertEqual(LKAudioSessionManagementMode.allCases.count, 3)
+        XCTAssertNil(LKAudioSessionManagementMode(rawValue: "other"))
+    }
+
+    func testAutomaticDrivesTheWholeSession() {
+        let mode = LKAudioSessionManagementMode.automatic
+        XCTAssertTrue(mode.configuresSessionFromEngine)
+        XCTAssertTrue(mode.ownsActivation)
+    }
+
+    func testManualOnlyAppliesWhatTheAppPushes() {
+        // An explicit apply still activates. The engine lifecycle neither
+        // configures nor releases.
+        let mode = LKAudioSessionManagementMode.manual
+        XCTAssertFalse(mode.configuresSessionFromEngine)
+        XCTAssertTrue(mode.ownsActivation)
+    }
+
+    func testAnExternalCallSystemKeepsTheActivation() {
+        let mode = LKAudioSessionManagementMode.externalCallSystem
+        XCTAssertTrue(mode.configuresSessionFromEngine)
+        XCTAssertFalse(mode.ownsActivation)
+    }
+}
+
 final class VoiceProcessingSessionUpdateTests: XCTestCase {
     private func update(
         expectationChanged: Bool = true,
