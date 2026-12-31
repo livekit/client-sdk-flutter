@@ -87,7 +87,9 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
     if (kIsWeb || lkPlatformIsTest()) {
       return true;
     }
-    _connectivityResult = await Connectivity().checkConnectivity();
+    final result = await Utils.checkConnectivity();
+    if (result == null) return true;
+    _connectivityResult = result;
     return _connectivityResult.isNotEmpty && !_connectivityResult.contains(ConnectivityResult.none);
   }
 
@@ -123,8 +125,10 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
     bool reconnect = false,
     lk_models.ReconnectReason? reconnectReason,
   }) async {
-    if (!kIsWeb && !lkPlatformIsTest()) {
-      _connectivityResult = await Connectivity().checkConnectivity();
+    final connectivityResult = kIsWeb || lkPlatformIsTest() ? null : await Utils.checkConnectivity();
+    // Null when the platform can't report connectivity, where listening for changes would fail too
+    if (connectivityResult != null) {
+      _connectivityResult = connectivityResult;
       await _connectivitySubscription?.cancel();
       _connectivitySubscription = Connectivity().onConnectivityChanged.listen((List<ConnectivityResult> result) {
         if (_connectivityResult != result) {
