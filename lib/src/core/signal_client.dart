@@ -425,7 +425,7 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
         );
         break;
       case lk_rtc.SignalResponse_Message.leave:
-        events.emit(SignalLeaveEvent(request: msg.leave));
+        events.emit(SignalLeaveEvent(request: msg.leave, socketStillCurrent: _stillCurrent(_socketId)));
         break;
       case lk_rtc.SignalResponse_Message.mute:
         events.emit(

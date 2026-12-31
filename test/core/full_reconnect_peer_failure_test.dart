@@ -20,6 +20,8 @@
 @Timeout(Duration(seconds: 30))
 library;
 
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' show RTCIceConnectionState, RTCPeerConnectionState;
 
@@ -222,6 +224,40 @@ void main() {
       final uri = await newSocket(handlers);
       expect(uri, isNotNull, reason: 'a failure after the re-join was ignored');
       expect(uri!.queryParameters['reconnect'], isNull);
+    });
+
+    test('a RECONNECT leave that waited while a full reconnect replaced its socket re-joins once', () async {
+      // The resume's reconnect response holds the serialized signal handlers, and the Leave waits
+      // behind it. A peer failure ends the resume meanwhile and the full reconnect starts.
+      final previous = ws.handlers;
+      ws.onDispose();
+      final resumeUri = await newSocket(previous);
+      expect(resumeUri!.queryParameters['reconnect'], '1', reason: 'the attempt must be a resume');
+      final resumeHandlers = ws.handlers;
+
+      final gate = Completer<void>();
+      publisherPc().setConfigurationGate = gate.future;
+      ws.onData(lk_rtc.SignalResponse(reconnect: lk_rtc.ReconnectResponse()).writeToBuffer());
+      await publisherPc().setConfigurationHeld.future;
+      subscriberPc().connectionState = RTCPeerConnectionState.RTCPeerConnectionStateFailed;
+      ws.onData(
+        lk_rtc.SignalResponse(
+          leave: lk_rtc.LeaveRequest(
+            action: lk_rtc.LeaveRequest_Action.RECONNECT,
+            reason: lk_models.DisconnectReason.STATE_MISMATCH,
+          ),
+        ).writeToBuffer(),
+      );
+      final uri = await newSocket(resumeHandlers);
+      expect(uri, isNotNull, reason: 'the resume went on');
+      expect(uri!.queryParameters['reconnect'], isNull, reason: 'a failed peer connection needs a re-join');
+      gate.complete();
+      final handlers = ws.handlers;
+      await answerRejoin();
+      await reconnected();
+
+      expect(await newSocket(handlers, maxWaitMs: 1500), isNull, reason: 'the Leave started a second re-join');
+      expect(events.whereType<RoomReconnectedEvent>(), hasLength(1));
     });
 
     test('a peer connection that fails during a resume still ends it and re-joins', () async {
