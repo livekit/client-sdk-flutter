@@ -747,8 +747,11 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
       // Suppress while a full reconnect is either pending or running — the
       // engine is going to re-establish the session, this is not a real
       // disconnect. Both flags are needed since the attempt consumes the
-      // pending one when it starts.
-      if ((!engine.fullReconnectOnNext && !engine.isFullReconnectInProgress) ||
+      // pending one when it starts. A closed engine never reconnects, so its
+      // disconnect is always reported, also when a server Leave ends a full
+      // reconnect that is still running.
+      if (engine.isClosed ||
+          (!engine.fullReconnectOnNext && !engine.isFullReconnectInProgress) ||
           event.reason == DisconnectReason.clientInitiated) {
         // A failed first attempt lands here before connect() retries another
         // region. The pre-connect audio buffer has to survive that, or the
