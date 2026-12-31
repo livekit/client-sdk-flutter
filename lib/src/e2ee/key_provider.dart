@@ -16,6 +16,7 @@ import 'dart:math' show min;
 import 'dart:typed_data';
 
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
+import 'package:meta/meta.dart';
 
 import '../logger.dart';
 
@@ -54,6 +55,7 @@ class BaseKeyProvider implements KeyProvider {
   final Map<String, int> _latestSetIndex = {};
   int _latestSharedIndex = 0;
   final Map<String, Map<int, Uint8List>> _keys = {};
+  final List<WeakReference<Future<void> Function(String? participantId)>> _keyIndexListeners = [];
 
   int getLatestIndex(String participantId) {
     if (options.sharedKey) {
@@ -69,6 +71,30 @@ class BaseKeyProvider implements KeyProvider {
   rtc.KeyProvider get keyProvider => _keyProvider;
 
   Uint8List? get sharedKey => _sharedKey;
+
+  /// Registers [listener] to run after the index a participant encrypts with
+  /// is set, with that participant or null for the shared key.
+  ///
+  /// Held weakly, since the key provider can outlive the room whose
+  /// E2EEManager registered it. The caller must keep a reference.
+  @internal
+  void addKeyIndexListener(Future<void> Function(String? participantId) listener) {
+    _keyIndexListeners.removeWhere((ref) => ref.target == null);
+    if (!_keyIndexListeners.any((ref) => ref.target == listener)) {
+      _keyIndexListeners.add(WeakReference(listener));
+    }
+  }
+
+  @internal
+  void removeKeyIndexListener(Future<void> Function(String? participantId) listener) {
+    _keyIndexListeners.removeWhere((ref) => ref.target == null || ref.target == listener);
+  }
+
+  Future<void> _notifyKeyIndexChanged(String? participantId) async {
+    for (final ref in _keyIndexListeners.toList()) {
+      await ref.target?.call(participantId);
+    }
+  }
 
   BaseKeyProvider(this._keyProvider, this.options);
 
@@ -99,7 +125,11 @@ class BaseKeyProvider implements KeyProvider {
     _sharedKey = Uint8List.fromList(key.codeUnits);
     final index = keyIndex ?? 0;
     _latestSharedIndex = _ringIndex(index) ?? _latestSharedIndex;
-    return _keyProvider.setSharedKey(key: _sharedKey!, index: index);
+    await _keyProvider.setSharedKey(key: _sharedKey!, index: index);
+    // Live senders move only once the key ring holds the key.
+    if (index >= 0) {
+      await _notifyKeyIndexChanged(null);
+    }
   }
 
   /// The key ring slot a key set at [keyIndex] lands in, or null when the
@@ -115,6 +145,24 @@ class BaseKeyProvider implements KeyProvider {
     final size = options.keyRingSize;
     final ringSize = size <= 0 ? defaultKeyRingSize : min(size, _maxKeyRingSize);
     return keyIndex % ringSize;
+  }
+
+  /// Moves the index [participantId] encrypts with, or the shared key index
+  /// in shared key mode, without setting a key. A negative index, or a null
+  /// [participantId] in per-participant mode, changes nothing.
+  @internal
+  Future<void> setCurrentKeyIndex(int keyIndex, {String? participantId}) async {
+    final slot = _ringIndex(keyIndex);
+    if (slot == null) {
+      return;
+    }
+    if (options.sharedKey) {
+      _latestSharedIndex = slot;
+      await _notifyKeyIndexChanged(null);
+    } else if (participantId != null) {
+      _latestSetIndex[participantId] = slot;
+      await _notifyKeyIndexChanged(participantId);
+    }
   }
 
   @override
@@ -175,6 +223,9 @@ class BaseKeyProvider implements KeyProvider {
       index: keyInfo.keyIndex,
       key: keyInfo.key,
     );
+    if (index != null) {
+      await _notifyKeyIndexChanged(keyInfo.participantId);
+    }
   }
 
   @override

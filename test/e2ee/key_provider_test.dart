@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -20,8 +21,8 @@ import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:livekit_client/livekit_client.dart';
 import '../mock/e2ee_fake_manager.dart';
 
-BaseKeyProvider _keyProvider({required bool sharedKey, int keyRingSize = 16}) => BaseKeyProvider(
-  TestKeyProvider(),
+BaseKeyProvider _keyProvider({required bool sharedKey, int keyRingSize = 16, rtc.KeyProvider? ring}) => BaseKeyProvider(
+  ring ?? TestKeyProvider(),
   rtc.KeyProviderOptions(
     sharedKey: sharedKey,
     ratchetSalt: Uint8List(16),
@@ -83,6 +84,133 @@ void main() {
     });
   });
 
+  group('key index listeners', () {
+    test('run with null after the shared key index changes', () async {
+      final keyProvider = _keyProvider(sharedKey: true);
+      final calls = <(String?, int)>[];
+      _listen(keyProvider, (participantId) async {
+        calls.add((participantId, keyProvider.getLatestIndex('alice')));
+      });
+      await keyProvider.setSharedKey('key', keyIndex: 5);
+      expect(calls, [(null, 5)]);
+    });
+
+    test('run with the participant after its key index changes', () async {
+      final keyProvider = _keyProvider(sharedKey: false);
+      final calls = <(String?, int)>[];
+      _listen(keyProvider, (participantId) async {
+        calls.add((participantId, keyProvider.getLatestIndex(participantId!)));
+      });
+      await keyProvider.setKey('key', participantId: 'alice', keyIndex: 18);
+      expect(calls, [('alice', 2)]);
+    });
+
+    test('run only after the key ring holds the key', () async {
+      final ring = _SlowKeyProvider();
+      final keyProvider = _keyProvider(sharedKey: true, ring: ring);
+      var calls = 0;
+      _listen(keyProvider, (_) async => calls++);
+      final pending = keyProvider.setSharedKey('key', keyIndex: 5);
+      await Future<void>.delayed(Duration.zero);
+      expect(calls, 0);
+      ring.finish(0);
+      await pending;
+      expect(calls, 1);
+    });
+
+    test('do not run for a negative index', () async {
+      final keyProvider = _keyProvider(sharedKey: true);
+      var calls = 0;
+      _listen(keyProvider, (_) async => calls++);
+      await keyProvider.setSharedKey('key', keyIndex: -1);
+      expect(calls, 0);
+    });
+
+    test('run once when added twice and stop after removal', () async {
+      final keyProvider = _keyProvider(sharedKey: true);
+      var calls = 0;
+      Future<void> listener(String? _) async => calls++;
+      keyProvider.addKeyIndexListener(listener);
+      keyProvider.addKeyIndexListener(listener);
+      await keyProvider.setSharedKey('key', keyIndex: 1);
+      expect(calls, 1);
+      keyProvider.removeKeyIndexListener(listener);
+      await keyProvider.setSharedKey('key', keyIndex: 2);
+      expect(calls, 1);
+    });
+  });
+
+  group('overlapping index changes', () {
+    test('an older setSharedKey that finishes last does not undo a newer one', () async {
+      final ring = _SlowKeyProvider();
+      final keyProvider = _keyProvider(sharedKey: true, ring: ring);
+      final older = keyProvider.setSharedKey('k1', keyIndex: 1);
+      final newer = keyProvider.setSharedKey('k2', keyIndex: 2);
+      ring.finish(1); // the newer write lands first
+      await newer;
+      ring.finish(0);
+      await older;
+      expect(keyProvider.getLatestIndex('alice'), 2);
+    });
+
+    test('a setSharedKey still in flight does not undo a later setCurrentKeyIndex', () async {
+      final ring = _SlowKeyProvider();
+      final keyProvider = _keyProvider(sharedKey: true, ring: ring);
+      final pending = keyProvider.setSharedKey('k1', keyIndex: 1);
+      await keyProvider.setCurrentKeyIndex(2, participantId: 'alice');
+      ring.finish(0);
+      await pending;
+      expect(keyProvider.getLatestIndex('alice'), 2);
+    });
+  });
+
+  group('setCurrentKeyIndex', () {
+    test('moves the shared index for every participant and notifies', () async {
+      final keyProvider = _keyProvider(sharedKey: true);
+      final calls = <String?>[];
+      _listen(keyProvider, (participantId) async => calls.add(participantId));
+      await keyProvider.setCurrentKeyIndex(4, participantId: 'alice');
+      expect(keyProvider.getLatestIndex('alice'), 4);
+      expect(keyProvider.getLatestIndex('bob'), 4);
+      expect(calls, [null]);
+    });
+
+    test('moves only that participant in per-participant mode', () async {
+      final keyProvider = _keyProvider(sharedKey: false);
+      final calls = <String?>[];
+      _listen(keyProvider, (participantId) async => calls.add(participantId));
+      await keyProvider.setCurrentKeyIndex(4, participantId: 'alice');
+      expect(keyProvider.getLatestIndex('alice'), 4);
+      expect(keyProvider.getLatestIndex('bob'), 0);
+      expect(calls, ['alice']);
+    });
+
+    test('records the shared index without a participant', () async {
+      final keyProvider = _keyProvider(sharedKey: true);
+      await keyProvider.setCurrentKeyIndex(6);
+      expect(keyProvider.getLatestIndex('alice'), 6);
+    });
+
+    test('does nothing without a participant in per-participant mode', () async {
+      final keyProvider = _keyProvider(sharedKey: false);
+      var calls = 0;
+      _listen(keyProvider, (_) async => calls++);
+      await keyProvider.setCurrentKeyIndex(6);
+      expect(calls, 0);
+    });
+
+    test('wraps to the key ring and ignores a negative index', () async {
+      final keyProvider = _keyProvider(sharedKey: true);
+      await keyProvider.setCurrentKeyIndex(17, participantId: 'alice');
+      expect(keyProvider.getLatestIndex('alice'), 1);
+      var calls = 0;
+      _listen(keyProvider, (_) async => calls++);
+      await keyProvider.setCurrentKeyIndex(-1, participantId: 'alice');
+      expect(keyProvider.getLatestIndex('alice'), 1);
+      expect(calls, 0);
+    });
+  });
+
   group('per-participant key mode', () {
     test('tracks the index per participant', () async {
       final keyProvider = _keyProvider(sharedKey: false);
@@ -97,4 +225,24 @@ void main() {
       expect(keyProvider.getLatestIndex('alice'), 2);
     });
   });
+}
+
+/// A key ring whose shared key writes finish only when the test says so.
+class _SlowKeyProvider extends TestKeyProvider {
+  final List<Completer<void>> _writes = [];
+
+  void finish(int write) => _writes[write].complete();
+
+  @override
+  Future<void> setSharedKey({required Uint8List key, int index = 0}) {
+    final write = Completer<void>();
+    _writes.add(write);
+    return write.future;
+  }
+}
+
+// The tear-down keeps the weakly held listener alive for the test.
+void _listen(BaseKeyProvider keyProvider, Future<void> Function(String? participantId) listener) {
+  keyProvider.addKeyIndexListener(listener);
+  addTearDown(() => keyProvider.removeKeyIndexListener(listener));
 }
