@@ -180,6 +180,19 @@ void main() {
       expect(events.whereType<RoomReconnectedEvent>(), isEmpty, reason: 'a failed re-join was reported done');
     });
 
+    test('a disconnect during the re-join closes its peer connections and starts no retry', () async {
+      // The closed peer connections belong to the disconnect, not to a failed attempt.
+      final handlers = await startFullReconnect();
+      Future<void>? disconnecting;
+      await answerRejoin(beforeOffer: () => disconnecting = room.disconnect());
+      await disconnecting;
+
+      expect(await newSocket(handlers, maxWaitMs: 1500), isNull, reason: 'the disconnect was retried as a failure');
+      expect(attempts(), [1]);
+      expect(events.whereType<RoomReconnectedEvent>(), isEmpty);
+      expect(room.connectionState, ConnectionState.disconnected);
+    });
+
     test('a RECONNECT leave during a full reconnect that flickers still re-joins after it', () async {
       // What #1199 keeps: a request from the server is not one of the attempt's own peer connections.
       final handlers = await startFullReconnect();
