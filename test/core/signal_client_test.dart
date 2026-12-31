@@ -15,7 +15,11 @@
 @Timeout(Duration(seconds: 5))
 library;
 
+import 'dart:async';
+
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:protobuf/protobuf.dart';
 
 import 'package:livekit_client/livekit_client.dart';
@@ -23,6 +27,8 @@ import 'package:livekit_client/src/core/signal_client.dart';
 import 'package:livekit_client/src/internal/events.dart';
 import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
 import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
+import 'package:livekit_client/src/support/http_client.dart';
+import 'package:livekit_client/src/support/websocket.dart';
 import '../mock/test_data.dart';
 import '../mock/websocket_mock.dart';
 
@@ -162,6 +168,161 @@ void main() {
       expect(client.connectionState, ConnectionState.connected);
     });
   });
+
+  group('connectivity', () {
+    test('connects even when checkConnectivity reports none', () async {
+      final connectivity = _FakeConnectivity([ConnectivityResult.none]);
+      final client = SignalClient(connector.connect, connectivity: connectivity);
+      addTearDown(() async {
+        await client.dispose();
+        await connectivity.close();
+      });
+
+      await client.connect(
+        exampleUri,
+        token,
+        connectOptions: connectOptions,
+        roomOptions: roomOptions,
+      );
+
+      expect(client.connectionState, ConnectionState.connected);
+      expect(connector.sockets, hasLength(1));
+    });
+
+    test('only emits SignalConnectivityChangedEvent when connectivity actually changes', () async {
+      final connectivity = _FakeConnectivity([ConnectivityResult.wifi]);
+      final client = SignalClient(connector.connect, connectivity: connectivity);
+      final events = <SignalConnectivityChangedEvent>[];
+      final listener = client.createListener()..on<SignalConnectivityChangedEvent>(events.add);
+      addTearDown(() async {
+        await listener.dispose();
+        await client.dispose();
+        await connectivity.close();
+      });
+
+      await client.connect(
+        exampleUri,
+        token,
+        connectOptions: connectOptions,
+        roomOptions: roomOptions,
+      );
+
+      // Equal sets (same elements, any order) should not emit.
+      connectivity.emit([ConnectivityResult.wifi]);
+      await Future<void>.delayed(Duration.zero);
+      expect(events, isEmpty);
+
+      // Actual change should emit, but reordering the same interfaces should not.
+      connectivity.emit([ConnectivityResult.wifi, ConnectivityResult.vpn]);
+      connectivity.emit([ConnectivityResult.vpn, ConnectivityResult.wifi]);
+      connectivity.emit([ConnectivityResult.none]);
+      await Future<void>.delayed(Duration.zero);
+      expect(events, hasLength(2));
+      expect(events[0].oldState, [ConnectivityResult.wifi]);
+      expect(events[0].state, [ConnectivityResult.wifi, ConnectivityResult.vpn]);
+      expect(events[1].oldState, [ConnectivityResult.wifi, ConnectivityResult.vpn]);
+      expect(events[1].state, [ConnectivityResult.none]);
+    });
+
+    test('reuses the connectivity subscription across reconnects', () async {
+      final connectivity = _FakeConnectivity([ConnectivityResult.wifi]);
+      final client = SignalClient(connector.connect, connectivity: connectivity);
+      addTearDown(() async {
+        await client.dispose();
+        await connectivity.close();
+      });
+
+      await client.connect(
+        exampleUri,
+        token,
+        connectOptions: connectOptions,
+        roomOptions: roomOptions,
+      );
+      await client.connect(
+        exampleUri,
+        token,
+        connectOptions: connectOptions,
+        roomOptions: roomOptions,
+        reconnect: true,
+      );
+
+      expect(connectivity.listenCount, 1);
+      expect(connectivity.cancelCount, 0);
+    });
+
+    test('preserves dial error and closes http client when validate times out', () async {
+      final connectivity = _FakeConnectivity([ConnectivityResult.none]);
+      final httpClient = _HangingHttpClient();
+      sdkHttpClientFactoryForTesting = (_) => httpClient;
+      connector.connectError = WebSocketException('dial failed');
+      final client = SignalClient(connector.connect, connectivity: connectivity);
+      addTearDown(() async {
+        sdkHttpClientFactoryForTesting = null;
+        await client.dispose();
+        await connectivity.close();
+      });
+
+      await expectLater(
+        client.connect(
+          exampleUri,
+          token,
+          connectOptions: const ConnectOptions(
+            timeouts: Timeouts(
+              connection: Duration(milliseconds: 50),
+              debounce: Duration(milliseconds: 20),
+              publish: Duration(seconds: 10),
+              subscribe: Duration(seconds: 10),
+              peerConnection: Duration(seconds: 10),
+              iceRestart: Duration(seconds: 10),
+            ),
+          ),
+          roomOptions: roomOptions,
+        ),
+        throwsA(isA<WebSocketException>()),
+      );
+      expect(httpClient.closed, isTrue);
+    });
+  });
+}
+
+class _HangingHttpClient extends http.BaseClient {
+  bool closed = false;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) => Completer<http.StreamedResponse>().future;
+
+  @override
+  void close() {
+    closed = true;
+    super.close();
+  }
+}
+
+class _FakeConnectivity implements Connectivity {
+  _FakeConnectivity(this.current) {
+    _controller = StreamController<List<ConnectivityResult>>.broadcast(
+      onListen: () => listenCount++,
+      onCancel: () => cancelCount++,
+    );
+  }
+
+  List<ConnectivityResult> current;
+  late final StreamController<List<ConnectivityResult>> _controller;
+  int listenCount = 0;
+  int cancelCount = 0;
+
+  @override
+  Future<List<ConnectivityResult>> checkConnectivity() async => List<ConnectivityResult>.from(current);
+
+  @override
+  Stream<List<ConnectivityResult>> get onConnectivityChanged => _controller.stream;
+
+  void emit(List<ConnectivityResult> next) {
+    current = next;
+    _controller.add(List<ConnectivityResult>.from(next));
+  }
+
+  Future<void> close() => _controller.close();
 }
 
 final lk_rtc.SignalResponse joinResponse = lk_rtc.SignalResponse(
