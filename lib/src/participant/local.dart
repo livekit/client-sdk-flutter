@@ -955,13 +955,23 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
 
     final layers = Utils.computeVideoLayers(dimensions, encodings, isSVCCodec(backupCodec));
 
-    simulcastTrack.sender = await room.engine.createSimulcastTransceiverSender(
-      track,
-      simulcastTrack,
-      encodings,
-      publication,
-      backupCodec,
-    );
+    try {
+      simulcastTrack.sender = await room.engine.createSimulcastTransceiverSender(
+        track,
+        simulcastTrack,
+        encodings,
+        publication,
+        backupCodec,
+      );
+    } catch (_) {
+      // An entry without a sender would keep the codec from being published
+      // when the server requests it again. An unpublish or a reconnect may have
+      // cleared the state meanwhile, so only this attempt's entry is removed.
+      if (identical(track.simulcastCodecs[backupCodec], simulcastTrack)) {
+        track.simulcastCodecs.remove(backupCodec);
+      }
+      rethrow;
+    }
 
     // the backup codec publishes over its own sender, so it needs the same
     // degradation preference and FlexFEC protection the primary sender uses.
