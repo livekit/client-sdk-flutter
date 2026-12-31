@@ -520,15 +520,27 @@ class Utils {
     );
   }
 
+  /// The device's connectivity, or null if the platform can't report it, like
+  /// Linux without NetworkManager, or a Flatpak without access to it.
+  @internal
+  static Future<List<ConnectivityResult>?> checkConnectivity() async {
+    try {
+      return await Connectivity().checkConnectivity();
+    } catch (error) {
+      logger.warning('Could not check connectivity, assuming connected: $error');
+      return null;
+    }
+  }
+
   @internal
   static FutureOr<String> getNetworkType() async {
     if (!kIsWeb && lkPlatformIsTest()) {
       return 'wifi';
     }
-    final connectivityResult = await (Connectivity().checkConnectivity());
+    final connectivityResult = await checkConnectivity();
     // wifi, wired, cellular, vpn, empty if not known
     String networkType = 'empty';
-    if (connectivityResult.contains(ConnectivityResult.none)) {
+    if (connectivityResult == null || connectivityResult.contains(ConnectivityResult.none)) {
       networkType = 'empty';
     } else if (connectivityResult.contains(ConnectivityResult.mobile)) {
       networkType = 'cellular';
