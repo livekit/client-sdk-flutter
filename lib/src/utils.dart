@@ -129,7 +129,16 @@ class Utils {
   // DeviceInfoPlugin caches internally
   static final _deviceInfoPlugin = DeviceInfoPlugin();
 
+  static lk_models.ClientInfo? _cachedClientInfo;
+
+  /// The device and OS details do not change while the app runs, so they are read once. Callers get
+  /// their own copy, which they may modify.
   static Future<lk_models.ClientInfo?> _clientInfo() async {
+    final info = _cachedClientInfo ??= await _readClientInfo();
+    return info?.deepCopy();
+  }
+
+  static Future<lk_models.ClientInfo?> _readClientInfo() async {
     if (!kIsWeb && lkPlatformIsTest()) {
       return lk_models.ClientInfo(
         os: 'test',
@@ -137,14 +146,21 @@ class Utils {
     }
     switch (lkPlatform()) {
       case PlatformType.web:
-        return lk_models.ClientInfo(
-          os: defaultTargetPlatform.name,
-        );
+        // The browser sends its User-Agent with the connect request, and the server fills os,
+        // os_version, browser, browser_version and device_model from it, as it does for the JS
+        // SDK. It only fills the fields that are empty, so none are set here.
+        return null;
+
       case PlatformType.windows:
+        // the connect must not fail on a registry read the SDK did not do before
+        final info = await _deviceInfoPlugin.windowsInfo.then<WindowsDeviceInfo?>((i) => i).catchError((Object e) {
+          logger.warning('could not read the Windows version: $e');
+          return null;
+        });
         return lk_models.ClientInfo(
           os: 'windows',
-
-          /// [WindowsDeviceInfo] does not provide details...
+          // for example 10.0.26100, Windows 11 also reports major version 10
+          osVersion: info == null ? null : '${info.majorVersion}.${info.minorVersion}.${info.buildNumber}',
         );
 
       case PlatformType.macOS:
@@ -194,6 +210,26 @@ class Utils {
       // case PlatformType.fuchsia:
     }
     return null;
+  }
+
+  /// The SDK and the platform it runs on, for logs. On web the server reads the platform from
+  /// the User-Agent, so this names the browser as the SDK detects it.
+  @internal
+  static Future<String> clientDescription() async {
+    final String platform;
+    if (kIsWeb) {
+      final browserVersion = lkBrowserVersion();
+      platform =
+          'web, ${lkBrowser().name} ${browserVersion.major}.${browserVersion.minor} on ${defaultTargetPlatform.name}';
+    } else {
+      final info = await _clientInfo();
+      platform = [
+        info?.os,
+        info?.osVersion,
+        info?.deviceModel,
+      ].whereType<String>().where((s) => s.isNotEmpty).join(' ');
+    }
+    return ['flutter ${LiveKitClient.version}', if (platform.isNotEmpty) platform].join(', ');
   }
 
   @internal
