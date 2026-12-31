@@ -30,10 +30,24 @@ class AudioProcessors(
    * Clean up all processors and release resources
    */
   fun cleanup() {
-    renderers.values.forEach { it.detach() }
-    renderers.clear()
+    var failure: Exception? = null
+    renderers.toMap().forEach { (id, renderer) ->
+      try {
+        renderer.detach()
+        if (renderers[id] === renderer) renderers.remove(id)
+      } catch (error: Exception) {
+        if (failure == null) failure = error else if (failure !== error) failure?.addSuppressed(error)
+      }
+    }
 
-    visualizers.values.forEach { it.stop() }
-    visualizers.clear()
+    visualizers.toMap().forEach { (id, visualizer) ->
+      try {
+        visualizer.stop()
+        if (visualizers[id] === visualizer) visualizers.remove(id)
+      } catch (error: Exception) {
+        if (failure == null) failure = error else if (failure !== error) failure?.addSuppressed(error)
+      }
+    }
+    failure?.let { throw it }
   }
 }
