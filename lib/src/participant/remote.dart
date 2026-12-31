@@ -102,8 +102,9 @@ class RemoteParticipant extends Participant<RemoteTrackPublication> {
 
   Future<void> _updateBasicInfo(lk_models.ParticipantInfo info) async {
     // Only call superclass updateFromInfo to update basic participant state.
-    // Initial permissions are not a change: the participant is not in the room
-    // yet, so nothing may be notified until the room registers it.
+    // The initial values are not changes, and the room has not registered the
+    // participant yet, so no change events are emitted for them. The room
+    // emits the initial state once it has registered the participant.
     await super.updateFromInfo(info, notify: false);
   }
 
