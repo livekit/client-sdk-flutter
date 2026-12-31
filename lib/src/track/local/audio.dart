@@ -55,6 +55,12 @@ class LocalAudioTrack extends LocalTrack with AudioTrack, LocalAudioManagementMi
 
   AudioPublishOptions? lastPublishOptions;
 
+  /// The key this track's frame length and transceiver are registered under on the publisher.
+  /// It is the cid at publish time and does not follow the media track when `restartTrack`
+  /// replaces it, which [getCid] does.
+  @internal
+  String? frameDurationKey;
+
   Future<void> setDeviceId(String deviceId) async {
     if (currentOptions.deviceId == deviceId) {
       return;
