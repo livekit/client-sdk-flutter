@@ -874,8 +874,9 @@ class Transport extends Disposable {
   static bool _usedForOtherUri(List<dynamic> allMedia, int id, String uri) =>
       _extensions(allMedia).any((e) => e['value'] == id && e['uri'] != uri);
 
-  /// Above every id in use rather than filling gaps, so it is less likely to be
-  /// an id libwebrtc allocates next, and stepping over 15, which RFC 8285 reserves.
+  /// Above every id in use, so it is less likely to be an id libwebrtc allocates
+  /// next, and stepping over 15, which RFC 8285 reserves. If that id would be above
+  /// 14, the lowest unused one-byte id is used instead.
   ///
   /// One-byte RTP header extension ids are 1..14. When the next id would be above
   /// 14, use the lowest unused id in that range if one is left: #1385 shows a
