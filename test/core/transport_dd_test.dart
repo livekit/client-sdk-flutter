@@ -38,9 +38,31 @@ void main() {
       expect(_ddIds(recv), [10]);
     });
 
-    test('steps over the reserved id 15', () {
+    test('uses a free one-byte id instead of 16 when 14 is taken', () {
       final media = _section([(14, 'urn:a')]);
+      expect(Transport.ensureVideoDDExtension(media, [media], 0), 1);
+    });
+
+    test('keeps the dependency descriptor on a one-byte id when audio used the low ids (#1385)', () {
+      // audio before video: Chromium has already placed toffset on 14
+      final audio = _section([(1, 'urn:a'), (2, 'urn:b'), (3, 'urn:c'), (4, 'urn:d')]);
+      final video = _section([(14, 'urn:toffset'), (13, 'urn:orientation'), (5, 'urn:e'), (6, 'urn:f')]);
+      final id = Transport.ensureVideoDDExtension(video, [audio, video], 0);
+      expect(id, 7);
+      expect(id, lessThanOrEqualTo(14));
+      expect(_ddIds(video), [7]);
+    });
+
+    test('steps over the reserved id 15 only when no one-byte id is free', () {
+      final media = _section([
+        for (var id = 1; id <= 14; id++) (id, 'urn:$id'),
+      ]);
       expect(Transport.ensureVideoDDExtension(media, [media], 0), 16);
+    });
+
+    test('moves a cached two-byte id onto a free one-byte id', () {
+      final media = _section([(14, 'urn:a'), (1, 'urn:b')]);
+      expect(Transport.ensureVideoDDExtension(media, [media], 16), 2);
     });
 
     test('reuses the id the extension already has elsewhere in the bundle', () {
