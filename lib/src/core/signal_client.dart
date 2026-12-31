@@ -195,26 +195,33 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
       // Attempt to connect. Callbacks carry the id of the socket they belong to
       // so a late report from a replaced socket is ignored.
       final socketId = ++_socketId;
-      var future = _wsConnector(
+      final cancel = Completer<void>();
+      final dial = _wsConnector(
         rtcUri,
         options: WebSocketEventHandlers(
           onData: (data) => _ifCurrentSocket(socketId, () => _onSocketData(data)),
           onDispose: () => _ifCurrentSocket(socketId, _onSocketDispose),
           onError: (error) => _ifCurrentSocket(socketId, () => _onSocketError(error)),
+          cancel: cancel.future,
         ),
         headers: {
           'Authorization': 'Bearer $token',
         },
         networkOptions: roomOptions.networkOptions,
       );
-      future = future.timeout(connectOptions.timeouts.connection);
       try {
-        _ws = await future;
+        _ws = await dial.timeout(connectOptions.timeouts.connection);
       } catch (_) {
         // A dial that timed out can still open later. The SDK gave up on that
         // socket, so nothing it reports applies, not even before the next
         // connect() or cleanUp().
         if (socketId == _socketId) _socketId++;
+        // Its join could also reach the server after the next one, and the server would then close
+        // the next one as a duplicate identity: the connector stops a dial still in flight. A socket
+        // that opens anyway is closed, so it holds no session on the server. A dial that failed by
+        // itself has nothing left to stop.
+        cancel.complete();
+        unawaited(dial.then((ws) => ws.dispose(), onError: (_) => false));
         rethrow;
       }
       // Successful connection

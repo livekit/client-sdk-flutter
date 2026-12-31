@@ -93,6 +93,9 @@ class MockWebSocketConnector {
   /// handshake that is still in flight.
   Future<void>? connectGate;
 
+  /// The options of the last connect, set before it waits for [connectGate].
+  WebSocketEventHandlers? dialOptions;
+
   /// Every message the SDK sent over any socket this connector opened.
   final List<List<int>> sentData = [];
 
@@ -114,6 +117,7 @@ class MockWebSocketConnector {
     this.uri = uri;
     this.headers = headers;
     this.networkOptions = networkOptions;
+    dialOptions = options;
 
     await connectGate;
 

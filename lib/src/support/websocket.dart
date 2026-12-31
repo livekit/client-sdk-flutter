@@ -31,10 +31,15 @@ class WebSocketEventHandlers {
   final WebSocketOnError? onError;
   final WebSocketOnDispose? onDispose;
 
+  /// Completes when the SDK gives up on the connect, at its timeout. A connector stops the dial
+  /// if it is still in flight, so its join cannot reach the server after the next one.
+  final Future<void>? cancel;
+
   const WebSocketEventHandlers({
     this.onData,
     this.onError,
     this.onDispose,
+    this.cancel,
   });
 }
 
